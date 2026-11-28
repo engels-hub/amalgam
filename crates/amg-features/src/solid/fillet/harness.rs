@@ -6,11 +6,15 @@
 //! one name per face (`Face#i`), so every edge has a reference. Each edge is one fillet set
 //! picked by `topo_ref_at` (key = position + 1); the feature is computed as
 //! `FeatureId(2)` with the caller's kernel and mode. A failure comes back with the edges the
-//! feature highlighted, in the case's index space.
+//! feature highlighted, in the case's index space, and (since SOL-20) the robust chain's
+//! [`FilletDiagnosis`] and failure class, so S20's harness can judge `solid.fillet` like a
+//! kernel op ([`FilletRunError::to_kernel_error`]).
 
 use std::sync::Arc;
 
-use amg_brep::{BrepKernel, EdgeId, FilletSpec, Shape, SubKind};
+use amg_brep::capture::FailureClass;
+use amg_brep::robust::fillet::FilletDiagnosis;
+use amg_brep::{BrepKernel, EdgeId, FilletSpec, KernelError, Shape, SubKind, SubShape};
 use amg_doc::naming::{Role, topo_ref_at};
 use amg_doc::{
     BodyChangeKind, BodyGeom, BodyId, BodyNaming, ComputeMode, Diagnostic, Document, EntityRef,
@@ -57,6 +61,44 @@ pub struct FilletRunError {
     pub error: FeatureError,
     /// The highlighted (failing) edges, in the case's index space.
     pub failing: Vec<EdgeId>,
+    /// The robust chain's failure class, when the chain failed (SOL-20).
+    pub class: Option<FailureClass>,
+    /// The robust chain's diagnosis (failing edges, max radii, attempts), when the chain failed.
+    pub diagnosis: Option<Box<FilletDiagnosis>>,
+}
+
+impl FilletRunError {
+    /// The failure as the kernel error a fillet op would return: `Cancelled`, or
+    /// `LocalOpFailed { op: "fillet" }` whose message starts with the class tag
+    /// (`"RadiusTooLarge: …"`, read back by `FailureClass::of`) and whose `offending` are the
+    /// highlighted edges. Errors outside the chain (resolution, values) are `InvalidInput`.
+    pub fn to_kernel_error(&self) -> KernelError {
+        if matches!(self.error, FeatureError::Cancelled) {
+            return KernelError::Cancelled;
+        }
+        let offending = self
+            .failing
+            .iter()
+            .map(|e| SubShape {
+                kind: SubKind::Edge,
+                index: e.0,
+            })
+            .collect();
+        match self.class {
+            Some(FailureClass::Cancelled) => KernelError::Cancelled,
+            Some(class) => KernelError::LocalOpFailed {
+                op: "fillet",
+                message: format!("{class:?}: {}", self.error),
+                offending,
+                partial: None,
+            },
+            None => KernelError::InvalidInput {
+                what: "fillet",
+                reason: self.error.to_string(),
+                offending,
+            },
+        }
+    }
 }
 
 fn expr(src: String) -> Expr {
@@ -82,6 +124,8 @@ fn fail(error: FeatureError) -> FilletRunError {
     FilletRunError {
         error,
         failing: Vec::new(),
+        class: None,
+        diagnosis: None,
     }
 }
 
@@ -134,8 +178,9 @@ pub fn run_fillet(k: &dyn BrepKernel, case: &FilletCase<'_>) -> Result<FilletRun
         corner: CornerType::RollingBall,
     };
     feature.validate().map_err(fail)?;
-    let mut ctx = RecomputeCtx::new(design, &before, FeatureId(2), root, case.mode).with_kernel(k);
-    match feature.compute(&mut ctx) {
+    let ctx = RecomputeCtx::new(design, &before, FeatureId(2), root, case.mode).with_kernel(k);
+    let mut failure = None;
+    match feature.compute_robust(&ctx, &mut failure) {
         Ok(out) => {
             let change = out
                 .bodies
@@ -169,7 +214,12 @@ pub fn run_fillet(k: &dyn BrepKernel, case: &FilletCase<'_>) -> Result<FilletRun
                 })
                 .map(|r| EdgeId(r.index))
                 .collect();
-            Err(FilletRunError { error, failing })
+            Err(FilletRunError {
+                error,
+                failing,
+                class: failure.as_ref().map(|f| f.class),
+                diagnosis: failure.map(|f| Box::new(f.diagnosis)),
+            })
         }
     }
 }

@@ -1874,3 +1874,13 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   `Generated` faces; recording its trimmed image as `Modified` would let sequential strategies
   and naming follow it (KH-03 works around it for straight edges).
 - S04: `FilletDiagnosis` / `FilletFailure` are ready for SOL-20; `amg-features` was not touched.
+
+### 2026-11-28: S04 SOL-20 -> S20 (requests; `amg-brep` not changed)
+- SOL-20 uses `robust::fillet::{fillet, max_radius}`, `FilletFailure::smallest_max_radius`,
+  `RetryPolicy::{interactive, recompute}` and `RobustCtx` as published. Nothing was missing
+  for fillets.
+- Request, additive: `robust::chamfer::chamfer` with the same chain, gate and diagnosis shape.
+  Until then `solid.chamfer` stays on raw BREP-06.
+- Request, additive: an optional whole-op deadline in `RetryPolicy` (for example
+  `op_deadline: Option<Duration>`, `#[serde(default)]`), so a preview can be bounded without a
+  caller-side watchdog. SOL-20 cancels a child token itself in the meantime.
