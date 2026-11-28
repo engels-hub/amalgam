@@ -8,7 +8,8 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 
 use amg_am::machine::{
-    BedShape, LoadWarning, Machine, MachineKey, MachineLibrary, ProcessParams, Technology,
+    BedShape, LoadWarning, Machine, MachineKey, MachineLibrary, MachineSource, ProcessParams,
+    Technology,
 };
 use amg_am::overhang::AnalysisSettings;
 use amg_am::place::{Placement, ZMode};
@@ -17,6 +18,7 @@ use amg_doc::{BodyId, ExtKey};
 use amg_features::am::{ItemId, PrintSetup, next_setup_key, setups};
 
 use super::layer::AmLayer;
+use super::machine_edit::MachineEditor;
 use super::{
     active_items, add_bodies, current_setup, initial_placement, mesh_of, selected_bodies, settings,
     submit_setup, targeted_items,
@@ -30,6 +32,9 @@ pub const DEFAULT_MACHINE: &str = "builtin:creality/ender-3-v3-ke-kcm";
 
 /// Label of the machine picker's button that keeps a copy of a machine in the user folder.
 pub const SAVE_AS_USER_PROFILE: &str = "Save as User Profile";
+
+/// Label of the machine picker's button that edits the selected machine (AM-16).
+pub const EDIT_MACHINE_SETTINGS: &str = "Edit Machine Settings…";
 
 /// One-line description of a machine ("220 × 220 × 240 mm, FFF, 4 filament slots").
 pub fn machine_summary(m: &Machine) -> String {
@@ -88,6 +93,8 @@ pub struct NewSetupDialog {
     /// Bodies to add (the selection's mesh bodies when the dialog opened).
     pub bodies: Vec<BodyId>,
     saved: Option<Result<String, String>>,
+    /// The machine editor, shown instead of the picker while open (AM-16).
+    editor: Option<MachineEditor>,
 }
 
 impl std::fmt::Debug for NewSetupDialog {
@@ -122,6 +129,7 @@ impl NewSetupDialog {
             name: format!("Setup {n}"),
             bodies,
             saved: None,
+            editor: None,
         }
     }
 
@@ -161,6 +169,43 @@ impl NewSetupDialog {
             self.machine = key;
         }
         Ok(path)
+    }
+
+    /// Opens the editor on the selected machine (AM-16).
+    pub fn edit_machine(&mut self) {
+        self.editor = self
+            .library
+            .get(&self.machine)
+            .cloned()
+            .map(MachineEditor::new);
+    }
+
+    /// The open machine editor.
+    pub fn editor_mut(&mut self) -> Option<&mut MachineEditor> {
+        self.editor.as_mut()
+    }
+
+    /// Draws the editor; OK saves the user profile, selects it and returns to the picker.
+    fn show_editor(&mut self, ctx: &egui::Context) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        match editor.show(ctx) {
+            DialogAction::Ok => {
+                // On an error the editor stays open and shows it.
+                let Ok(saved) = editor.save() else { return };
+                self.editor = None;
+                if let Some(m) = saved {
+                    if let MachineSource::User { path } = &m.source {
+                        self.saved = Some(Ok(format!("Saved to {}", path.display())));
+                    }
+                    self.machine = m.key.clone();
+                    self.offer([m]);
+                }
+            }
+            DialogAction::Cancel => self.editor = None,
+            DialogAction::None => {}
+        }
     }
 
     /// The outcome of the last "Save as User Profile" click: a message, or the error.
@@ -219,16 +264,22 @@ impl NewSetupDialog {
             ui.weak(machine_summary(m));
         }
         let is_user = self.machine.0.starts_with("user:");
-        if ui
-            .add_enabled(!is_user, egui::Button::new(SAVE_AS_USER_PROFILE))
-            .on_disabled_hover_text("This is a user profile already")
-            .clicked()
-        {
-            self.saved = Some(
-                self.save_as_user_profile()
-                    .map(|p| format!("Saved to {}", p.display())),
-            );
-        }
+        ui.horizontal(|ui| {
+            if ui.button(EDIT_MACHINE_SETTINGS).clicked() {
+                self.saved = None;
+                self.edit_machine();
+            }
+            if ui
+                .add_enabled(!is_user, egui::Button::new(SAVE_AS_USER_PROFILE))
+                .on_disabled_hover_text("This is a user profile already")
+                .clicked()
+            {
+                self.saved = Some(
+                    self.save_as_user_profile()
+                        .map(|p| format!("Saved to {}", p.display())),
+                );
+            }
+        });
         match &self.saved {
             Some(Ok(message)) => {
                 ui.weak(message);
@@ -260,6 +311,10 @@ impl AppDialog for NewSetupDialog {
     }
 
     fn show(&mut self, ctx: &egui::Context, cx: &mut AppCx<'_>) -> bool {
+        if self.editor.is_some() {
+            self.show_editor(ctx);
+            return true;
+        }
         let action = DialogFrame::new("New Print Setup").show(ctx, |ui| self.form(ui));
         match action {
             DialogAction::Ok => {
