@@ -7,7 +7,9 @@
 use amg_jobs::diag::{self, DiagConfig, DiagGuard, LOG_ENV};
 use clap::{Parser, Subcommand};
 
+mod commands;
 mod kernel;
+mod runner;
 
 /// Crate version plus the git commit it was built from.
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("AMG_GIT_SHA"), ")");
@@ -23,6 +25,8 @@ struct Cli {
 enum Command {
     /// Print build and runtime information.
     Info,
+    #[command(flatten)]
+    Doc(commands::DocCommand),
     /// Kernel robustness tools (S20).
     Kernel {
         #[command(subcommand)]
@@ -39,6 +43,9 @@ fn main() -> std::process::ExitCode {
     {
         return kernel::worker();
     }
+    // Before anything slow, so that an early Ctrl+C also ends with exit code 130. The other
+    // commands keep the default behaviour.
+    let cancel = matches!(cli.command, Command::Doc(_)).then(commands::cancel_on_ctrl_c);
     let diag = init_diagnostics();
     match cli.command {
         Command::Info => {
@@ -46,6 +53,7 @@ fn main() -> std::process::ExitCode {
             std::process::ExitCode::SUCCESS
         }
         Command::Kernel { command } => kernel::run(command),
+        Command::Doc(command) => commands::run(command, &cancel.unwrap_or_default(), diag),
     }
 }
 

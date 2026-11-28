@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use amg_doc::io::BlobStore;
 use amg_doc::{Command, CommandOutcome, DesignMode, Document, Evaluated, SaveOptions};
-use amg_jobs::{CancelToken, JobSystem};
+use amg_jobs::{CancelToken, JobCtx, JobSystem};
 
 use crate::ScriptError;
 
@@ -159,6 +159,20 @@ impl ScriptDoc {
         path: Option<&Path>,
         opts: &SaveOptions,
     ) -> Result<PathBuf, ScriptError> {
+        self.save_in(path, opts, &JobCtx::detached())
+    }
+
+    /// [`ScriptDoc::save`] under `ctx`: progress is reported to it, and cancelling it before
+    /// the final rename leaves the previous file intact.
+    ///
+    /// # Errors
+    /// As [`ScriptDoc::save`], and [`ScriptError::Cancelled`].
+    pub fn save_in(
+        &mut self,
+        path: Option<&Path>,
+        opts: &SaveOptions,
+        ctx: &JobCtx,
+    ) -> Result<PathBuf, ScriptError> {
         let path = path
             .map(Path::to_path_buf)
             .or_else(|| self.path.clone())
@@ -175,7 +189,7 @@ impl ScriptDoc {
         if opts.thumbnail.is_none() {
             opts.thumbnail.clone_from(&self.thumbnail);
         }
-        amg_doc::save(&path, &self.doc.snapshot(), &opts)?;
+        amg_doc::io::save_in_job(&path, &self.doc.snapshot(), &opts, ctx)?;
         self.doc.history_mut().mark_saved();
         self.blobs = opts.blobs;
         self.path = Some(path.clone());
