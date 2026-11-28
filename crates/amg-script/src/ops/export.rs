@@ -116,9 +116,25 @@ pub fn export(
     req: &ExportRequest,
     cancel: &CancelToken,
 ) -> Result<ExportSummary, ScriptError> {
+    export_in(doc, req, &JobCtx::with_token(cancel.clone()))
+}
+
+/// [`export`] under `ctx`: its token cancels the call and the tessellation and writing
+/// progress is reported to it (a recompute reports through its own job).
+///
+/// If the document is stale this waits for a recompute job on the interactive pool, so a
+/// caller that is itself a job must run on the background pool.
+///
+/// # Errors
+/// As [`export`].
+pub fn export_in(
+    doc: &mut ScriptDoc,
+    req: &ExportRequest,
+    ctx: &JobCtx,
+) -> Result<ExportSummary, ScriptError> {
     let started = Instant::now();
     let format = output_format(req.format, &req.path)?;
-    let eval = doc.evaluated(cancel)?;
+    let eval = doc.evaluated(&ctx.cancel_token())?;
     let design = doc.document().snapshot();
     let selection = explicit_bodies(&design, &eval, &req.bodies)?
         .map_or(ExportSelection::AllVisible, ExportSelection::Bodies);
@@ -128,9 +144,16 @@ pub fn export(
     };
     let jobs = Arc::clone(doc.jobs());
     let (bodies, report) = jobs.install(Priority::Interactive, || {
-        let ctx = JobCtx::with_token(cancel.clone());
-        let scene = scene_from_document(&design, &eval, &selection, &prep, &ctx)?;
-        let report = amg_io::export(&scene, Sink::Path(&req.path), format, &req.options, &ctx)?;
+        ctx.progress_msg(0.0, "Preparing the export");
+        let scene = scene_from_document(&design, &eval, &selection, &prep, &ctx.sub(0.0, 0.3))?;
+        ctx.progress_msg(0.3, "Writing");
+        let report = amg_io::export(
+            &scene,
+            Sink::Path(&req.path),
+            format,
+            &req.options,
+            &ctx.sub(0.3, 1.0),
+        )?;
         Ok::<_, ScriptError>((scene.objects.len(), report))
     })?;
     Ok(summary(
@@ -188,6 +211,19 @@ pub fn convert(
     jobs: &JobSystem,
     cancel: &CancelToken,
 ) -> Result<ExportSummary, ScriptError> {
+    convert_in(req, jobs, &JobCtx::with_token(cancel.clone()))
+}
+
+/// [`convert`] under `ctx`: its token cancels the call and reading and writing progress is
+/// reported to it.
+///
+/// # Errors
+/// As [`convert`].
+pub fn convert_in(
+    req: &ConvertRequest,
+    jobs: &JobSystem,
+    ctx: &JobCtx,
+) -> Result<ExportSummary, ScriptError> {
     let started = Instant::now();
     let format = output_format(req.dst_format, &req.dst)?;
     let mut import = req.import.clone();
@@ -195,14 +231,20 @@ pub fn convert(
         import.unit = UnitChoice::Assume(unit);
     }
     let (imported, bodies, report) = jobs.install(Priority::Interactive, || {
-        let ctx = JobCtx::with_token(cancel.clone());
-        let imported = amg_io::import(Source::Path(&req.src), req.src_format, &import, &ctx)?;
+        ctx.progress_msg(0.0, "Reading");
+        let imported = amg_io::import(
+            Source::Path(&req.src),
+            req.src_format,
+            &import,
+            &ctx.sub(0.0, 0.4),
+        )?;
+        ctx.progress_msg(0.4, "Writing");
         let report = amg_io::export(
             &imported.scene,
             Sink::Path(&req.dst),
             format,
             &req.export,
-            &ctx,
+            &ctx.sub(0.4, 1.0),
         )?;
         let bodies = imported.scene.objects.len();
         Ok::<_, ScriptError>((imported.report, bodies, report))

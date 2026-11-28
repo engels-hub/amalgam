@@ -15,8 +15,34 @@ path = "src/main.rs"
 amg-brep.workspace = true
 amg-core.workspace = true
 amg-jobs.workspace = true
+# SCR-05: the document commands are a thin layer over `amg_script::ops`; the other three
+# only name types of its API.
+amg-script.workspace = true
+amg-doc.workspace = true
+amg-features.workspace = true
+amg-io.workspace = true
 clap.workspace = true
 tracing.workspace = true
+# SCR-05 (already workspace dependencies): the error type and the JSON reports.
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# SCR-05: Ctrl+C and Ctrl+Break as a cancel flag (ADR-012, THIRD_PARTY.md).
+ctrlc = "3.5.3"
+
+[dev-dependencies]
+# SCR-05: end-to-end tests of the commands (ADR-012, THIRD_PARTY.md).
+assert_cmd = "2.2.2"
+predicates = "3.1.4"
+# SCR-05: the SCR-07 fixture designs (`amg-script/tests/common`) and what they need.
+amg-doc = { workspace = true, features = ["test-features"] }
+amg-mesh.workspace = true
+amg-testkit.workspace = true
+tempfile = "3.27.0"
+
+[target.'cfg(windows)'.dev-dependencies]
+# SCR-05: `GenerateConsoleCtrlEvent` for the Ctrl+Break test (already in the tree).
+windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
 
 [features]
 # Tracy profiler layer (forwards to amg-jobs).
