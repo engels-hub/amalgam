@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol10_elbow_rail_scale (S04 SOL-10). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 520.4478821421665
+area = 545.5806233821681
+faces = 4
+edges = 5
+vertices = 3
+bbox_min = [-2.0000001000000003, -2.000000100000004, -0.0000001]
+bbox_max = [20.000000100000005, 2.0000001000000034, 32.0000001]

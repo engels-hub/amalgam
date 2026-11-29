@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol10_parallel_arc (S04 SOL-10). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 160.0
+area = 301.6637138464218
+faces = 6
+edges = 12
+vertices = 8
+bbox_min = [-2.000000099999999, -1.0000001000000012, -0.00000009999999822364316]
+bbox_max = [22.0000001, 1.0000001000000012, 20.00000010000001]

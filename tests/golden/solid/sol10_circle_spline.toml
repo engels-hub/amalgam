@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol10_circle_spline (S04 SOL-10). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 103.28784409555952
+area = 212.85888123389594
+faces = 3
+edges = 3
+vertices = 2
+bbox_min = [-1.0000001000000016, -1.0000001000000023, -0.00000009999999934088834]
+bbox_max = [12.787499330958186, 10.935932251519576, 28.709842314152013]

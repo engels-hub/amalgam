@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol10_taper_spline (S04 SOL-10). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 685.2455124111407
+area = 555.9498492685047
+faces = 3
+edges = 3
+vertices = 2
+bbox_min = [-1.1129683417649354, -1.0950179092809023, -0.0000001000000008019278]
+bbox_max = [15.052671896567814, 13.6280591127924, 30.75164127242201]

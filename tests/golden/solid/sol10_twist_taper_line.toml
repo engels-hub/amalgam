@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol10_twist_taper_line (S04 SOL-10). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 1221.591098946531
+area = 758.3931501908158
+faces = 6
+edges = 12
+vertices = 8
+bbox_min = [-5.691566637994448, -5.691566637994448, -0.0000001]
+bbox_max = [5.691566637994448, 5.691566637994448, 20.0000001]

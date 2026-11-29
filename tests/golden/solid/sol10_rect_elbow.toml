@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol10_rect_elbow (S04 SOL-10). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 331.3274122871835
+area = 512.9911184307753
+faces = 10
+edges = 20
+vertices = 12
+bbox_min = [-2.0, -1.0, 0.0]
+bbox_max = [19.999999999999996, 1.0, 32.0]

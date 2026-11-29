@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol10_twist_elbow (S04 SOL-10). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.0001
+
+[metrics]
+volume = 662.6550951496723
+area = 695.2936458755017
+faces = 10
+edges = 20
+vertices = 12
+bbox_min = [-2.6131834988641605, -2.8284272003880564, -0.00000010000000088817842]
+bbox_max = [20.000000100000005, 2.8284272003880564, 32.0494917660131]

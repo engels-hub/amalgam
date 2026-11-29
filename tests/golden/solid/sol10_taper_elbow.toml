@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol10_taper_elbow (S04 SOL-10). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.0001
+
+[metrics]
+volume = 3154.7826832114906
+area = 1423.1542414668095
+faces = 4
+edges = 5
+vertices = 3
+bbox_min = [-3.938694640338928, -6.623424161313584, -0.00000010000000020882342]
+bbox_max = [20.000000100000015, 6.623424161313574, 36.623424161313565]

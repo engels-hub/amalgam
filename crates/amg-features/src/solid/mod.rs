@@ -21,6 +21,7 @@
 //! - [`shell`]: `solid.shell` and `solid.thicken` (SOL-06).
 //! - [`draft`]: `solid.draft` (SOL-06).
 //! - [`transform`]: `solid.scale` (SOL-06).
+//! - [`sweep`]: `solid.sweep` (SOL-10).
 //!
 //! Without the `occt` feature every kernel call fails with "geometry kernel is not available
 //! in this build", so solid features compute to a clear `Kernel` error.
@@ -41,6 +42,7 @@ pub mod profile;
 pub mod revolve;
 pub mod shell;
 pub mod split;
+pub mod sweep;
 pub mod transform;
 
 pub use combine::Combine;
@@ -70,6 +72,7 @@ pub use profile::{
 pub use revolve::Revolve;
 pub use shell::{BodyFaces, PlannedFace, Shell, ShellDirection, Thicken};
 pub use split::{SplitBody, SplitFace, SplitFaceTool};
+pub use sweep::{RailScaling, Sweep, SweepMode, SweepOrientation};
 pub use transform::{Scale, ScaleKind};
 
 /// Forces this module's feature, tool and dialog registrations to be linked.
