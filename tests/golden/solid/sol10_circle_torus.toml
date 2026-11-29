@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol10_circle_torus (S04 SOL-10). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 1579.1367041742963
+area = 1579.1367041742965
+faces = 1
+edges = 2
+vertices = 1
+bbox_min = [-2.0000001, -2.0000001, -22.0000001]
+bbox_max = [42.0000001, 2.0000001, 22.0000001]

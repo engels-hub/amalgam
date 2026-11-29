@@ -25,6 +25,7 @@
 
 #include <Adaptor3d_Curve.hxx>
 #include <BRepAdaptor_CompCurve.hxx>
+#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
@@ -44,6 +45,7 @@
 #include <GeomFill_TrihedronLaw.hxx>
 #include <Geom2d_Curve.hxx>
 #include <Geom_BSplineCurve.hxx>
+#include <Geom_Curve.hxx>
 #include <Law_Function.hxx>
 #include <Law_Interpol.hxx>
 #include <Law_Linear.hxx>
@@ -56,7 +58,9 @@
 #include <Standard_ConstructionError.hxx>
 #include <TopExp.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
+#include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <TopoDS_Wire.hxx>
@@ -155,6 +159,53 @@ bool spine_on_support(Operand &spine, const TopoDS_Shape &input, const Operand &
   spine.shape = wire.Wire();
   spine.alias = support.copier.get();
   return true;
+}
+
+// Whether `a` is `b` under another top-level TShape: the same vertices, 3D curve and range.
+bool same_edge(const TopoDS_Edge &a, const TopoDS_Edge &b) {
+  TopoDS_Vertex a0;
+  TopoDS_Vertex a1;
+  TopoDS_Vertex b0;
+  TopoDS_Vertex b1;
+  TopExp::Vertices(a, a0, a1);
+  TopExp::Vertices(b, b0, b1);
+  if (a0.IsNull() || b0.IsNull() || !a0.IsSame(b0) || !a1.IsSame(b1)) {
+    return false;
+  }
+  TopLoc_Location a_location;
+  TopLoc_Location b_location;
+  double a_first = 0.0;
+  double a_last = 0.0;
+  double b_first = 0.0;
+  double b_last = 0.0;
+  const occ::handle<Geom_Curve> &a_curve = BRep_Tool::Curve(a, a_location, a_first, a_last);
+  const occ::handle<Geom_Curve> &b_curve = BRep_Tool::Curve(b, b_location, b_first, b_last);
+  return !a_curve.IsNull() && a_curve == b_curve && a_location == b_location &&
+         a_first == b_first && a_last == b_last;
+}
+
+// A support spine given as a compound of edges, with each edge replaced by the support's own
+// edge it stands for (`BrepKernel::make_compound` puts every part under a new top-level
+// TShape, which loses that identity). Edges without a match stay and are refused later. The
+// edge order, and so the history's edge indices, are kept.
+TopoDS_Shape support_spine(const TopoDS_Shape &spine, const TopoDS_Shape &support) {
+  ShapeMap own;
+  TopExp::MapShapes(support, TopAbs_EDGE, own);
+  ShapeMap edges;
+  TopExp::MapShapes(spine, TopAbs_EDGE, edges);
+  BRep_Builder builder;
+  TopoDS_Compound out;
+  builder.MakeCompound(out);
+  for (int e = 1; e <= edges.Extent(); ++e) {
+    TopoDS_Shape chosen = edges(e);
+    for (int s = 1; s <= own.Extent() && !own.Contains(chosen); ++s) {
+      if (same_edge(TopoDS::Edge(edges(e)), TopoDS::Edge(own(s)))) {
+        chosen = own(s).Oriented(edges(e).Orientation());
+      }
+    }
+    builder.Add(out, chosen);
+  }
+  return out;
 }
 
 // Copies `input`; an edge becomes a one-edge wire of its copy when `as_wire`.
@@ -455,10 +506,15 @@ std::unique_ptr<OcOp> pipe_op(const OcShapeList &operands, const OcPipeParams &p
   if (params.mode == MODE_SUPPORT) {
     as_wire[params.aux] = false;
   }
-  std::vector<Operand> ops = copy_all(operands, as_wire);
+  OcShapeList inputs = operands;
+  if (params.mode == MODE_SUPPORT && inputs.shapes[profiles].ShapeType() == TopAbs_COMPOUND) {
+    inputs.shapes[profiles] =
+        support_spine(inputs.shapes[profiles], inputs.shapes[params.aux]);
+  }
+  std::vector<Operand> ops = copy_all(inputs, as_wire);
   auto op = std::make_unique<OcOp>();
   if (params.mode == MODE_SUPPORT &&
-      !spine_on_support(ops[profiles], operands.shapes[profiles], ops[params.aux])) {
+      !spine_on_support(ops[profiles], inputs.shapes[profiles], ops[params.aux])) {
     op->errors.push_back(std::string(INVALID) +
                          "in support mode the spine's edges must be edges of the support");
     return op;
@@ -587,7 +643,7 @@ std::unique_ptr<OcOp> pipe_op(const OcShapeList &operands, const OcPipeParams &p
   // `Generated` also covers the spine: its edges give the faces along them, its vertices the
   // section edges there.
   record(
-      operands, ops, pipe, [](const TopoDS_Shape &) { return Shapes{}; },
+      inputs, ops, pipe, [](const TopoDS_Shape &) { return Shapes{}; },
       [](const TopoDS_Shape &, Shapes images) { return images; }, rec);
   TopoDS_Shape first;
   TopoDS_Shape last;

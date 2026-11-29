@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol10_rail_scale (S04 SOL-10). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 373.33333333333337
+area = 400.8983201874601
+faces = 6
+edges = 12
+vertices = 8
+bbox_min = [-4.0000001, -2.0000001, -0.0000001]
+bbox_max = [4.0000001, 2.0000001, 20.0000001]

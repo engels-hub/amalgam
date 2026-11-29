@@ -183,7 +183,17 @@ pub(crate) fn lower_pipe(operands: &[Shape], profiles: usize, opts: &PipeOpts) -
     if wires == 0 {
         return Err(invalid("profiles", "a pipe needs a wire profile"));
     }
-    check_wire("spine", "the spine", &operands[profiles])?;
+    let spine = &operands[profiles];
+    // A support spine of several edges comes as a compound of the support's own edges, which
+    // only the shim can join into a wire without copying them (S04 SOL-10).
+    let edge_set = matches!(opts.mode, PipeMode::Support { .. })
+        && !spine.is_null()
+        && spine.kind() == ShapeKind::Compound
+        && spine.count(SubKind::Edge) > 0
+        && spine.count(SubKind::Face) == 0;
+    if !edge_set {
+        check_wire("spine", "the spine", spine)?;
+    }
     let mut binormal = Vec3::ZERO;
     let mut contact = false;
     let mode = match opts.mode {

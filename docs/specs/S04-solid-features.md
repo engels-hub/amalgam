@@ -672,7 +672,7 @@ note §5.2 checked by at least one edit-and-resolve test per feature.
 | SOL-07 | Combine (join/cut/intersect, keep tools), split body (plane, face, body; extend tool), split face (surface tool; sketch curves along a vector) | SOL-01, BREP-16, CON-03 | P0 | Done | 1. Combine golden cases for each op, with and without keep tools; consumed tools are `Consumed { into }` (TNP-23 meets its `expect`). 2. Splitting a box by a plane gives pieces in the naming-note order (piece 0 keeps the `BodyId`); TNP-21 meets its `expect`. 3. Split face by a sketch line projected along the sketch normal and by a plane: two faces whose areas match within 1e-9. 4. A tool that doesn't cross fails `NoSplit` with the "extend the tool" hint. |
 | SOL-08 | Pattern (rectangular, circular; bodies and features; suppressed instances; identical compute) + mirror (bodies new/join, features) on `SolidTool` and `mirrored` (R-S04-6) | SOL-01, SOL-02, CON-03, BREP-14 | P0 | Done | 1. 3×4 rectangular and 6-instance circular body patterns (incl. symmetric and 2 suppressed instances): body count and total volume exact. 2. A 10×10 feature pattern of a Ø3 cut-extrude in a 100×100×5 plate: analytic volume within 1e-9 relative, **one** boolean call (kernel call counter), instances share TShapes (`Shape::transformed` only), full recompute < 300 ms (`budget/sol-pattern-100`). 3. Mirror of a body and of an extrude boss: mirrored volume equal, BRepCheck valid (orientation). 4. TNP-17 and TNP-18 meet their `expect`. |
 | SOL-09 | Move/copy (free, translate, rotate, point-to-point), align, offset face (R-S04-5), replace face, delete face (heal / remove), press-pull dispatch | SOL-01, BREP-07, BREP-16, CON-03 | P0 | Done | 1. Move keeps names: a fillet ref on a moved body resolves `Exact`; a copy is a new body named `instanced(self, slot)`. 2. Align face-to-face makes the faces coplanar within 1e-9 mm. 3. Offset of a box top by +2 mm changes the height by 2 within 1e-9; a cylinder face +1 mm changes the radius by 1 within 1e-9. 4. Replace face onto an offset plane matches the analytic volume. 5. Delete of a fillet face with heal gives the pre-fillet volume within 1e-6; without heal gives an open body with the expected free edges. 6. `dispatch` maps a face, an edge and a profile selection to `solid.offset_face`, `solid.fillet` and `solid.extrude`. |
-| SOL-10 | Sweep: path (chain), guide rail (none/scale/stretch), guide surface (R-S04-7), distance, taper, twist, orientation | SOL-01, BREP-15, CON-03 | P1 | Todo | 1. Circle swept along a line and along an arc within 1e-6 of the analytic volume; along a 3D spline within 0.1 % of the reference. 2. Twist 90° and taper 5° match reference volumes within 1e-4 relative. 3. Guide-rail scale vs stretch give the reference volumes; a guide-surface sweep stays normal to the surface (sampled angle < 0.1°). 4. Distance 0.5 gives half the length (volume within 1e-6). 5. A self-intersecting sweep fails with a clean error. 6. Lateral faces of a multi-edge path have the naming-note names (`Split{self, i, m}` or spine tags). |
+| SOL-10 | Sweep: path (chain), guide rail (none/scale/stretch), guide surface (R-S04-7), distance, taper, twist, orientation | SOL-01, BREP-15, CON-03 | P1 | Review | 1. Circle swept along a line and along an arc within 1e-6 of the analytic volume; along a 3D spline within 0.1 % of the reference. 2. Twist 90° and taper 5° match reference volumes within 1e-4 relative. 3. Guide-rail scale vs stretch give the reference volumes; a guide-surface sweep stays normal to the surface (sampled angle < 0.1°). 4. Distance 0.5 gives half the length (volume within 1e-6). 5. A self-intersecting sweep fails with a clean error. 6. Lateral faces of a multi-edge path have the naming-note names (`Split{self, i, m}` or spine tags). |
 | SOL-11 | Loft feature + dialog (profiles, rails, centerline, end conditions, point mapping) on the S20 loft builder (`robust::loft::build`), not raw `ThruSections`; live correspondence lines from `loft::prepare`; `LoftDiagnostics` in the dialog | SOL-01, KH-08, KH-18, SK-06 | P1 | Todo | 1. ≥ 98 % success on the loft corpus (KH-05) driven through `solid.loft` (matches KH-18 Done-when 1). 2. Preview uses `RetryPolicy::interactive()`; correspondence lines come from `prepare` in < 20 ms on corpus median. 3. Warnings (`HighTwist`, `CrossingCorrespondence`) appear as feature warnings. 4. TNP-X4 meets its `expect`. |
 | SOL-12 | Hole: placements (sketch points, on face with two edge distances, at point), types (simple, counterbore, countersink), tap types (simple, clearance, tapped, taper tapped), drill point, extents; ISO metric coarse + fine table (`standards`); cosmetic threads (`cosmetic_threads`) and modeled tapped threads via the BREP-11 helper | SOL-02, BREP-11 | P1 | Todo | 1. Golden cases for every hole type × {simple, clearance, tapped} × {flat, 118°}, on distance, to-object and all extents, within 1e-9 relative (analytic). 2. Holes at 3 sketch points; deleting point 1 keeps the names of the others (TNP-X5 meets its `expect`). 3. The ISO metric table covers ISO 261 M1.6–M64 coarse and fine; the test recomputes D1, D2, d3 from ISO 68-1 within 1e-3 mm and checks tap drills and ISO 273 clearances against the source table. 4. A modeled M6 tapped hole is valid and its minor diameter measures 4.917 ± 1e-3 mm. 5. `cosmetic_threads` lists a tapped hole with its size and length. 6. `clearance` = 0.2 on an M6 clearance hole and a modeled thread enlarges the hole radius / thread diameters by exactly 0.2 mm (measured); a parameter-driven `clearance` recomputes; default 0 reproduces pure ISO values (QUESTIONS #53). |
 | SOL-13 | Rib and web: open sketch curves, thickness and side, depth to next or distance, normal-to-sketch and parallel-to-sketch modes (parallel: lines only), curve ends extended to the body | SOL-18, CON-03 | P1 | Todo | 1. A straight rib between two walls of a U-channel fills to the floor (to next): analytic volume within 1e-9. 2. A curved rib in normal mode, 2 mm thick, matches the reference within 1e-6. 3. A web of 3 crossing lines gives one fused body with the expected face count. 4. Parallel mode with an arc fails with a clear `Invalid` error. |
@@ -2104,3 +2104,70 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
   minimal additive change) now checks the centred walls' volume against L·t·h within 1e-6
   (ellipse 3.8e-11, spline 2.9e-11). It also compares them with the new goldens
   `tests/golden/solid/sol18_{ellipse,spline}_center.toml` (rel 1e-9). The cap-area check stays.
+
+### 2026-11-29 - SOL-10 sweep (lane C)
+- **Landed.** `amg_features::solid::sweep` (`solid.sweep` v1, `Sweep`, `RailScaling`,
+  `SweepMode`, `SweepOrientation` with the Interfaces' fields, `register_tool!`, dialog
+  registration in `sweep/dialog.rs`, group "create", order 30, not pinned). New public items:
+  `Sweep::along`, `SolidError::SweepSelfIntersects`.
+- **Behaviour.**
+  - Path: sketch curves and body edges, in any pick order, forming one chain or loop. It starts
+    at the end nearest to the first profile (a closed one at the nearest junction or point,
+    running along the profile normal). The profile keeps its position relative to the start.
+    `chain` grows sketch picks over non-construction curves while exactly two meet at a point,
+    and edge picks over tangent edges (1e-3 rad).
+  - Path alone: `make_wire` + `pipe` (corrected Frenet; "parallel" = fixed). Each boundary loop
+    is swept on its own, hole sweeps are cut from the outer one.
+  - Distance: the first `distance` of the arc length, (0, 1].
+  - Taper: a linear scale of each loop about the path, end factor `1 ± D·tan θ / ρ`,
+    `ρ = 2·area / perimeter` (`+` outer, `−` holes). Taper and twist run linearly in arc
+    length: OCCT applies a law linearly in curve parameter (2.7 % volume error for a taper on
+    a spline), so the feature samples the laws on ellipses and splines.
+  - Guide rail without scaling: `PipeMode::Guide`. Scale and stretch, and twist with taper
+    (which OCCT's pipe can't combine), loft placed sections (`thru_sections`, 32 or more per
+    path curve, one loft per curve, fused): the section frame is (towards the rail, tangent
+    cross it, tangent) with factor rail distance / start distance, in both directions (scale)
+    or towards the rail only (stretch); twist with taper carries the frame with the least
+    rotation.
+  - Guide surface: `PipeMode::Support`; the path must be curved edges of the picked faces' body.
+  - Self-intersection: each swept solid is tessellated (0.2 % chord, 0.25 rad) and checked
+    with `amg_mesh::self_intersections`; skipped in preview.
+  - Naming: `Lateral#k` from the profile edge's sketch curve (face profiles: the body edge's
+    name), `k` = the path curve's place in the path's sketch-id order (the note's spine-tag
+    rule, from the pipe history; body edges follow, in travel order); one curve gives
+    `Lateral#0`. `StartCap#0` / `EndCap#0` from `Region(p)` / `Sel(r)`.
+- **Done-when evidence** (`crates/amg-features/tests/solid_sweep.rs` +
+  `solid_sweep/occt.rs`, `dw*_` tests; goldens `tests/golden/solid/sol10_*.toml`; volumes from
+  `mass_props` against closed forms or Pappus; solids BRepCheck-valid; relative errors):
+  1. Circle along a line 0, an arc 0, a full circle 7e-16, a sketch spline 3.0e-8, a 3D spline
+     edge 7.5e-8 (bound 1e-3).
+  2. Twist 90° 3.9e-7; taper ±5° circle and square ≤ 1.3e-15; both together on a line 6.1e-9
+     and on a line + arc 8.3e-11; taper on the 3D spline 4.6e-8.
+  3. Rail none / scale / stretch on a diverging rail 160 / 373.33 / 240 mm³ (exact); scale and
+     stretch along line + arc 8.6e-11. A rail on the 3D path turns the profile within 0.003°.
+     Guide surface: worst angle to the normal over 51 samples 0.0018° (89.4° without the
+     surface); two tangent edges from either end, volume 1.2e-7.
+  4. Distance 0.5: line 0, line + arc 2e-16, spline 8.7e-8, scaled rail 6.1e-12.
+  5. A radius 5 tube on a radius 3 bend and a path crossing itself fail with "the sweep
+     intersects itself" and no body.
+  6. A rectangle on line + arc gives `Lateral#0` and `Lateral#1` from each of the 4 curves;
+     every face reference stays `Exact` through a longer path, twist, taper, both, and a
+     shorter distance.
+- **Deviations and limits.**
+  - The taper is the exact offset only for circles and polygons with an inscribed circle,
+    centred on the path; other profiles (a non-square rectangle) are scaled, not offset.
+  - Scaled rails and twist with taper need a tangent-continuous path. Twist with taper uses the
+    least-rotation frame, which can differ from the corrected Frenet frame of a twist alone on
+    a non-planar path.
+  - No taper, twist or parallel orientation with a rail or surface.
+  - Guide surface: no sketch-curve paths, no straight edges (OCCT), no partial distance
+    (`NotYet`).
+  - The self-intersection check can miss overlaps below the chord error.
+  - An empty path is valid data (the dialog's defaults need no path) and fails at compute.
+  - No benchmark: the vision document sets no sweep budget.
+- **Interface changes elsewhere.** S02 (2026-11-29): a compound of support edges as the spine
+  in support mode (`amg-brep` `lower_pipe`, `occt_sweep.cpp`). No new dependency. amg-ui was
+  not run.
+- **Leftovers.** Occurrence-path (`InContext`) path and rail picks; manipulators (UI-06);
+  guide surfaces with sketch paths and partial distance; SOL-19 (pipe) can reuse
+  `sweep::path`.

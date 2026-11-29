@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol10_circle_arc (S04 SOL-10). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 394.7841760435743
+area = 419.9169172722926
+faces = 3
+edges = 3
+vertices = 2
+bbox_min = [-2.0000001, -2.0000001, -0.0000001]
+bbox_max = [20.000000100000005, 2.0000001, 22.0000001]

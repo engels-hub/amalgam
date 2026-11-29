@@ -3770,3 +3770,15 @@ Additive; no existing method or shim function changed.
     the new struct `OcGordon`.
 
   `SHIM_VERSION` stays 4, and `kernel_version()` is unchanged.
+
+### 2026-11-29: multi-edge support spines, changed for S04 SOL-10 (lane C)
+- `amg-brep` `sweep::lower_pipe`: in `PipeMode::Support` the spine operand may also be a
+  compound of edges (no faces), in path order. Other modes still take only a wire or an edge.
+  The `BrepKernel::pipe` doc says so.
+- `amg-occt-sys` `cpp/occt_sweep.cpp`: `pipe_op` replaces each edge of such a compound with the
+  support's own edge it stands for (same vertices, 3D curve and range), because
+  `make_compound` puts every part under a new top-level TShape and the support mode needs the
+  support's own edges. Edge order and history indices are unchanged; unmatched edges are
+  refused as before. `SHIM_VERSION` is unchanged.
+- Tested through `amg-features` (`solid_sweep`,
+  `dw3_guide_surface_along_two_edges_from_either_end`).

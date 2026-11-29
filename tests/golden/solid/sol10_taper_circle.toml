@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol10_taper_circle (S04 SOL-10). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.0001
+
+[metrics]
+volume = 1509.1998682658173
+area = 769.0625384187674
+faces = 3
+edges = 3
+vertices = 2
+bbox_min = [-5.7497733705184775, -5.749773370518487, -0.0000001000000008575937]
+bbox_max = [5.749773370518478, 5.7497733705184775, 20.0000001]

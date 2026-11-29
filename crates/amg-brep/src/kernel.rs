@@ -271,8 +271,9 @@ pub trait BrepKernel: Send + Sync {
     /// Profiles swept along a spine (`BRepOffsetAPI_MakePipeShell`), on private copies of the
     /// operands. `operands` are `[profiles..., spine, aux?]`: `profiles` leading profiles (wires
     /// or edges; the first and last may be vertices, punctual sections), the spine (a wire or
-    /// an edge), and for [`crate::PipeMode::Guide`] / [`crate::PipeMode::Support`] the guide
-    /// wire or support shell, whose operand index is the one after the spine.
+    /// an edge; in support mode also a compound of the support's edges, in path order), and for
+    /// [`crate::PipeMode::Guide`] / [`crate::PipeMode::Support`] the guide wire or support
+    /// shell, whose operand index is the one after the spine.
     ///
     /// - `opts.mode`: corrected Frenet, Frenet, fixed (sections stay parallel: they are only
     ///   translated), constant binormal, a guide wire (plane mode; `contact` keeps the section

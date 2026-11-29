@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol10_taper_square (S04 SOL-10). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.0001
+
+[metrics]
+volume = 1921.5729531851412
+area = 979.2008362891825
+faces = 6
+edges = 12
+vertices = 8
+bbox_min = [-5.749773370518486, -5.749773370518486, -0.0000001]
+bbox_max = [5.749773370518486, 5.749773370518486, 20.0000001]

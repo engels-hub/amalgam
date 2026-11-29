@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol10_half_line (S04 SOL-10). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 188.49555921538757
+area = 213.62830044410586
+faces = 3
+edges = 3
+vertices = 2
+bbox_min = [-2.0, -2.0, 0.0]
+bbox_max = [2.0, 2.0, 15.0]

@@ -55,6 +55,9 @@ pub enum SolidError {
     /// A split tool that does not split the body.
     #[error("the tool does not split the body")]
     NoSplit,
+    /// A sweep whose solid crosses itself.
+    #[error("the sweep intersects itself")]
+    SweepSelfIntersects,
     /// A pattern seed without a [`crate::solid::ToolRegistration`].
     #[error("feature kind `{0}` can't be patterned")]
     NotPatternable(String),
@@ -94,7 +97,9 @@ impl SolidError {
             SolidError::UnknownThread(_) => Some("size"),
             SolidError::Invalid { field, .. } => Some(field),
             SolidError::NoSplit => Some("tool"),
-            SolidError::NothingToCut | SolidError::NothingToIntersect => None,
+            SolidError::NothingToCut
+            | SolidError::NothingToIntersect
+            | SolidError::SweepSelfIntersects => None,
         }
     }
 }
@@ -124,6 +129,9 @@ impl amg_core::Diagnostic for SolidError {
             SolidError::TargetMissed => "Turn on Extend faces.",
             SolidError::AxisCrossesProfile => "The profile crosses the axis; move the axis.",
             SolidError::NoSplit => "Extend the tool so it crosses the body.",
+            SolidError::SweepSelfIntersects => {
+                "Use a smaller profile, taper or twist, or a path with wider bends."
+            }
             _ => return None,
         };
         Some(h.to_owned())
