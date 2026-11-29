@@ -90,9 +90,9 @@ joints, direct mode, Python API.
   SOL-25 (thread), SOL-26 (emboss), SOL-27 (surface repair), INS-04..06, INS-12, KH-04, KH-19, KH-06, KH-14, KH-15, KH-08, KH-18
   (loft builder lands with SOL-11)
 - B: SK-08, SK-10, SK-11
-- C: MESH-11..15, MESH-24, MESH-25, IMP-01, IMP-02, IMP-04..06, IMP-08, IMP-11..13, IMP-15,
+- C: MESH-13 first (owner 2026-11-29: mesh to body is the top priority), MESH-31, MESH-32, MESH-33, MESH-11..15, MESH-24, MESH-25, IMP-01, IMP-02, IMP-04..06, IMP-08, IMP-11..13, IMP-15,
   IMP-16
-- D: RND-05, RND-09, UI-11, UI-18
+- D: UI-28 first (demo mesh off), then RND-15, RND-16, RND-17, UI-24..27 (owner UI feedback 2026-11-29), RND-05, RND-09, UI-11, UI-18
 - E: DOC-08, ASM-03, ASM-04, ASM-11, ASM-12, ASM-05, SCR-01..03, SCR-09..11
 - G: IO-07, IO-08, IO-10, IO-12 (3MF Prusa), MAT-02, MAT-03, MAT-08, AM-07, AM-15 (resin
   printability)
