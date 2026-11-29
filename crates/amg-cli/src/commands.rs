@@ -29,9 +29,9 @@ use serde::Serialize;
 
 use crate::runner::{self, Outcome};
 
-const EXIT_ERROR: u8 = 1;
+pub(crate) const EXIT_ERROR: u8 = 1;
 const EXIT_FEATURE_ERRORS: u8 = 3;
-const EXIT_CANCELLED: u8 = 130;
+pub(crate) const EXIT_CANCELLED: u8 = 130;
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum DocCommand {
@@ -176,6 +176,9 @@ pub(crate) enum Failure {
         /// The error.
         source: ScriptError,
     },
+    /// A `kernel` command failed.
+    #[error("{0}")]
+    Kernel(String),
     /// A report could not be serialized.
     #[error("cannot write the report: {0}")]
     Report(#[from] serde_json::Error),

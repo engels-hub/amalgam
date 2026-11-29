@@ -47,8 +47,16 @@ windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
 [features]
 # Tracy profiler layer (forwards to amg-jobs).
 tracy = ["amg-jobs/tracy"]
-# Link OCCT for `kernel harness` (S20 KH-02); without it every corpus case is a setup error.
+# Link OCCT for the `kernel` commands (S20): without it `kernel replay` and `kernel promote`
+# refuse to run and every `kernel harness` case is a setup error.
 occt = ["amg-brep/occt"]
+
+# SCR-08: the S20 KH-02 example `kernel-harness` of `amg-brep`, built with this crate so that
+# `tests/kernel.rs` can compare the report of `kernel harness` with the example's.
+[[example]]
+name = "kernel-harness-reference"
+path = "../amg-brep/examples/kernel-harness.rs"
+test = false
 
 [lints]
 workspace = true
