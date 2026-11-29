@@ -193,7 +193,11 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
             let mut app = AmalgamApp::new(AppConfig {
                 jobs: Arc::clone(&app_jobs),
                 repaint: slot,
-                viewport: Box::new(RenderViewport::new(rs.clone(), view)),
+                // RND-17: view settings (the ground grid) are remembered per user.
+                viewport: Box::new(
+                    RenderViewport::new(rs.clone(), view)
+                        .with_prefs_path(amg_ui::view_prefs::default_view_prefs_path()),
+                ),
                 registry,
                 theme: args.theme,
                 layout_path: default_layout_path(),

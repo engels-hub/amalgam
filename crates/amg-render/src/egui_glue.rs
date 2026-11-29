@@ -234,6 +234,8 @@ pub enum CameraAction {
     SetProjection(Projection),
     /// Change the view's visual style.
     SetVisualStyle(VisualStyle),
+    /// Show (`true`) or hide the view's ground grid (RND-17).
+    SetGroundGrid(bool),
     /// Make the next primary-button drag orbit, pan or zoom (nav-bar tool buttons).
     StartMode(nav::NavMode),
 }
@@ -337,8 +339,8 @@ const VISUAL_STYLES: [(VisualStyle, &str); 6] = [
     ),
 ];
 
-/// Fusion-style bottom nav bar: orbit, pan, zoom, fit, a projection toggle and the visual style
-/// menu. Returns the action of the button clicked this frame.
+/// Fusion-style bottom nav bar: orbit, pan, zoom, fit, a projection toggle, the visual style
+/// menu and the ground grid toggle (RND-17, selected while [`ViewStyle::ground_grid`]). Returns the action of the button clicked this frame.
 pub fn nav_bar(ui: &mut egui::Ui, style: &ViewStyle, cam: &Camera) -> Option<CameraAction> {
     let mut action = None;
     ui.horizontal(|ui| {
@@ -388,6 +390,13 @@ pub fn nav_bar(ui: &mut egui::Ui, style: &ViewStyle, cam: &Camera) -> Option<Cam
                     }
                 }
             });
+        if ui
+            .selectable_label(style.ground_grid, "Grid")
+            .on_hover_text("Show or hide the ground grid")
+            .clicked()
+        {
+            action = Some(CameraAction::SetGroundGrid(!style.ground_grid));
+        }
     });
     action
 }
@@ -404,7 +413,8 @@ fn nav_apparent_height(cam: &Camera) -> f64 {
 
 /// Applies a camera action with `nav` (animated where the action is a view change), with
 /// `bounds` the visible scene and `size_px` the view size. Returns the actions that are not
-/// camera changes ([`CameraAction::SetVisualStyle`], [`CameraAction::StartMode`]) for the shell.
+/// camera changes ([`CameraAction::SetVisualStyle`], [`CameraAction::SetGroundGrid`],
+/// [`CameraAction::StartMode`]) for the shell.
 pub fn apply_camera_action(
     nav: &mut nav::NavController,
     cam: &mut Camera,
@@ -434,7 +444,9 @@ pub fn apply_camera_action(
         }
         CameraAction::Fit => nav.fit(cam, bounds, size_px, true),
         CameraAction::SetProjection(p) => nav.set_projection(cam, p),
-        CameraAction::SetVisualStyle(_) | CameraAction::StartMode(_) => return Some(action),
+        CameraAction::SetVisualStyle(_)
+        | CameraAction::SetGroundGrid(_)
+        | CameraAction::StartMode(_) => return Some(action),
     }
     None
 }

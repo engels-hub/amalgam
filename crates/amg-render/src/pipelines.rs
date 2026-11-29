@@ -41,6 +41,7 @@ const PICK_PRIM_WGSL: &str = include_str!("shaders/pick_prim.wgsl");
 const PICK_FIX_WGSL: &str = include_str!("shaders/pick_fix.wgsl");
 const OVERLAY_WGSL: &str = include_str!("shaders/overlay.wgsl");
 const OVERLAY_PICK_WGSL: &str = include_str!("shaders/overlay_pick.wgsl");
+const GROUND_GRID_WGSL: &str = include_str!("shaders/ground_grid.wgsl");
 pub(crate) const FULLSCREEN_WGSL: &str = include_str!("shaders/fullscreen.wgsl");
 
 /// Pick id target (RND-04): pick id, `kind << 30 | sub`.
@@ -132,6 +133,9 @@ pub(crate) enum PipelineKind {
     PickOverlayPoint,
     /// Overlay handle triangles.
     PickOverlayTri,
+    /// The ground grid (RND-17) into the final image, reading the scene depth like the
+    /// overlays; it has no pick variant.
+    GroundGrid,
 }
 
 /// A pipeline variant: what it draws and at which sample count.
@@ -220,6 +224,7 @@ impl PipelineKey {
             PipelineKind::PickOverlayLine
             | PipelineKind::PickOverlayPoint
             | PipelineKind::PickOverlayTri => "pick overlays",
+            PipelineKind::GroundGrid => "ground grid",
         }
     }
 
@@ -349,6 +354,16 @@ pub(crate) fn overlay_wgsl(samples: u32) -> String {
     )
 }
 
+/// Full WGSL of the ground grid module (RND-17) reading a scene depth of `samples` samples.
+pub(crate) fn ground_grid_wgsl(samples: u32) -> String {
+    let depth = if samples > 1 {
+        "texture_depth_multisampled_2d"
+    } else {
+        "texture_depth_2d"
+    };
+    GROUND_GRID_WGSL.replace("SCENE_DEPTH_TEXTURE", depth)
+}
+
 /// Full WGSL of the overlay handle pick module: the pick module plus `overlay_pick.wgsl`.
 pub(crate) fn overlay_pick_wgsl() -> String {
     format!("{}\n{OVERLAY_PICK_WGSL}", pick_wgsl(false))
@@ -410,6 +425,8 @@ pub(crate) struct Layouts<'a> {
     pub overlay_depth: [&'a wgpu::BindGroupLayout; 2],
     /// Group 3 of the overlay pipelines: an image and its sampler.
     pub overlay_image: &'a wgpu::BindGroupLayout,
+    /// Group 0 of the ground grid: its uniform (group 1 is `overlay_depth`).
+    pub ground_grid: &'a wgpu::BindGroupLayout,
 }
 
 /// Everything needed to build any variant; cheap to share with job threads.
@@ -447,6 +464,9 @@ pub(crate) struct PipelineFactory {
     overlay_layout: [wgpu::PipelineLayout; 2],
     /// The overlay handle pick module, compiled on first use.
     overlay_pick_shader: OnceLock<wgpu::ShaderModule>,
+    /// Ground grid modules (RND-17), as `overlay_shader`.
+    ground_grid_shader: [OnceLock<wgpu::ShaderModule>; 2],
+    ground_grid_layout: [wgpu::PipelineLayout; 2],
 }
 
 impl PipelineFactory {
@@ -540,6 +560,17 @@ impl PipelineFactory {
                 })
             }),
             overlay_pick_shader: OnceLock::new(),
+            ground_grid_shader: [OnceLock::new(), OnceLock::new()],
+            ground_grid_layout: [0, 1].map(|i| {
+                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("amg ground grid"),
+                    bind_group_layouts: &[
+                        Some(layouts.ground_grid),
+                        Some(layouts.overlay_depth[i]),
+                    ],
+                    immediate_size: 0,
+                })
+            }),
         }
     }
 
@@ -562,6 +593,45 @@ impl PipelineFactory {
                     source: wgpu::ShaderSource::Wgsl(overlay_pick_wgsl().into()),
                 })
         })
+    }
+
+    /// Builds the ground grid pipeline (RND-17): a full-screen triangle blended into the final
+    /// image, without a depth attachment.
+    fn build_ground_grid(&self, key: PipelineKey, label: &str) -> wgpu::RenderPipeline {
+        let i = usize::from(key.samples > 1);
+        let module = self.ground_grid_shader[i].get_or_init(|| {
+            self.device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("amg ground grid"),
+                    source: wgpu::ShaderSource::Wgsl(ground_grid_wgsl(key.samples).into()),
+                })
+        });
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&self.ground_grid_layout[i]),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs_ground_grid"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some("fs_ground_grid"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: FINAL_FORMAT,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
     }
 
     /// Builds an overlay pipeline (`key.kind` is one of the `Overlay*` / `PickOverlay*` kinds).
@@ -980,6 +1050,7 @@ impl PipelineFactory {
             | PipelineKind::PickOverlayLine
             | PipelineKind::PickOverlayPoint
             | PipelineKind::PickOverlayTri => self.build_overlay(key, &label),
+            PipelineKind::GroundGrid => self.build_ground_grid(key, &label),
             PipelineKind::Mesh {
                 lighting,
                 flat,

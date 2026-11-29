@@ -43,6 +43,10 @@ harness = false
 name = "overlay"
 harness = false
 
+[[bench]]
+name = "ground_grid"
+harness = false
+
 [[example]]
 name = "spin"
 required-features = ["egui"]

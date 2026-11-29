@@ -15,6 +15,7 @@ use crate::analysis::{
 use crate::camera::{Camera, DepthRange, Projection};
 use crate::cull::{DrawPlan, Frustum, MeshDraw};
 use crate::diagnostics::{Diagnostics, GpuErrorLog, VramUsage, texture_bytes};
+use crate::ground_grid::{GroundGridUniform, ground_grid_uniform};
 use crate::highlight::HighlightLayer;
 use crate::lines::{
     GpuEdges, LINE_RECORD_BYTES, LineDraw, LineGeometry, LinePass, LinePlan, LineView, VisualStyle,
@@ -54,9 +55,9 @@ const INITIAL_STATE_WORDS: u64 = 64;
 
 /// In-flight timestamp readbacks per view; a frame with none free is simply not timed.
 const TIMER_SLOTS: usize = 4;
-/// Begin and end of up to seven passes (depth pre-pass, opaque, cap depth, edges, silhouettes,
-/// final, overlays).
-const TIMER_QUERIES: u32 = 14;
+/// Begin and end of up to eight passes (depth pre-pass, opaque, cap depth, edges, silhouettes,
+/// final, ground grid, overlays).
+const TIMER_QUERIES: u32 = 16;
 /// Finished frames kept for [`Renderer::drain_gpu_timings`].
 const TIMER_HISTORY: usize = 256;
 
@@ -88,13 +89,17 @@ const PASS_SETS: [&[&str]; 8] = [
 ];
 
 /// The timed passes of a frame, indexed by `prepass | caps << 1 | silhouettes << 2 |
-/// overlays << 3`: [`PASS_SETS`], plus the `overlays` pass (RND-07) after `final`.
+/// overlays << 3 | ground grid << 4`: [`PASS_SETS`], plus the `ground grid` pass (RND-17) and
+/// the `overlays` pass (RND-07) after `final`.
 fn pass_set(index: usize) -> &'static [&'static str] {
     static SETS: OnceLock<Vec<&'static [&'static str]>> = OnceLock::new();
     SETS.get_or_init(|| {
-        (0..16)
+        (0..32)
             .map(|i| {
                 let mut v = PASS_SETS[i & 7].to_vec();
+                if i & 16 != 0 {
+                    v.push("ground grid");
+                }
                 if i & 8 != 0 {
                     v.push("overlays");
                 }
@@ -102,7 +107,7 @@ fn pass_set(index: usize) -> &'static [&'static str] {
                 leaked
             })
             .collect()
-    })[index & 15]
+    })[index & 31]
 }
 
 /// Silhouette thresholds (design note §6): normal angle above 35°, or a linear-depth jump above
@@ -288,6 +293,13 @@ pub struct ViewStyle {
     pub silhouettes: bool,
     /// Linear RGB of the silhouette outline. Default: the default edge colour.
     pub silhouette_color: [f32; 3],
+    /// Draw the ground grid on the world XY plane (RND-17): adaptive line spacing
+    /// ([`crate::ground_grid_spacing`]), faded with distance and view angle, hidden behind
+    /// geometry, under the overlays and never picked. Default off (the app turns it on).
+    pub ground_grid: bool,
+    /// Linear RGB of the ground grid lines (minor lines are drawn fainter). Default: a mid
+    /// blue-grey for the default dark background.
+    pub ground_grid_color: [f32; 3],
 }
 
 impl Default for ViewStyle {
@@ -303,6 +315,8 @@ impl Default for ViewStyle {
             visual: VisualStyle::default(),
             silhouettes: false,
             silhouette_color: [0.015, 0.017, 0.02],
+            ground_grid: false,
+            ground_grid_color: [0.22, 0.24, 0.28],
         }
     }
 }
@@ -644,6 +658,8 @@ struct ViewSlot {
     pick_timer: Option<GpuTimer>,
     /// This frame's overlay geometry and its buffers (RND-07).
     overlay: OverlayGpu,
+    /// The ground grid uniform and its bind group, made when the view first draws it (RND-17).
+    ground_grid: Option<(wgpu::Buffer, wgpu::BindGroup)>,
 }
 
 /// The id, depth and depth-test targets of a view's pick passes (single-sampled).
@@ -687,6 +703,7 @@ impl ViewSlot {
                 .chain(&o.inset_cameras)
                 .map(wgpu::Buffer::size)
                 .sum::<u64>()
+            + self.ground_grid.as_ref().map_or(0, |(b, _)| b.size())
             + [&self.timer, &self.pick_timer]
                 .into_iter()
                 .flatten()
@@ -774,6 +791,8 @@ pub struct Renderer {
     overlay_depth_layouts: [wgpu::BindGroupLayout; 2],
     /// Group 3 of the overlay pipelines (image + sampler).
     overlay_image_layout: wgpu::BindGroupLayout,
+    /// Group 0 of the ground grid pipeline: its uniform (RND-17).
+    ground_grid_layout: wgpu::BindGroupLayout,
     overlay_sampler: wgpu::Sampler,
     /// Group 3 for untextured overlay draws (a 1x1 white image).
     white_image_bind: wgpu::BindGroup,
@@ -890,6 +909,15 @@ impl Renderer {
             })
         });
         let overlay_image_layout = overlay_image_bind_layout(device);
+        let ground_grid_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("amg ground grid"),
+                entries: &[buffer_entry(
+                    0,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::BufferBindingType::Uniform,
+                )],
+            });
 
         let mut core_timings = Vec::new();
         let start = Instant::now();
@@ -907,6 +935,7 @@ impl Renderer {
                 pick_targets: &pick_targets_bind_layout,
                 overlay_depth: [&overlay_depth_layouts[0], &overlay_depth_layouts[1]],
                 overlay_image: &overlay_image_layout,
+                ground_grid: &ground_grid_layout,
             },
         );
         let fullscreen = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1046,6 +1075,7 @@ impl Renderer {
             rect_pipeline: spawn_rect_pipeline(&gpu),
             overlay_depth_layouts,
             overlay_image_layout,
+            ground_grid_layout,
             overlay_sampler,
             white_image_bind,
             fixed_bytes,
@@ -1286,6 +1316,9 @@ impl Renderer {
                     samples,
                 });
             }
+            if style.ground_grid {
+                self.variants.request(ground_grid_key(samples));
+            }
         }
         if style.fxaa {
             self.variants.request(fxaa_key());
@@ -1504,6 +1537,7 @@ impl Renderer {
             pick_visible_capacity: INITIAL_VISIBLE_CAPACITY,
             pick_timer: GpuTimer::new(&self.gpu),
             overlay: OverlayGpu::default(),
+            ground_grid: None,
         })
     }
 
@@ -1786,7 +1820,8 @@ impl Renderer {
         // pass reads it for the depth modes), so a tool starting or stopping never rebuilds it.
         let has_overlays =
             !scene.overlays().is_empty() || insets.iter().any(|i| !i.overlays.is_empty());
-        slot.overlay.sampled_depth |= has_overlays;
+        // RND-17: the ground grid reads the depth the same way.
+        slot.overlay.sampled_depth |= has_overlays || slot.view.style.ground_grid;
         let depth_sampled = slot.view.style.silhouettes || slot.overlay.sampled_depth;
         if slot.targets.as_ref().is_none_or(|t| {
             t.size != size
@@ -2075,6 +2110,35 @@ impl Renderer {
             }
             ready
         };
+        let draw_grid = style.ground_grid && {
+            let key = ground_grid_key(samples);
+            let ready = variants.has(key);
+            if !ready {
+                variants.request(key);
+            }
+            ready
+        };
+        if draw_grid {
+            let (buffer, _) = slot.ground_grid.get_or_insert_with(|| {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("amg ground grid"),
+                    size: size_of::<GroundGridUniform>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("amg ground grid"),
+                    layout: &self.ground_grid_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    }],
+                });
+                (buffer, bind)
+            });
+            let uniform = ground_grid_uniform(&camera, size, depth_range, style.ground_grid_color);
+            queue.write_buffer(buffer, 0, bytemuck::bytes_of(&uniform));
+        }
         let variants = &*variants;
 
         let mut rebind = slot.bound_generation != self.instance_gpu.generation;
@@ -2149,7 +2213,8 @@ impl Renderer {
             usize::from(depth_pass)
                 | usize::from(caps) << 1
                 | usize::from(silhouettes) << 2
-                | usize::from(draw_overlays) << 3,
+                | usize::from(draw_overlays) << 3
+                | usize::from(draw_grid) << 4,
         );
         let timer_slot = slot.timer.as_mut().and_then(|t| {
             t.harvest();
@@ -2344,7 +2409,7 @@ impl Renderer {
                             wgpu::LoadOp::Clear(0.0)
                         },
                         // The cap depth, silhouettes and overlay passes read the depth.
-                        store: if silhouettes || caps || draw_overlays {
+                        store: if silhouettes || caps || draw_overlays || draw_grid {
                             wgpu::StoreOp::Store
                         } else {
                             wgpu::StoreOp::Discard
@@ -2408,7 +2473,7 @@ impl Renderer {
                         view: &targets.depth,
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Load,
-                            store: if silhouettes || draw_overlays {
+                            store: if silhouettes || draw_overlays || draw_grid {
                                 wgpu::StoreOp::Store
                             } else {
                                 wgpu::StoreOp::Discard
@@ -2489,6 +2554,33 @@ impl Renderer {
                     pass.set_bind_group(0, &targets.final_bind, &[]);
                 }
             }
+            pass.draw(0..3, 0..1);
+        }
+        // RND-17: the ground grid under every overlay.
+        if draw_grid
+            && let Some(scene_bind) = targets.overlay_scene_bind.as_ref()
+            && let Some((_, grid_bind)) = slot.ground_grid.as_ref()
+            && let Some(pipeline) = variants.get(ground_grid_key(samples))
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("amg ground grid"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.final_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: timer.map(|t| t.writes(pass_index("ground grid"))),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, grid_bind, &[]);
+            pass.set_bind_group(1, scene_bind, &[]);
             pass.draw(0..3, 0..1);
         }
         if draw_overlays && let Some(scene_bind) = targets.overlay_scene_bind.as_ref() {
@@ -3266,6 +3358,14 @@ fn create_targets(
         final_view,
         final_bind,
         post_bind,
+    }
+}
+
+/// The ground grid pipeline of a view at `samples` scene samples (RND-17).
+fn ground_grid_key(samples: u32) -> PipelineKey {
+    PipelineKey {
+        kind: PipelineKind::GroundGrid,
+        samples,
     }
 }
 

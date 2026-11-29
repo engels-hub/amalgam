@@ -98,6 +98,7 @@ pub mod sketch;
 pub mod theme;
 pub mod timeline;
 pub mod tool;
+pub mod view_prefs;
 pub mod viewport;
 pub mod widgets;
 
