@@ -11,6 +11,7 @@
 //! "Stats" toggle in the top-left corner shows the diagnostics overlay (off by default).
 
 use amg_render::egui_glue::{self, CameraAction, Viewport};
+use amg_render::nav::NavMode;
 use amg_render::{Background, Camera, ViewId};
 use egui_wgpu::RenderState;
 
@@ -41,6 +42,10 @@ pub trait ViewportBackend: 'static {
     fn device_lost(&self) -> bool {
         false
     }
+    /// The navigation mode of the shown document, handed over before each
+    /// [`ViewportBackend::show`] so the nav bar can draw its button selected (additive,
+    /// RND-16).
+    fn set_nav_mode(&mut self, _mode: Option<NavMode>) {}
     /// View-cube and nav-bar actions since the last call (UI-03; the router applies them).
     fn take_camera_actions(&mut self) -> Vec<CameraAction> {
         Vec::new()
@@ -109,6 +114,8 @@ pub struct RenderViewport {
     diagnostics: bool,
     actions: Vec<CameraAction>,
     exclusions: Vec<egui::Rect>,
+    /// The navigation mode the nav bar shows as selected (RND-16).
+    nav_mode: Option<NavMode>,
 }
 
 impl std::fmt::Debug for RenderViewport {
@@ -132,6 +139,7 @@ impl RenderViewport {
             diagnostics: false,
             actions: Vec::new(),
             exclusions: Vec::new(),
+            nav_mode: None,
         }
     }
 
@@ -254,7 +262,7 @@ impl ViewportBackend for RenderViewport {
             );
             self.exclusions.push(bar);
             let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar));
-            match egui_glue::nav_bar(&mut bar_ui, &style, &camera) {
+            match egui_glue::nav_bar_with_mode(&mut bar_ui, &style, &camera, self.nav_mode) {
                 // The visual style belongs to the view, not the camera: applied here.
                 Some(CameraAction::SetVisualStyle(vs)) => {
                     egui_glue::with_renderer(&self.rs, |r| {
@@ -273,6 +281,10 @@ impl ViewportBackend for RenderViewport {
 
     fn device_lost(&self) -> bool {
         self.lost
+    }
+
+    fn set_nav_mode(&mut self, mode: Option<NavMode>) {
+        self.nav_mode = mode;
     }
 
     fn take_camera_actions(&mut self) -> Vec<CameraAction> {

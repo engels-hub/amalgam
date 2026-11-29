@@ -455,9 +455,14 @@ pub(crate) struct MarkingState {
 }
 
 impl MarkingState {
+    /// A menu is open or a right press is tracked: [`MarkingState::close`] would act.
+    pub(crate) fn is_busy(&self) -> bool {
+        self.open.is_some() || self.gesture.is_some()
+    }
+
     /// Closes the menu or drops a tracked gesture; true if there was one.
     pub(crate) fn close(&mut self) -> bool {
-        let had = self.open.is_some() || self.gesture.is_some();
+        let had = self.is_busy();
         self.open = None;
         self.gesture = None;
         had

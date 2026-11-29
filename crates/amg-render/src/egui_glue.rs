@@ -340,6 +340,17 @@ const VISUAL_STYLES: [(VisualStyle, &str); 6] = [
 /// Fusion-style bottom nav bar: orbit, pan, zoom, fit, a projection toggle and the visual style
 /// menu. Returns the action of the button clicked this frame.
 pub fn nav_bar(ui: &mut egui::Ui, style: &ViewStyle, cam: &Camera) -> Option<CameraAction> {
+    nav_bar_with_mode(ui, style, cam, None)
+}
+
+/// [`nav_bar`] with the Orbit, Pan or Zoom button of the `active` navigation mode drawn
+/// selected (RND-16); the other two are plain. The shell owns the mode.
+pub fn nav_bar_with_mode(
+    ui: &mut egui::Ui,
+    style: &ViewStyle,
+    cam: &Camera,
+    active: Option<nav::NavMode>,
+) -> Option<CameraAction> {
     let mut action = None;
     ui.horizontal(|ui| {
         for (label, mode, tip) in [
@@ -347,7 +358,8 @@ pub fn nav_bar(ui: &mut egui::Ui, style: &ViewStyle, cam: &Camera) -> Option<Cam
             ("Pan", nav::NavMode::Pan, "Drag to pan"),
             ("Zoom", nav::NavMode::Zoom, "Drag to zoom"),
         ] {
-            if ui.button(label).on_hover_text(tip).clicked() {
+            let on = active == Some(mode);
+            if ui.selectable_label(on, label).on_hover_text(tip).clicked() {
                 action = Some(CameraAction::StartMode(mode));
             }
         }
@@ -964,6 +976,59 @@ mod tests {
         // The apparent height at the target.
         let want = 2.0 * 80.0 * (0.4f64).tan();
         assert!((height - want).abs() < 1e-9);
+    }
+
+    /// RND-16: exactly the active mode's button has the theme's selection fill, in egui's
+    /// light and dark visuals.
+    #[test]
+    fn nav_bar_draws_only_the_active_mode_selected() {
+        use nav::NavMode;
+        let style = ViewStyle::default();
+        let cam = standard_camera(nav::StandardView::Home);
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            for active in [
+                None,
+                Some(NavMode::Orbit),
+                Some(NavMode::Pan),
+                Some(NavMode::Zoom),
+            ] {
+                let mut h = Harness::new();
+                h.ctx.set_theme(theme);
+                let mut fill = egui::Color32::TRANSPARENT;
+                // A second frame, so widgets are laid out with their final state.
+                let mut shapes = Vec::new();
+                for _ in 0..2 {
+                    shapes = h.frame(Vec::new(), &mut |ui, _| {
+                        fill = ui.visuals().selection.bg_fill;
+                        nav_bar_with_mode(ui, &style, &cam, active);
+                    });
+                }
+                for (label, mode) in [
+                    ("Orbit", NavMode::Orbit),
+                    ("Pan", NavMode::Pan),
+                    ("Zoom", NavMode::Zoom),
+                ] {
+                    let centre = shapes
+                        .iter()
+                        .find_map(|c| match &c.shape {
+                            egui::Shape::Text(t) if t.galley.text() == label => {
+                                Some(t.visual_bounding_rect().center())
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("no {label:?} button"));
+                    let selected = shapes.iter().any(|c| {
+                        matches!(&c.shape, egui::Shape::Rect(r)
+                            if r.fill == fill && r.rect.contains(centre))
+                    });
+                    assert_eq!(
+                        selected,
+                        active == Some(mode),
+                        "{label} with {active:?}, {theme:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// `apply_camera_action` animates region clicks and orbits cube drags about the target.

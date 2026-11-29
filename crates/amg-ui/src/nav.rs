@@ -183,8 +183,8 @@ impl NavPreset {
 pub struct Navigator {
     bindings: NavBindings,
     controller: NavController,
-    /// The button of the drag navigation owns.
-    dragging: Option<egui::PointerButton>,
+    /// The button of the drag navigation owns, and what it does.
+    dragging: Option<(egui::PointerButton, NavMode)>,
     /// Nav-bar mode: the next primary drag orbits / pans / zooms.
     sticky: Option<NavMode>,
 }
@@ -226,6 +226,26 @@ impl Navigator {
         self.dragging.is_some()
     }
 
+    /// The navigation mode that is on (RND-16: the nav bar's selected button): the running
+    /// drag's, whatever button started it, else the one armed from the nav bar.
+    pub fn active_mode(&self) -> Option<NavMode> {
+        self.dragging.map(|(_, m)| m).or(self.sticky)
+    }
+
+    /// The button of the running navigation drag.
+    pub(crate) fn drag_button(&self) -> Option<egui::PointerButton> {
+        self.dragging.map(|(b, _)| b)
+    }
+
+    /// Turns navigation off (Esc): ends a running drag where it is and disarms the nav-bar
+    /// mode. True if a mode was on.
+    pub fn cancel_mode(&mut self) -> bool {
+        let was_on = self.active_mode().is_some();
+        self.sticky = None;
+        self.cancel_drag();
+        was_on
+    }
+
     /// True while a view transition animates.
     pub fn is_animating(&self) -> bool {
         self.controller.is_animating()
@@ -262,14 +282,14 @@ impl Navigator {
                 };
                 self.controller
                     .begin(mode, cam, view.to_px(*from), anchor, bounds);
-                self.dragging = Some(*button);
+                self.dragging = Some((*button, mode));
                 InputResult::Consumed
             }
-            ViewportEvent::Drag { button, pos, .. } if self.dragging == Some(*button) => {
+            ViewportEvent::Drag { button, pos, .. } if self.drag_button() == Some(*button) => {
                 self.controller.drag(cam, view.to_px(*pos), view.size_px);
                 InputResult::Consumed
             }
-            ViewportEvent::DragEnd { button, pos, .. } if self.dragging == Some(*button) => {
+            ViewportEvent::DragEnd { button, pos, .. } if self.drag_button() == Some(*button) => {
                 self.controller.drag(cam, view.to_px(*pos), view.size_px);
                 self.controller.end();
                 self.dragging = None;
@@ -279,7 +299,7 @@ impl Navigator {
                 InputResult::Consumed
             }
             ViewportEvent::Release { button, .. } | ViewportEvent::Press { button, .. }
-                if self.dragging == Some(*button) =>
+                if self.drag_button() == Some(*button) =>
             {
                 InputResult::Consumed
             }
@@ -305,7 +325,8 @@ impl Navigator {
         }
     }
 
-    /// Applies a view-cube / nav-bar action. `StartMode` arms the next primary drag; the
+    /// Applies a view-cube / nav-bar action. `StartMode` arms the next primary drag, or
+    /// disarms it when that mode is already armed (the nav-bar buttons toggle); the
     /// visual-style action is returned for the shell.
     pub fn apply(
         &mut self,
@@ -316,7 +337,7 @@ impl Navigator {
     ) -> Option<CameraAction> {
         match apply_camera_action(&mut self.controller, cam, action, bounds, size_px) {
             Some(CameraAction::StartMode(m)) => {
-                self.sticky = Some(m);
+                self.sticky = (self.sticky != Some(m)).then_some(m);
                 None
             }
             other => other,
