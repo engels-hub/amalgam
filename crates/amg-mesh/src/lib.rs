@@ -16,6 +16,7 @@ mod body;
 mod boolean;
 mod cut;
 mod decimate;
+mod edges;
 mod error;
 mod fit;
 mod groups;
@@ -45,6 +46,7 @@ pub use cut::{
     section, separate_shells,
 };
 pub use decimate::{DecimateOpts, DecimateReport, DecimateTarget, decimate};
+pub use edges::{EdgeExtractOpts, MeshEdge, MeshEdgeKind, extract_edges};
 pub use error::{MeshError, MeshResult, TopoError};
 pub use fit::{FitOpts, FitResult, fit_group_primitives, fit_primitive};
 pub use groups::{

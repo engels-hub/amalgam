@@ -129,6 +129,7 @@ fn display_geometry(tess: TessMesh, ctx: &JobCtx) -> Result<DisplayGeometry, Tes
             face_ranges: tess.face_ranges,
         },
         edges: Some(edges),
+        edge_ids: None,
     })
 }
 

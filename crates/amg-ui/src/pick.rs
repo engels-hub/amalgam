@@ -232,8 +232,9 @@ impl CpuPickService {
             .collect()
     }
 
-    /// The mesh vertex, triangle edge or B-rep edge of a face hit within `radius_pt` of the hit
-    /// point (vertices first), if the filter wants it.
+    /// The mesh vertex, drawn edge or mesh triangle edge of a face hit within `radius_pt` of
+    /// the hit point (in that order), if the filter wants it. A drawn edge (B-rep, or a mesh
+    /// body's MESH-31 edge set) wins over the other triangle edges.
     fn near_sub(
         scene: &SceneAdapter,
         h: &crate::scene::SceneHit,
@@ -264,6 +265,11 @@ impl CpuPickService {
             return sub(RenderSubKind::Vertex, verts[k]);
         }
         if filter.contains(EntityFilter::EDGE)
+            && let Some(drawn) = scene.edge_near(h.key, h.world, r)
+        {
+            return sub(RenderSubKind::Edge, drawn);
+        }
+        if filter.contains(EntityFilter::EDGE)
             && let Some(k) = (0..3)
                 .map(|k| {
                     (
@@ -275,8 +281,17 @@ impl CpuPickService {
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(k, _)| k)
         {
+            // A mesh edge id, not a render id: it bypasses the pick map's edge table.
             #[allow(clippy::cast_possible_truncation, reason = "k < 3")]
-            return sub(RenderSubKind::Edge, face * 3 + k as u32);
+            let edge = face * 3 + k as u32;
+            return match scene.pick_map().target(h.key, None)? {
+                PickTarget::Body { body, instance, .. } => Some(PickTarget::Body {
+                    body,
+                    instance,
+                    sub: Some((TopoKind::Edge, edge)),
+                }),
+                _ => None,
+            };
         }
         None
     }

@@ -31,7 +31,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Instant;
 
-use amg_core::{FormatSpec, LengthUnit, Point3, Tolerance, Unit};
+use amg_core::{Dir3, FormatSpec, LengthUnit, Point3, Ray3, Tolerance, Transform, Unit};
 use amg_doc::stub::SketchEntityKey;
 use amg_doc::{BodyGeom, BodyId, ConstructionId, EntityRef, Evaluated, FeatureId, TopoKind};
 use amg_features::construct::{OriginEntity, RefGeom};
@@ -73,6 +73,34 @@ const LENGTH_UNITS: [(LengthUnit, &str); 6] = [
 ];
 /// Angle units offered by the dialog.
 const ANGLE_UNITS: [(Unit, &str); 2] = [(Unit::Degree, "deg"), (Unit::Radian, "rad")];
+
+/// The face and ray that snap a hit on a mesh body: a face hit snaps along the cursor `ray`.
+/// An edge hit (`3 × triangle + corner`, MESH-31) names one of the edge's triangles, which need
+/// not be the one under the cursor (the ray can miss its plane widely at a crease), so it snaps
+/// along that face's normal through the hit point `at`.
+fn mesh_snap_ray(
+    mesh: &IndexedMesh,
+    to_world: &Transform,
+    sub: (TopoKind, u32),
+    at: Point3,
+    ray: Ray3,
+) -> Option<(FaceId, Ray3)> {
+    match sub {
+        (TopoKind::Face, f) => Some((FaceId(f), ray)),
+        (TopoKind::Edge, e) => {
+            let face = FaceId(e / 3);
+            let tri = mesh.tris.get(face.0 as usize)?;
+            let [a, b, c] = tri.map(|v| to_world.transform_point3(mesh.positions[v as usize]));
+            let n = Dir3::new((b - a).cross(c - a), &Tolerance::DEFAULT);
+            let ray = n.map_or(ray, |n| Ray3 {
+                origin: at + n.get(),
+                dir: Dir3::new_unchecked(-n.get()),
+            });
+            Some((face, ray))
+        }
+        _ => None,
+    }
+}
 
 /// The mesh of `body`, if it is a mesh body.
 fn mesh_of(ev: &Evaluated, body: BodyId) -> Option<Arc<IndexedMesh>> {
@@ -257,7 +285,7 @@ struct Running {
 #[derive(Clone, Copy, Debug)]
 struct PendingClick {
     ticket: PickTicket,
-    ray: amg_core::Ray3,
+    ray: Ray3,
     single: bool,
 }
 
@@ -524,19 +552,14 @@ impl MeasureTool {
             );
         }
         let mesh = mesh_of(env.evaluated, body)?;
-        // A mesh body's edge sub-id is `3 × triangle + corner`.
-        let f = match sub {
-            (TopoKind::Face, f) => f,
-            (TopoKind::Edge, e) => e / 3,
-            _ => return None,
-        };
-        let (choice, at) = snap::snap_pick(&mesh, &to_world, FaceId(f), &click.ray, mm, filter)?;
+        let (face, ray) = mesh_snap_ray(&mesh, &to_world, sub, h.world, click.ray)?;
+        let (choice, at) = snap::snap_pick(&mesh, &to_world, face, &ray, mm, filter)?;
         Some(Slot::mesh(MeshPick {
             body,
             instance,
             mesh,
             to_world,
-            face: FaceId(f),
+            face,
             at,
             choice,
             smart: self.smart && !click.single,
@@ -1161,12 +1184,9 @@ impl Tool for MeasureTool {
                 };
                 return Some((choice, r.at));
             }
-            let (TopoKind::Face, f) = sub else {
-                return None;
-            };
             let mesh = mesh_of(cx.env().evaluated, body)?;
-            let ray = view.ray(h.at);
-            snap::snap_pick(&mesh, &to_world, FaceId(f), &ray, mm, filter)
+            let (face, ray) = mesh_snap_ray(&mesh, &to_world, sub, h.world, view.ray(h.at))?;
+            snap::snap_pick(&mesh, &to_world, face, &ray, mm, filter)
         });
         self.sync_highlight(cx);
         if self.job.is_some() || self.click.is_some() {
@@ -1328,5 +1348,60 @@ pub(crate) fn mesh_enabled(env: &CmdEnv<'_>) -> crate::command::Enablement {
         crate::command::Enablement::Enabled
     } else {
         crate::command::Enablement::disabled("The design has no mesh body")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use amg_features::inspect::measure::{SnapOpts, Snapped, snap_on_face};
+
+    /// MESH-31: a pick on a drawn mesh edge may name the triangle behind the crease. The pick
+    /// still snaps to that edge.
+    #[test]
+    fn an_edge_hit_snaps_to_the_edge_also_from_the_other_side_of_the_crease() {
+        // A floor triangle and a wall triangle sharing the edge along x.
+        let mesh = IndexedMesh::new(
+            vec![
+                Point3::ZERO,
+                Point3::new(10.0, 0.0, 0.0),
+                Point3::new(5.0, 10.0, 0.0),
+                Point3::new(5.0, 0.0, -10.0),
+            ],
+            vec![[0, 1, 2], [1, 0, 3]],
+        )
+        .expect("valid mesh");
+        // Looking straight down onto the floor: the wall (triangle 1, corner 0) is edge-on.
+        let at = Point3::new(3.0, 0.01, 0.0);
+        let down = Ray3 {
+            origin: Point3::new(3.0, 0.01, 50.0),
+            dir: Dir3::new_unchecked(-amg_core::Vec3::Z),
+        };
+        let opts = SnapOpts {
+            vertex_radius: 0.1,
+            edge_radius: 0.1,
+        };
+        for edge in [0, 3] {
+            let (face, ray) = mesh_snap_ray(
+                &mesh,
+                &Transform::IDENTITY,
+                (TopoKind::Edge, edge),
+                at,
+                down,
+            )
+            .expect("an edge");
+            assert_eq!(face, FaceId(edge / 3));
+            let (snapped, p) =
+                snap_on_face(&mesh, &Transform::IDENTITY, face, &ray, &opts).expect("a snap");
+            assert!(
+                matches!(snapped, Snapped::Edge { a, b, .. } if a.min(b) == 0 && a.max(b) == 1),
+                "edge {edge}: {snapped:?}"
+            );
+            assert!((p - Point3::new(3.0, 0.0, 0.0)).length() < 1e-9, "{p}");
+        }
+        // A face hit keeps the cursor ray.
+        let (face, ray) = mesh_snap_ray(&mesh, &Transform::IDENTITY, (TopoKind::Face, 0), at, down)
+            .expect("a face");
+        assert_eq!((face, ray.origin), (FaceId(0), down.origin));
     }
 }

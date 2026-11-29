@@ -3,10 +3,14 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use amg_core::Cancelled;
+use amg_core::{Cancelled, Point3};
 use amg_doc::BodyGeom;
+use amg_doc::stub::IndexedMesh;
 use amg_jobs::JobCtx;
-use amg_render::{EdgeData, MeshData};
+use amg_mesh::{EdgeExtractOpts, MeshError};
+use amg_render::{EdgeData, MeshData, Polyline};
+
+use crate::select::naming;
 
 /// Display quality of a tessellation. Solid bodies map these to BREP-08 presets
 /// ([`quality_preset`](super::solid::quality_preset)); preview bodies are always tessellated at
@@ -73,20 +77,28 @@ impl DisplayMesh {
     }
 }
 
-/// A body's display geometry: the triangles and, for B-rep bodies, the edge polylines
-/// (additive, UI-22).
+/// A body's display geometry: the triangles and the edge polylines of B-rep (additive, UI-22)
+/// and mesh bodies (MESH-31).
 #[derive(Clone, Debug, Default)]
 pub struct DisplayGeometry {
     /// The triangles.
     pub mesh: DisplayMesh,
-    /// Edge polylines drawn with the body; `Polyline::id` is the edge sub-id. `None` for
-    /// bodies without B-rep edges.
+    /// Edge polylines drawn with the body; `Polyline::id` is the edge sub-id, or an index
+    /// into [`DisplayGeometry::edge_ids`] when that is set. `None` for bodies without edges.
     pub edges: Option<EdgeData>,
+    /// For bodies whose edge sub-ids are sparse (mesh bodies: `3 × triangle + corner`), the
+    /// sub-id of each `Polyline::id`, strictly ascending (additive, MESH-31). The scene
+    /// adapter's pick map translates, so S10 only sees the dense polyline ids.
+    pub edge_ids: Option<Vec<u32>>,
 }
 
 impl From<DisplayMesh> for DisplayGeometry {
     fn from(mesh: DisplayMesh) -> DisplayGeometry {
-        DisplayGeometry { mesh, edges: None }
+        DisplayGeometry {
+            mesh,
+            edges: None,
+            edge_ids: None,
+        }
     }
 }
 
@@ -138,6 +150,10 @@ pub trait BodyTessellator: Send + Sync + 'static {
 
 /// Mesh bodies: a direct conversion of the `IndexedMesh` (UI-20). Flat shaded unless the mesh
 /// carries vertex normals; rebased to the centre of its bounds (RTE, S10 note §3).
+///
+/// [`BodyTessellator::tessellate_display`] adds the mesh's boundary, non-manifold and feature
+/// edges ([`amg_mesh::extract_edges`] with its default crease angle, MESH-31), one polyline per
+/// mesh edge.
 #[derive(Debug, Default)]
 pub struct MeshTessellator;
 
@@ -158,7 +174,7 @@ impl BodyTessellator for MeshTessellator {
         ctx.checkpoint()?;
         let bounds = mesh.aabb();
         let origin = if bounds.is_empty() {
-            amg_core::Point3::ZERO
+            Point3::ZERO
         } else {
             bounds.center()
         };
@@ -182,6 +198,65 @@ impl BodyTessellator for MeshTessellator {
             face_ranges: Vec::new(),
         })
     }
+
+    fn tessellate_display(
+        &self,
+        geom: &BodyGeom,
+        quality: DisplayQuality,
+        ctx: &JobCtx,
+    ) -> Result<DisplayGeometry, TessellateError> {
+        let mut out = DisplayGeometry::from(self.tessellate(geom, quality, ctx)?);
+        let BodyGeom::Mesh(mesh) = geom else {
+            return Ok(out);
+        };
+        match mesh_edges(mesh, out.mesh.data.origin, ctx) {
+            Ok((edges, ids)) => {
+                out.edges = Some(edges);
+                out.edge_ids = Some(ids);
+            }
+            Err(MeshError::Cancelled) => return Err(Cancelled.into()),
+            // The body is still worth showing without its edges.
+            Err(e) => tracing::warn!("scene: mesh edges are not shown: {e}"),
+        }
+        Ok(out)
+    }
+}
+
+/// The edge set of a mesh body as upload data (rebased to `origin`) and the mesh edge id of
+/// each polyline.
+fn mesh_edges(
+    mesh: &IndexedMesh,
+    origin: Point3,
+    ctx: &JobCtx,
+) -> Result<(EdgeData, Vec<u32>), MeshError> {
+    let found = amg_mesh::extract_edges(mesh, &EdgeExtractOpts::default(), ctx)?;
+    let local = |p: Point3| (p - origin).as_vec3().to_array();
+    let mut data = EdgeData {
+        origin,
+        points: Vec::with_capacity(2 * found.len()),
+        polylines: Vec::with_capacity(found.len()),
+    };
+    let mut ids = Vec::with_capacity(found.len());
+    for (i, e) in found.iter().enumerate() {
+        if i % (1 << 16) == 0 {
+            ctx.checkpoint()?;
+        }
+        let Some((a, b)) = naming::mesh_edge(mesh, e.id) else {
+            continue;
+        };
+        // Two points per edge and fewer than `u32::MAX / 3` triangles: the casts could only
+        // saturate for a mesh far beyond the device's buffer limit, which the upload rejects.
+        let first = u32::try_from(data.points.len()).unwrap_or(u32::MAX);
+        data.points.extend([local(a), local(b)]);
+        data.polylines.push(Polyline {
+            first,
+            len: 2,
+            id: u32::try_from(ids.len()).unwrap_or(u32::MAX),
+            closed: false,
+        });
+        ids.push(e.id);
+    }
+    Ok((data, ids))
 }
 
 /// The tessellator for `geom`: the last registered one that handles it.
