@@ -571,6 +571,7 @@ impl DockContent for ShellDock<'_> {
                     overlays: &self.doc.tools.view_overlay,
                     sections: &self.doc.tools.sections.planes,
                 };
+                self.viewport.set_nav_mode(self.doc.nav.active_mode());
                 *self.viewport_response = Some(self.viewport.show(ui, &frame));
                 *self.viewport_hovered = ui.rect_contains_pointer(ui.max_rect());
             }

@@ -613,6 +613,9 @@ pub mod egui_glue {
     pub fn view_cube(ui: &mut egui::Ui, resp: &ViewportResponse, cam: &Camera) -> Option<CameraAction>;
     /// Fusion-style bottom nav bar (orbit, pan, zoom, fit, projection, visual style menu).
     pub fn nav_bar(ui: &mut egui::Ui, style: &ViewStyle, cam: &Camera) -> Option<CameraAction>;
+    /// RND-16 (additive): `nav_bar` with the Orbit / Pan / Zoom button of `active` drawn selected.
+    pub fn nav_bar_with_mode(ui: &mut egui::Ui, style: &ViewStyle, cam: &Camera,
+                             active: Option<nav::NavMode>) -> Option<CameraAction>;
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub enum CameraAction { SetView(nav::StandardView), Region(nav::CubeRegion), Orbit { delta_px: [f32; 2] },
                             Fit, SetProjection(Projection), SetVisualStyle(VisualStyle), StartMode(nav::NavMode) }
@@ -679,7 +682,7 @@ pub mod egui_glue {
 | RND-13 | Robustness and diagnostics: device-lost detection (`encode` → `Err(DeviceLost)`, `ViewportResponse::lost`, placeholder paint), an optional diagnostics overlay (pass timings, triangles, VRAM by category), and a validation-error capture to logs (`on_uncaptured_error` → tracing). | RND-03 | P1 | Done | 1. `device.destroy()` in a test makes the next `encode` return `DeviceLost` with no panic, and `Viewport` paints the placeholder. 2. VRAM counters equal the sum of `gpu_bytes`. 3. A forced validation error appears in the log once, with its label. |
 | RND-14 | Large-mesh scaling: meshopt clusters (≤ 128 tris) built in the upload job, GPU cluster frustum/back-face-cone culling + multi-draw-indirect (fallback: per-cluster CPU culling), buffer chunking beyond `max_buffer_size`, optional LOD (meshopt simplify) for distant instances | RND-02, RND-03 | P2 | Todo | 1. A 20 M-tri mesh orbits at GPU p99 ≤ 12 ms (2560×1440, 4× MSAA, owner GPU). 2. No regression > 5 % on the 5 M bench. 3. Picking is still exact (RND-04 tests pass on clustered meshes). |
 | RND-15 | View cube hover feedback (owner 2026-11-29, Fusion-style): the face, edge or corner of the view cube under the cursor is highlighted before clicking, and the cursor shows it is clickable | RND-11 | P1 | Todo | 1. Hovering each of the 26 regions (6 faces, 12 edges, 8 corners) highlights exactly that region (pick test over sampled cursor positions). 2. Clicking a highlighted region goes to that view, as today. |
-| RND-16 | Navigation tool state (owner 2026-11-29): the Orbit, Pan and Zoom buttons in the nav bar show whether their mode is active (selected style while the mode is on, plain when off), and toggling a mode from the keyboard or mouse updates them | RND-11 | P1 | Todo | 1. Each button is drawn selected exactly while its mode is active (test over the three modes and Esc). 2. The state is visible in both themes. |
+| RND-16 | Navigation tool state (owner 2026-11-29): the Orbit, Pan and Zoom buttons in the nav bar show whether their mode is active (selected style while the mode is on, plain when off), and toggling a mode from the keyboard or mouse updates them | RND-11 | P1 | Review | 1. Each button is drawn selected exactly while its mode is active (test over the three modes and Esc). 2. The state is visible in both themes. |
 | RND-17 | Ground grid (owner 2026-11-29, Fusion-style): an adaptive grid on the ground plane (XY, or the up-axis plane) in every workspace, fading with distance, with major/minor lines from the view scale, behind geometry; toggled in the nav bar and remembered per user | RND-07 | P1 | Done | 1. The grid shows by default in an empty design and with bodies, is drawn behind geometry and does not take picks. 2. Line spacing adapts with zoom (test over 3 zoom levels: 1, 10, 100 mm majors). 3. The toggle hides and shows it; the setting survives a restart. 4. The viewport frame budget (S10) is still met with the grid on. |
 
 **Notes on the table:**
@@ -2029,6 +2032,54 @@ No other lane's code changes. `amg-render`: `ViewStyle::{ground_grid, ground_gri
 `ground grid`. `amg-ui`: module `view_prefs` (`ViewPrefs`, `default_view_prefs_path`),
 `RenderViewport::{with_prefs_path, ground_grid_shown, show_ground_grid}`, light `ThemeTokens::grid`
 darker. `amg-app`: passes the preferences path to the viewport.
+
+### 2026-11-29 - RND-16 navigation tool state
+
+*Landed (status `Review`):*
+- **Mode state** stays in `amg_ui::nav::Navigator`. New `active_mode()`: the running navigation
+  drag's mode (whatever button started it), else the mode armed from the nav bar. New
+  `cancel_mode()`: ends the drag where it is and disarms. `StartMode` now toggles (a second click
+  on the selected button turns the mode off; another button replaces it). As before, an armed
+  mode ends with its primary drag.
+- **Nav bar**: `egui_glue::nav_bar_with_mode(ui, style, cam, active)` draws Orbit / Pan / Zoom
+  with `selectable_label`, the widget RND-17 uses for "Grid": the theme's selection fill (the
+  accent, white text) while on, no frame while off (hover still frames it). `nav_bar` is kept and
+  passes `None`. `amg-render` holds no mode state.
+- **Shell**: `ViewportBackend::set_nav_mode` (default no-op) is called before each `show`;
+  `RenderViewport` hands the mode to the nav bar.
+- **Esc** turns navigation off before anything else gets it: the active tool, the select-through
+  list and the selection see only the next Esc (Fusion treats navigation as transparent to the
+  command). An open marking menu (or a tracked right press) still closes first.
+- A navigation drag whose button is no longer held but whose release went elsewhere (a command
+  started mid-drag drops the button's owner) is ended, so its button does not stay selected.
+
+*Evidence:*
+1. Selected exactly while active: `egui_glue::tests::nav_bar_draws_only_the_active_mode_selected`
+   (none / Orbit / Pan / Zoom, exactly one selection fill, both egui themes) and
+   `amg-ui/tests/nav_mode.rs` on the real app: button on / off / replaced / Esc / armed primary
+   drag for all three; middle-button orbit, pan and zoom (Blender table) during and after the
+   drag; Esc mid-drag; Esc with a tool that consumes Esc; a command started mid-drag.
+2. Both themes: the app test above runs the button cases in Light and Dark and looks for the
+   theme's accent fill under the label; `the_selected_fill_is_visible_in_both_themes` measures
+   label contrast 4.65 (light) / 3.31 (dark) and fill against the viewport's bottom colour 2.87 /
+   4.93.
+- `cargo nextest run -p amg-render -p amg-ui`: 666 passed, 2 skipped. The app tests use a
+  `NullViewport` carrying the real nav bar; `RenderViewport`'s one-line hand-over has no test of
+  its own, and nothing was checked by eye in the running app.
+
+*Deviations / leftovers:*
+- No keyboard shortcut toggles a navigation mode today, so Esc is the only key that changes it.
+- Wheel zoom, view-cube drags and `CameraControl` calls are instantaneous and light no button.
+- Unchanged routing: a tool that consumes primary drags keeps them, so an armed mode stays
+  selected (and armed) until a drag reaches navigation or the user turns it off.
+
+## Interface changes
+
+### 2026-11-29: RND-16 (additive, lane D only)
+No other lane's code changes. `amg-render`: `egui_glue::nav_bar_with_mode`. `amg-ui` (framework):
+`nav::Navigator::{active_mode, cancel_mode}`, `viewport::ViewportBackend::set_nav_mode` (default
+no-op). **Behaviour:** `CameraAction::StartMode` toggles in `Navigator::apply`; Esc leaves a
+navigation mode before it reaches the active tool or the selection.
 
 ### 2026-11-28: RND-13 (additive, lane D only)
 No other lane's code changes. `amg-render`: `Renderer::{capture_errors, error_log, vram_usage,

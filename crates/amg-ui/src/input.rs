@@ -263,6 +263,11 @@ impl InputSynth {
         !self.down.is_empty()
     }
 
+    /// True while `button`, pressed in the viewport, is held.
+    pub(crate) fn is_down(&self, button: egui::PointerButton) -> bool {
+        self.down.iter().any(|d| d.button == button)
+    }
+
     /// The pointer events of this frame for the viewport `view`. A press counts only if
     /// `accept(pos)` (the pointer is over the viewport and not over a widget drawn on it).
     pub fn pointer_events(

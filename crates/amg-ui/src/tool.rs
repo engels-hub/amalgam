@@ -785,6 +785,20 @@ impl AmalgamApp {
         }
         with_state(self, |app, ts| {
             for ev in events {
+                // Navigation is transparent to the active command: Esc turns it off first and
+                // reaches nothing else (RND-16). An open marking menu still closes before it.
+                if let ViewportEvent::Key {
+                    key: egui::Key::Escape,
+                    pressed: true,
+                    mods,
+                } = ev
+                    && !ts.marking.is_busy()
+                    && app.docs[app.active].nav.cancel_mode()
+                {
+                    crate::shortcut::consume_press(ctx, egui::Key::Escape, mods);
+                    ctx.request_repaint();
+                    continue;
+                }
                 let used = with_tool(app, ts, |t, cx| t.input(&ev, cx));
                 let ViewportEvent::Key {
                     key,
@@ -868,6 +882,12 @@ impl AmalgamApp {
                     hover_at = Some(*pos);
                 }
                 route_pointer(app, ts, ev, &view, bounds);
+            }
+            // A navigation drag whose release went elsewhere (a tool started mid-drag and
+            // dropped the button's owner) is over: its mode goes off (RND-16).
+            let nav = &mut app.docs[app.active].nav;
+            if nav.drag_button().is_some_and(|b| !ts.synth.is_down(b)) {
+                nav.cancel_drag();
             }
             if let Some(pos) = hover_at {
                 let filter = ts.frame.filter;
