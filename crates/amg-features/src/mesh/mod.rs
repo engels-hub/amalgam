@@ -35,6 +35,7 @@ mod convert;
 mod cut;
 mod error;
 mod offset;
+mod protect;
 mod proxy;
 mod reduce;
 mod refs;
@@ -62,6 +63,7 @@ pub use cut::{
 };
 pub use error::MeshFeatureError;
 pub use offset::{DEFAULT_VOXEL_PER_THICKNESS, MIN_VOXEL_PER_DIAGONAL, MeshShellFeature};
+pub use protect::ProtectParams;
 pub use proxy::{
     PREVIEW_PROXY_FACES, PREVIEW_PROXY_TARGET, preview_proxy_limits, set_preview_proxy_limits,
     uses_preview_proxy,

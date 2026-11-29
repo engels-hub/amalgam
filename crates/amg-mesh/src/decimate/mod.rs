@@ -7,6 +7,10 @@
 //! free one without moving. A collapse is rejected when it violates the link condition,
 //! flips a face normal, or drops a triangle below [`DecimateOpts::min_triangle_quality`].
 //!
+//! Protected faces ([`DecimateOpts::protected_faces`], MESH-33) lock their corners: no collapse
+//! touches a locked vertex, so those faces and their border vertices come out bit-identical
+//! and the reduced rest stays stitched to them through the shared border vertices.
+//!
 //! The queue is sequential with the tie-break `(cost, min vertex id, max vertex id)`, and the
 //! only parallel stages (sort, initial costs) are pure, so the result is bit-identical across
 //! rayon thread counts.
@@ -59,6 +63,10 @@ pub struct DecimateOpts {
     /// Vertex normals are always dropped (stale). Face groups and 3MF properties are always
     /// kept.
     pub preserve_attributes: bool,
+    /// Faces that must stay exactly as they are (MESH-33), one flag per input face; `None` =
+    /// none. Their vertices are locked, so the faces and their border vertices are
+    /// bit-identical in the output.
+    pub protected_faces: Option<Vec<bool>>,
 }
 
 impl Default for DecimateOpts {
@@ -72,6 +80,7 @@ impl Default for DecimateOpts {
             boundary_weight: 1e3,
             min_triangle_quality: 0.1,
             preserve_attributes: true,
+            protected_faces: None,
         }
     }
 }
@@ -396,6 +405,14 @@ pub fn decimate(
     if !opts.min_triangle_quality.is_finite() {
         return Err(bad("min_triangle_quality", "must be finite"));
     }
+    if let Some(p) = &opts.protected_faces
+        && p.len() != nf
+    {
+        return Err(bad(
+            "protected_faces",
+            &format!("has {} flags for {nf} faces", p.len()),
+        ));
+    }
     let max_err2 = max_error * max_error;
 
     let mut dropped: Vec<&'static str> = Vec::new();
@@ -432,6 +449,13 @@ pub fn decimate(
     let pos: Vec<Point3> = m.positions.par_iter().map(|&p| p - center).collect();
 
     let mut locked = vec![false; nv];
+    if let Some(p) = &opts.protected_faces {
+        for (t, _) in m.tris.iter().zip(p).filter(|(_, k)| **k) {
+            for &v in t {
+                locked[v as usize] = true;
+            }
+        }
+    }
     let mut he: Vec<(u64, u32)> = Vec::with_capacity(3 * nf);
     for (f, t) in m.tris.iter().enumerate() {
         for k in 0..3 {

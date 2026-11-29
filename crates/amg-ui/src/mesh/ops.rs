@@ -15,8 +15,9 @@ use amg_features::mesh::{
     KeepSideParam, MeshCombineFeature, MeshConvertFeature, MeshEntityRef, MeshEraseFillFeature,
     MeshFaceGroupsFeature, MeshPlaneCutFeature, MeshReduceFeature, MeshRemeshFeature,
     MeshRepairFeature, MeshReverseNormalFeature, MeshSeparateFeature, MeshShellFeature,
-    MeshSmoothFeature, MeshWrapFeature, OriginPlane, OutputMode, ReduceParams, ReduceTarget,
-    RemeshParams, RemeshSizing, RepairParams, SegmentParams, SmoothMethodParam, SmoothParams,
+    MeshSmoothFeature, MeshWrapFeature, OriginPlane, OutputMode, ProtectParams, ReduceParams,
+    ReduceTarget, RemeshParams, RemeshSizing, RepairParams, SegmentParams, SmoothMethodParam,
+    SmoothParams,
 };
 use amg_mesh::{BoolOp, FaceId, IndexedMesh, ShellSide};
 
@@ -232,6 +233,12 @@ impl MeshOp {
         self == MeshOp::EraseFill
     }
 
+    /// The dialog has the MESH-33 protected regions ("Protect regions", protected faces,
+    /// blocker bodies, auto-protect).
+    pub fn has_protect(self) -> bool {
+        matches!(self, MeshOp::Remesh | MeshOp::Reduce)
+    }
+
     /// The feature has an [`OutputMode`] ("Create new body").
     pub fn has_output_mode(self) -> bool {
         matches!(
@@ -307,6 +314,8 @@ pub enum OpParams {
         feature_angle: String,
         preserve_boundary: bool,
         project: bool,
+        protect: bool,
+        auto_protect: bool,
     },
     Reduce {
         mode: ReduceMode,
@@ -314,6 +323,8 @@ pub enum OpParams {
         count: String,
         max_error: String,
         preserve_boundary: bool,
+        protect: bool,
+        auto_protect: bool,
     },
     Smooth {
         kind: SmoothKind,
@@ -428,6 +439,8 @@ impl OpParams {
                 feature_angle: "45 deg".into(),
                 preserve_boundary: true,
                 project: true,
+                protect: false,
+                auto_protect: true,
             },
             MeshOp::Reduce => OpParams::Reduce {
                 mode: ReduceMode::Ratio,
@@ -435,6 +448,8 @@ impl OpParams {
                 count: "10000".into(),
                 max_error: "0.05 mm".into(),
                 preserve_boundary: true,
+                protect: false,
+                auto_protect: true,
             },
             MeshOp::Smooth => OpParams::Smooth {
                 kind: SmoothKind::Taubin,
@@ -666,6 +681,8 @@ impl OpParams {
                 feature_angle,
                 preserve_boundary,
                 project,
+                protect,
+                auto_protect,
             } => {
                 ChoiceField::new(
                     "Sizing",
@@ -695,6 +712,7 @@ impl OpParams {
                 }
                 toggle(ui, "Keep boundaries", preserve_boundary);
                 toggle(ui, "Project to input", project);
+                protect_ui(ui, protect, auto_protect);
             }
             OpParams::Reduce {
                 mode,
@@ -702,6 +720,8 @@ impl OpParams {
                 count,
                 max_error,
                 preserve_boundary,
+                protect,
+                auto_protect,
             } => {
                 ChoiceField::new(
                     "Target",
@@ -719,6 +739,7 @@ impl OpParams {
                     ReduceMode::MaxError => expr(ui, "Max error", max_error, L),
                 }
                 toggle(ui, "Keep boundaries", preserve_boundary);
+                protect_ui(ui, protect, auto_protect);
             }
             OpParams::Smooth {
                 kind,
@@ -888,6 +909,66 @@ impl OpParams {
         faces: &[u32],
         new_body: bool,
     ) -> Result<FeatureBox, Cow<'static, str>> {
+        self.feature_protected(op, body, mesh, faces, new_body, &[], &[])
+    }
+
+    /// The "Protect regions" toggle and the auto-protect check box (Remesh / Reduce only).
+    pub fn protect_toggles(&self) -> Option<(bool, bool)> {
+        match self {
+            OpParams::Remesh {
+                protect,
+                auto_protect,
+                ..
+            }
+            | OpParams::Reduce {
+                protect,
+                auto_protect,
+                ..
+            } => Some((*protect, *auto_protect)),
+            _ => None,
+        }
+    }
+
+    /// The MESH-33 parameter block: the toggles, the face groups of `protect_faces` (triangle
+    /// indices of `mesh`) and the blocker bodies (the target body itself is left out).
+    pub fn protect_params(
+        &self,
+        body: BodyId,
+        mesh: &IndexedMesh,
+        protect_faces: &[u32],
+        blockers: &[BodyId],
+    ) -> ProtectParams {
+        let Some((enabled, auto)) = self.protect_toggles() else {
+            return ProtectParams::default();
+        };
+        let mut blockers: Vec<BodyId> = blockers.iter().copied().filter(|b| *b != body).collect();
+        blockers.sort_unstable();
+        blockers.dedup();
+        ProtectParams {
+            enabled,
+            regions: group_refs(mesh, protect_faces),
+            blockers,
+            auto_planar_cylindrical: auto,
+        }
+    }
+
+    /// [`OpParams::feature`] with the protected faces and blocker bodies of the dialog
+    /// (used by Remesh and Reduce, ignored by the other ops).
+    ///
+    /// # Errors
+    /// Why OK is not possible (a missing selection).
+    #[allow(clippy::too_many_arguments)]
+    pub fn feature_protected(
+        &self,
+        op: MeshOp,
+        body: BodyId,
+        mesh: &IndexedMesh,
+        faces: &[u32],
+        new_body: bool,
+        protect_faces: &[u32],
+        blockers: &[BodyId],
+    ) -> Result<FeatureBox, Cow<'static, str>> {
+        let protect = self.protect_params(body, mesh, protect_faces, blockers);
         let inline = |s: &str| Expr::Inline(s.trim().into());
         let output = if new_body && op.has_output_mode() {
             OutputMode::NewBody
@@ -925,6 +1006,7 @@ impl OpParams {
                 feature_angle,
                 preserve_boundary,
                 project,
+                ..
             } => FeatureBox::new(MeshRemeshFeature {
                 body,
                 params: RemeshParams {
@@ -945,6 +1027,7 @@ impl OpParams {
                     feature_angle: keep_features.then(|| inline(feature_angle)),
                     preserve_boundary: *preserve_boundary,
                     project_to_input: *project,
+                    protect,
                     ..RemeshParams::default()
                 },
                 output,
@@ -955,6 +1038,7 @@ impl OpParams {
                 count,
                 max_error,
                 preserve_boundary,
+                ..
             } => FeatureBox::new(MeshReduceFeature {
                 body,
                 params: ReduceParams {
@@ -964,6 +1048,7 @@ impl OpParams {
                         ReduceMode::MaxError => ReduceTarget::MaxError(inline(max_error)),
                     },
                     preserve_boundary: *preserve_boundary,
+                    protect,
                     ..ReduceParams::default()
                 },
                 output,
@@ -1127,6 +1212,14 @@ impl OpParams {
     }
 }
 
+/// The MESH-33 toggles of the Remesh and Reduce dialogs (the selection fields are the tool's).
+fn protect_ui(ui: &mut egui::Ui, protect: &mut bool, auto_protect: &mut bool) {
+    toggle(ui, "Protect regions", protect);
+    if *protect {
+        toggle(ui, "Auto-protect flat and cylindrical", auto_protect);
+    }
+}
+
 /// The face groups the selected triangles belong to, as stable references (sorted, unique).
 pub fn group_refs(mesh: &IndexedMesh, faces: &[u32]) -> Vec<MeshEntityRef> {
     let mut groups: Vec<_> = faces
@@ -1165,6 +1258,48 @@ mod tests {
             assert!(op.label().ends_with('…'));
             assert!(op.feature_kind().starts_with("mesh."));
         }
+    }
+
+    #[test]
+    fn protect_is_off_by_default_and_only_on_remesh_and_reduce() {
+        let body = BodyId {
+            origin: amg_doc::FeatureId(1),
+            slot: 0,
+        };
+        let other = BodyId {
+            origin: amg_doc::FeatureId(2),
+            slot: 0,
+        };
+        let mesh = IndexedMesh::new(
+            vec![
+                amg_core::Point3::ZERO,
+                amg_core::Point3::X,
+                amg_core::Point3::Y,
+            ],
+            vec![[0, 1, 2]],
+        )
+        .unwrap();
+        for op in MeshOp::ALL {
+            let p = OpParams::new(op);
+            assert_eq!(p.protect_toggles().is_some(), op.has_protect(), "{op:?}");
+            assert_eq!(
+                p.protect_toggles(),
+                op.has_protect().then_some((false, true))
+            );
+            assert!(p.protect_params(body, &mesh, &[], &[]).is_default() || op.has_protect());
+        }
+        let mut p = OpParams::new(MeshOp::Reduce);
+        if let OpParams::Reduce { protect, .. } = &mut p {
+            *protect = true;
+        }
+        let pp = p.protect_params(body, &mesh, &[0], &[other, body, other]);
+        assert!(pp.enabled && pp.auto_planar_cylindrical);
+        assert_eq!(
+            pp.blockers,
+            vec![other],
+            "the target is never its own blocker"
+        );
+        assert_eq!(pp.regions.len(), 1, "the picked face's group");
     }
 
     #[test]
