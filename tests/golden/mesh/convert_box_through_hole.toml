@@ -1,0 +1,11 @@
+# B-rep metrics of mesh/convert_box_through_hole (S07 MESH-13). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 1e-9
+
+[metrics]
+volume = 8192.000000000005
+area = 4096.000000000003
+faces = 10
+edges = 24
+vertices = 16
