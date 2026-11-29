@@ -1,0 +1,13 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/apex-offset-circle"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "ruled", "point_section", "circle", "exact"]
+description = "a circle to a point off its axis, ruled: an oblique cone"
+
+[expect]
+outcome = "success"
+volume = 261.79938779914943
+volume_rel_tol = 0.000001

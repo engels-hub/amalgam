@@ -1,0 +1,13 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/cone-apex-square-ruled"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "ruled", "point_section", "ngon", "exact", "smoke"]
+description = "a square to a point 12 mm above its centre, ruled: a pyramid"
+
+[expect]
+outcome = "success"
+volume = 400.0
+volume_rel_tol = 0.000001

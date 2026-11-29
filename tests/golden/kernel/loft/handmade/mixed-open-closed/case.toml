@@ -1,0 +1,12 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/mixed-open-closed"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "smooth", "open_closed", "circle", "open", "smoke"]
+description = "a closed circle and an open half arc: no loft exists"
+
+[expect]
+outcome = "clean_failure"
+failure_class = "SectionPreprocess"

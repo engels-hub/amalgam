@@ -1,0 +1,12 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/star-twisted-36"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "ruled", "start_vertex", "star"]
+description = "a 5-point star and the same star turned 36° (inner points over outer points)"
+
+[expect]
+outcome = "success"
+volume_bounds = [564.2738422007727, 2116.0269082528976]

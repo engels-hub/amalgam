@@ -1,0 +1,13 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/circle-3-arcs-to-4-arcs"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "smooth", "edge_count", "tangent_chain", "circle", "exact", "smoke"]
+description = "the same circle split into 3 and into 4 arcs: a cylinder"
+
+[expect]
+outcome = "success"
+volume = 1178.0972450961724
+volume_rel_tol = 0.000001

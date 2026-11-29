@@ -857,7 +857,7 @@ open request.
 | KH-03 | Fillet strategy wrapper + diagnostics: `robust::fillet::fillet` chain (design §4), failing-edge isolation (OCCT report, then ddmin), `max_radius`, `FilletDiagnosis` for SOL-05 | KH-02, KH-17, SOL-05 | P1 | Done | 1. Full-corpus success rate ≥ the raw `MakeFillet` baseline (no loss; owner 2026-11-28: the success-rate gain moves to KH-04 and KH-19, which own the remaining baseline failures). 2. Zero regressions (every baseline-passing case still passes) and zero invalid `Ok`. 3. 100 % of failures name ≥ 1 failing edge and a `FailureClass`. 4. On `radius_too_large`, `max_radius` is within 2 % of the analytic limit; on other failures `r̂` succeeds and `1.02·r̂` fails in ≥ 95 % of cases (else flagged `approximate`). 5. Proptest: 256 generated parts give valid `Ok` or a classified `Err`, never a panic. 6. Before/after table in `kernel-metrics.md`. |
 | KH-04 | Analytic fast-path fillet: edge classification, exact blend surfaces (cylinder/torus/cone/pipe), trimming tools, General Fuse booleans with the fuzzy ladder, tangent chains; runs before the KH-03 chain | KH-03, KH-16, BREP-09 | P1 | Todo | 1. ≥ 98 % success on the analytic-edge subset **without** 3-edge corners (tag `analytic & !corner3`). 2. Exact-oracle cases match volume within 1e-6 relative; all results BRepCheck-valid with `max_tolerance ≤ 1e-5 mm`. 3. p50 time ≤ raw `MakeFillet` p50 on the same subset. 4. Out-of-scope cases fall through unchanged (the chain result is bit-identical to KH-03 alone). 5. Zero regressions on the full corpus. |
 | KH-19 | 3-edge corner patches: setback blends, G1 N-sided fill with OCCT `GeomPlate` and our own patch candidate, sewing; decides Open question 2 | KH-04 | P1 | Todo | 1. ≥ 95 % success on the `corner3` subset (convex box corners, mixed convex/concave, unequal radii). 2. G1 deviation along patch boundaries ≤ 0.5° at 50 samples per boundary, G0 ≤ 1e-5 mm. 3. Both patch candidates are measured; the winner and its numbers are recorded in `kernel-metrics.md`, and Open question 2 is closed. 4. Zero regressions on the full corpus. |
-| KH-05 | Loft corpus + harness: generators (`loft_translated`/`loft_similar_ruled` exact oracles, `loft_random_stack`, `loft_tangent_chains`, `loft_apex`, `loft_rails`, `loft_centerline`), ≥ 30 handmade classics, owner lofts (`$AMG_TESTDATA_DIR/kernel/loft/owner/`, QUESTIONS #7), failure-taxonomy label per case | KH-01, KH-02, BREP-15 | P1 | Todo | 1. ≥ 150 cases (≥ 100 synthetic, ≥ 30 handmade; owner cases when supplied). 2. Each failing case is labelled with its failure class (preprocessing vs surface vs sewing vs validity). 3. Baselines for raw `ThruSections` and `MakePipeShell` are recorded in `kernel-metrics.md`. 4. Loft smoke subset in CI with its own baseline file. |
+| KH-05 | Loft corpus + harness: generators (`loft_translated`/`loft_similar_ruled` exact oracles, `loft_random_stack`, `loft_tangent_chains`, `loft_apex`, `loft_rails`, `loft_centerline`), ≥ 30 handmade classics, owner lofts (`$AMG_TESTDATA_DIR/kernel/loft/owner/`, QUESTIONS #7), failure-taxonomy label per case | KH-01, KH-02, BREP-15 | P1 | Review | 1. ≥ 150 cases (≥ 100 synthetic, ≥ 30 handmade; owner cases when supplied). 2. Each failing case is labelled with its failure class (preprocessing vs surface vs sewing vs validity). 3. Baselines for raw `ThruSections` and `MakePipeShell` are recorded in `kernel-metrics.md`. 4. Loft smoke subset in CI with its own baseline file. |
 | KH-06 | Section preprocessing (`robust::loft::prepare`): validation, orientation, tangent-chain merge, twist-minimising start alignment, arc-length edge-count matching, point sections, user mapping, twist/crossing warnings, `LoftDiagnostics` | KH-05, KH-12, KH-13, KH-16 | P1 | Todo | 1. Run on the corpus with KH-08's builder stubbed by `ThruSections` on the prepared wires, **zero** cases fail in the preprocessing classes (orientation, start vertex/twist, edge count, tangent chains, point sections). 2. Proptests: matched segment counts equal; arc length preserved within 1e-9 relative; user-mapped points correspond exactly; alignment invariant under cyclic relabelling and reversal of inputs. 3. Every `SectionProblem` variant has a fixture with the right section index. 4. `prepare` takes < 5 ms for 6 sections × 32 segments (dialog live preview). |
 | KH-08 | Loft builder: `robust::loft::build` (prepare → `loft_surfaces` → faces → caps → sewing → solid → validation incl. self-interference), end conditions from adjacent faces (`CrossBoundaryField` impl), fallback chain (Own → ThruSections → PipeShell), `LoftOutput`, failure capture | KH-06, KH-14, KH-16, KH-17, BREP-09, BREP-10, SOL-01 | P1 | Todo | 1. ≥ 98 % success on the loft corpus excluding rails/centerline cases. 2. 100 % of `Ok` results are BRepCheck-valid; closed sections give closed solids. 3. Sections reproduced within `fit_tol` (1e-5 mm); exact-oracle volumes within 1e-6 relative. 4. G1/G2 end conditions to adjacent planar/cylindrical faces measured on the B-rep: ≤ 1e-6 rad / ≤ 1e-5 relative. 5. `LoftReport` engine recorded; failures are captured as dumps. 6. Typical loft (≤ 6 sections × ≤ 8 edges) builds in < 100 ms (preview budget, S04) and < 300 ms including validation. |
 | KH-18 | Loft rails + centerline in the builder: rail intersection and splitting, per-patch Gordon networks, centerline frames + intermediate sections, optional OCCT `GeomFill_Gordon` engine (OCCT ≥ 8.0.0p1) | KH-08, KH-15 | P1 | Todo | 1. ≥ 98 % success on the full loft corpus including rails and centerline cases, with zero invalid `Ok`. 2. Rails reproduced within `fit_tol`; lateral faces watertight (sewing adds no tolerance above 1e-5 mm). 3. A rail missing a section gives `RailMiss` with indices. 4. Centerline lofts keep sections exact and show no twist flip (frame angle continuity ≤ 5° between neighbouring intermediate sections). |
@@ -1833,6 +1833,104 @@ touches OCCT through `amg-brep`, and that gate is cleared (2026-10-20).
 ### 2026-11-28 - Owner: KH-03 Done-when 1 reworded (lane A)
 - KH-03 Done-when 1 asked for +10 percentage points and >= 50 % of the baseline failures fixed, which cannot be reached from the 95.8 % raw baseline (183/191): all 8 remaining failures belong to KH-19 (corner3), KH-09 (the OCCT crash) and KH-04 (face-consuming radii, 2-degree creases). The owner reworded it to "success rate >= baseline (no loss)"; the gain moves to KH-04/KH-19. KH-03 met it (183/191, 0 regressions, invalid Ok 3 -> 0, every failure diagnosed) and is Done after the merge gate.
 
+### 2026-11-29 - KH-05 loft corpus and harness, raw ThruSections and MakePipeShell baselines (lane A)
+- **Landed in `amg-brep`** (`robust::corpus`, additive; see Interface changes):
+  - New public module `corpus::loft`:
+    - `LoftGenerator`: `loft_translated` and `loft_similar_ruled` (exact prism and frustum
+      volumes), `loft_random_stack`, `loft_tangent_chains`, `loft_apex`, `loft_rails` and
+      `loft_centerline`;
+    - `LoftGenCase { generator, seed }` with `id`, `part` (a pure draw), `tags`, `expect` and
+      `build(k)`;
+    - the section model: `Profile` (circle, ellipse, rounded rect, n-gon, rounded n-gon, star,
+      slot, spline blob, polygon, D, open arc, open polyline), `Seg2`, `SectionSpec`, `Section`,
+      `Centerline`/`PathArc`, `LoftPart`, `build_section`, `build_part`, `spline_wire`,
+      `vertex_shape`;
+    - `Hazard` (the KH-06 classes as tags);
+    - the taxonomy `LoftFailure` / `LoftStage`, `label_record`, `taxonomy_markdown` and
+      `unlabelled`;
+    - `to_pipe` (the multi-section `MakePipeShell` rewrite) and `g1_max`.
+  - `case`: `CaseInput::Loft`, `Case::loft_synthetic`, `CorpusSource::loft()`
+    (`tests/golden/kernel/loft/{seeds.toml, handmade/}` plus
+    `$AMG_TESTDATA_DIR/kernel/loft/{owner,harvested}`), `loft_corpus_dir`. `Prepared` gained
+    `spine` and `rails`, read from `inputs/spine.brep` and `inputs/rail-<n>.brep` in case
+    directories. `seeds.toml` accepts fillet and loft generator names.
+  - `harness`:
+    - `Strategy::PipeShell` (`pipe_shell`), `Strategy::LOFT` and `Strategy::EVERY`; `ALL` stays
+      the two fillet strategies, so `--strategy all` and the fillet runs are unchanged.
+    - `CaseRecord` gained `section_dev`, `rail_dev`, `g1_max`, `loft_failure` and `loft_stage`,
+      all omitted from the JSON when absent. `Aggregate::loft_failures` counts the classes.
+    - Loft and pipe results are judged as shells when the op asks for one and must be one solid
+      otherwise. They must reproduce their sections (1e-4 mm), rails (1e-3 mm) and G1 on `g1`
+      cases (1e-6 rad), and their volume comes from `mass_props`.
+    - `Baseline::to_toml_with(header)`.
+  - `fillet::star_polygon` (crate-private): the prism polygon draw, reused by `loft_translated`.
+  - Examples: `gen_loft_corpus` (writes the handmade set); `kernel-harness` gained `--loft`
+    (loft corpus, `raw` + `pipe_shell`, taxonomy table) and `--strategy pipe_shell|loft`.
+- **Corpus** (`tests/golden/kernel/loft/`):
+  - `seeds.toml`: 120 synthetic cases, 21 of them smoke.
+  - `handmade/`: 44 classics, 14 smoke, 510 KB of text `.brep`. They cover twisted squares
+    (45°, 90°, three sections), shifted start vertices, reversed sections, a star reversed and
+    shifted, square → triangle, pentagon → square, circle → square, square → circle → square,
+    star → circle, hexagon → circle, one circle split into 3 vs 4 arcs, 8 vs 4 square edges,
+    L → square and D → circle. Also tangent chains (rounded rects, slots, rounded triangles),
+    nearly coincident and coincident sections, mixed open/closed sections, two open-section
+    shells, cones, an oblique cone, a bicone and a dome on point sections, scale ratio 100, tiny
+    (0.05 mm) and huge (1000 mm) lofts, 24 sections, tilted sections, an arc and an S-bend
+    centerline (with `spine.brep`) and a pinched square with 2 rails.
+  - Baseline `tests/golden/kernel/loft-baseline.toml`: raw passes 147 ids, pipe_shell 113.
+- **Done-when evidence** (OCCT 8.0.1, `--features occt`; tables in `kernel-metrics.md`):
+  1. Met for the committed part: 164 cases, 120 synthetic and 44 handmade
+     (`loft_corpus_meets_the_size_targets`; every hazard and generator present, 56 exact
+     oracles). Owner lofts: the loader reads `$AMG_TESTDATA_DIR/kernel/loft/owner/` (case
+     directories). `AMG_TESTDATA_DIR` is unset here, so the folder is absent and skipped with a
+     notice; no owner cases were measured.
+  2. Met. Every failing record of both strategies carries a `loft_failure` class and a
+     `loft_stage` (`full_loft_corpus` and `golden_loft_smoke` assert none is unlabelled).
+     - raw: 17 failures = `preprocessing:edge_count` 3, `preprocessing:coincident` 1,
+       `surface` 13;
+     - pipe_shell: 51 = `preprocessing:orientation` 17, `preprocessing:edge_count` 13,
+       `preprocessing:point_section` 8, `preprocessing:start_vertex` 1, `surface` 12.
+  3. Met. Raw `ThruSections`: 146 of 162 valid (90.1 %), 1 of 2 clean failures, 14 invalid Ok,
+     0 crashes, 0 timeouts, p50 4.60 ms, p95 254.84 ms. Raw `MakePipeShell`: 111 of 162
+     (68.5 %), 2 of 2, 44 invalid Ok, 0 crashes, 3 timeouts, p50 8.41 ms, p95 619.87 ms.
+     Identical verdicts over repeated runs.
+  4. Met. `golden_loft_smoke` runs 35 smoke cases × 2 strategies in 50–56 s against
+     `loft-baseline.toml`. `golden_loft_smoke_catches_a_broken_case` reports an injected
+     `NotDone` and a 1 % wrong oracle as regressions. **Deviation, as for KH-02:** CI's `golden`
+     job runs a nextest archive built without OCCT, so there the test skips with a notice; it
+     runs in the `occt` job.
+- **Deviations:**
+  - The corpus lives in `tests/golden/kernel/loft/`, not `testdata/kernel/loft/` (as KH-02).
+  - The taxonomy assigns a failing case to its preprocessing hazard when it has one. That is the
+    hypothesis KH-06 checks by running the corpus on its prepared wires: a failure that stays
+    after preparation is not a preprocessing failure. Without a hazard, the stage the failure
+    showed up in decides.
+  - No TiGL curve-network fixtures (the design note's `tigl_networks`): they test Gordon
+    surfaces, which is KH-16/KH-18 work.
+  - No RMF or `PointTangent` checks: neither raw engine has them (KH-18, KH-08).
+  - Loft volumes use `mass_props`. `Shape::volume` (the fillet corpus keeps it, so fillet
+    results are unchanged) was 2.6–6 % off on many-span B-spline laterals (BREP-19's finding).
+  - `G1_TOL` = 1e-6 rad as in the design note. Raw ThruSections passes it on all 17 `g1`
+    cases, with at most 2.1e-8 rad.
+  - Clean failures count any classified `Err`. Raw OCCT reports `NotDone`, not the expected
+    `SectionPreprocess` (0 of 2 class matches).
+- **Findings:**
+  - Raw `ThruSections` with its compatibility check passes every exact, orientation,
+    start-vertex and point-section case. It fails 3 mixed-segment random stacks (`NotDone`),
+    ignores rails (all 11 cases miss them by 0.24–3.2 mm) and centerlines (2 cases about 1 %
+    off Pappus), and gives an open shell for coincident sections.
+  - `MakePipeShell` misses reversed, shifted or differently segmented sections in 31 of 40
+    random stacks (3 of them hang past 60 s).
+  - `MakePipeShell` gives 1.6–2.0× the volume when a vertex is the *last* profile (8 cases);
+    BREP-15's vertex-first golden is right. KH-08's fallback should feed apexes first.
+- **Leftovers:**
+  - Owner lofts once `$AMG_TESTDATA_DIR/kernel/loft/owner/` has them. The owner supplies DXF/STEP
+    sketches, so a converter to case directories is still needed (KH-06/KH-08 or lane E).
+  - TiGL networks (KH-18).
+  - The CI `golden` job with OCCT (lane D), as for KH-02.
+  - KH-06 runs its `prepare` on this corpus (Done-when 1: zero `preprocessing:*` failures) and
+    writes its before/after table against `loft-baseline.toml`.
+  - KH-08 adds its own builder as a strategy.
 
 ## Interface changes
 
@@ -1950,3 +2048,19 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   `fail_every_op` (private in `amg-brep/tests/capture.rs`) and includes
   `tests/common/fault.rs` by path. Moving the calls into `tests/common/` would remove the copy.
 
+### 2026-11-29: KH-05 -> S02 (`amg-brep` shared crate, lane A) and S04 (test only)
+- `amg-brep` (additive): new public `robust::corpus::loft`; `CaseInput::Loft`,
+  `Case::loft_synthetic`, `CorpusSource::loft`, `loft_corpus_dir`; `Prepared::{spine, rails}`;
+  `Strategy::{PipeShell, LOFT, EVERY}` (`Strategy::ALL` unchanged); `CaseRecord::{section_dev,
+  rail_dev, g1_max, loft_failure, loft_stage}` and `Aggregate::loft_failures` (serde defaults,
+  omitted when absent, so KH-02/KH-03 reports and the fillet baseline are unchanged);
+  `Baseline::to_toml_with`; crate-private `fillet::star_polygon`. The harness judges loft and
+  pipe results with `mass_props` and the loft checks; fillet judging is untouched. No
+  `BrepKernel`, `KernelOp` or `KernelError` change; no new dependency.
+- `CaseInput` is an exhaustive enum, so the new variant needed a one-line arm in two test
+  matches: `crates/amg-brep/tests/robust_fillet.rs` (lane A) and
+  `crates/amg-features/tests/solid_fillet_sol20.rs` (S04, SOL-20):
+  `CaseInput::Fillet(_) | CaseInput::Loft(_) => true`. No behaviour change.
+- `amg-cli kernel harness` (lane E) is unchanged; it reaches the loft corpus with
+  `--corpus tests/golden/kernel/loft/handmade --seeds tests/golden/kernel/loft/seeds.toml
+  --strategy pipe_shell` (or `raw`). A `--loft` shortcut like the example's is up to lane E.

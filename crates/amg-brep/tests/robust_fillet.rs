@@ -65,7 +65,7 @@ fn corpus() -> Vec<Case> {
                 }
                 !pointer
             }
-            CaseInput::Fillet(_) => true,
+            CaseInput::Fillet(_) | CaseInput::Loft(_) => true,
         })
         .collect()
 }

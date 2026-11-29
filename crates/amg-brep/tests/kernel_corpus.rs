@@ -15,6 +15,16 @@
 //!   hanging one a `Timeout`, and the run completes. Runs without OCCT too.
 //! - `full_fillet_corpus` (ignored, Done-when 3): the whole corpus, the baseline numbers.
 //!
+//! S20 KH-05, the loft corpus (`tests/golden/kernel/loft/`):
+//! - `loft_corpus_meets_the_size_targets` (Done-when 1): ≥ 150 cases, ≥ 100 synthetic, ≥ 30
+//!   handmade, every generator in the smoke subset; owner lofts under
+//!   `$AMG_TESTDATA_DIR/kernel/loft/owner/` when that is set.
+//! - `golden_loft_smoke` (Done-when 4): the loft smoke subset with raw `ThruSections` and raw
+//!   `MakePipeShell` against `tests/golden/kernel/loft-baseline.toml`;
+//!   `golden_loft_smoke_catches_a_broken_case` checks the gate fires.
+//! - `full_loft_corpus` (ignored, Done-when 2 and 3): the whole corpus with both strategies,
+//!   every failing case labelled with its failure class, the numbers of `kernel-metrics.md`.
+//!
 //! The worker processes are this test binary run again with `--exact worker_entry`
 //! ([`WORKER_ENV`] set), which serves the harness protocol on stdin/stdout.
 
@@ -35,6 +45,7 @@ use amg_brep::robust::corpus::fillet::{FilletGenCase, FilletGenerator};
 use amg_brep::robust::corpus::harness::{
     Baseline, HarnessConfig, Outcome, Report, Strategy, Verdict, run_isolated, select, serve_stdio,
 };
+use amg_brep::robust::corpus::loft::{LoftGenCase, LoftGenerator, taxonomy_markdown, unlabelled};
 use amg_brep::{BrepKernel, JobCtx, KernelConfig, OCCT_BACKEND, OcctKernel, TessQuality, Validate};
 use amg_testkit::{TriSoup, signed_volume};
 
@@ -66,6 +77,10 @@ fn baseline_path() -> PathBuf {
     golden_kernel_dir().join("fillet-baseline.toml")
 }
 
+fn loft_baseline_path() -> PathBuf {
+    golden_kernel_dir().join("loft-baseline.toml")
+}
+
 /// Whether `path` is an un-fetched git-LFS pointer (the corpus `.brep` files are not in LFS
 /// today; this keeps the test honest if they move there).
 fn is_lfs_pointer(path: &std::path::Path) -> bool {
@@ -75,10 +90,27 @@ fn is_lfs_pointer(path: &std::path::Path) -> bool {
 /// The fillet corpus, without cases whose inputs are un-fetched LFS pointers (which fail
 /// instead with `AMG_REQUIRE_TESTDATA=1`).
 fn corpus() -> Vec<Case> {
+    load(&CorpusSource::fillet(), "fillet")
+}
+
+/// The loft corpus (KH-05), filtered as [`corpus`].
+fn loft_corpus() -> Vec<Case> {
+    load(&CorpusSource::loft(), "loft")
+}
+
+fn load(source: &CorpusSource, name: &str) -> Vec<Case> {
     let require = std::env::var("AMG_REQUIRE_TESTDATA").is_ok_and(|v| v == "1");
-    let source = CorpusSource::fillet();
-    if std::env::var_os("AMG_TESTDATA_DIR").is_none() {
-        eprintln!("SKIP: owner/harvested fillet cases need AMG_TESTDATA_DIR (unset)");
+    match std::env::var_os("AMG_TESTDATA_DIR") {
+        None => eprintln!("SKIP: owner/harvested {name} cases need AMG_TESTDATA_DIR (unset)"),
+        Some(d) => {
+            let owner = PathBuf::from(d).join("kernel").join(name).join("owner");
+            if !owner.is_dir() {
+                eprintln!(
+                    "SKIP: no owner {name} cases ({} is absent)",
+                    owner.display()
+                );
+            }
+        }
     }
     source
         .load()
@@ -98,7 +130,7 @@ fn corpus() -> Vec<Case> {
                 }
                 !pointer
             }
-            CaseInput::Fillet(_) => true,
+            CaseInput::Fillet(_) | CaseInput::Loft(_) => true,
         })
         .collect()
 }
@@ -489,4 +521,326 @@ fn full_fillet_corpus() {
         let regressions = base.regressions(&report.cases);
         assert!(regressions.is_empty(), "{regressions:#?}");
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// KH-05: the loft corpus
+
+#[test]
+fn loft_corpus_meets_the_size_targets() {
+    let cases = loft_corpus();
+    let synthetic = cases.iter().filter(|c| c.source == "synthetic").count();
+    let handmade = cases.iter().filter(|c| c.source == "handmade").count();
+    let owner = cases.iter().filter(|c| c.source == "owner").count();
+    let smoke = cases.iter().filter(|c| c.has_tag("smoke")).count();
+    eprintln!(
+        "loft corpus: {} cases, {synthetic} synthetic, {handmade} handmade, {owner} owner, \
+         {smoke} smoke",
+        cases.len()
+    );
+    assert!(cases.len() >= 150, "{} cases", cases.len());
+    assert!(synthetic >= 100, "{synthetic} synthetic");
+    assert!(handmade >= 30, "{handmade} handmade");
+    assert!((30..=50).contains(&smoke), "{smoke} smoke cases");
+    for g in LoftGenerator::ALL {
+        assert!(
+            cases
+                .iter()
+                .any(|c| c.has_tag(g.name()) && c.has_tag("smoke")),
+            "no smoke case of {}",
+            g.name()
+        );
+    }
+    for c in cases.iter().filter(|c| c.source == "handmade") {
+        let CaseInput::Dir { dir, op } = &c.input else {
+            panic!("{} is not a directory case", c.id);
+        };
+        let name = dir.file_name().unwrap().to_string_lossy();
+        assert_eq!(c.id, format!("loft/handmade/{name}"));
+        assert!(dir.join(op).is_file() && dir.join("inputs").join("0.brep").is_file());
+        assert!(c.has_tag("loft"), "{}", c.id);
+    }
+    // Every preprocessing hazard is in the corpus, and the exact oracles are well represented.
+    for h in amg_brep::robust::corpus::loft::Hazard::ALL {
+        assert!(
+            cases.iter().any(|c| c.has_tag(h.name())),
+            "no case with hazard {}",
+            h.name()
+        );
+    }
+    let exact = cases.iter().filter(|c| c.expect.volume.is_some()).count();
+    assert!(exact >= 40, "{exact} cases with an exact volume");
+}
+
+#[test]
+fn loft_cases_prepare_and_are_deterministic() {
+    if !OCCT_BACKEND {
+        eprintln!("SKIP: needs the occt feature");
+        return;
+    }
+    let k = OcctKernel::new(KernelConfig::default());
+    for c in loft_corpus().iter().filter(|c| c.source == "handmade") {
+        let p = c.prepare(&k).unwrap_or_else(|e| panic!("{}: {e}", c.id));
+        assert!(!p.inputs.is_empty(), "{}", c.id);
+        if c.has_tag("centerline") {
+            assert!(p.spine.is_some(), "{}", c.id);
+        }
+        if c.has_tag("rails") {
+            assert!(!p.rails.is_empty(), "{}", c.id);
+        }
+    }
+    let text = |s: &amg_brep::Shape| {
+        let mut v = Vec::new();
+        s.write_text(&mut v).unwrap();
+        v
+    };
+    for generator in LoftGenerator::ALL {
+        let case = Case::loft_synthetic(LoftGenCase { generator, seed: 3 });
+        let a = case.prepare(&k).unwrap();
+        let b = case.prepare(&k).unwrap();
+        assert_eq!(
+            serde_json::to_string(&a.op).unwrap(),
+            serde_json::to_string(&b.op).unwrap()
+        );
+        for (x, y) in a.inputs.iter().zip(&b.inputs) {
+            assert_eq!(text(x), text(y), "{}", case.id);
+        }
+    }
+}
+
+fn loft_cfg() -> HarnessConfig {
+    HarnessConfig {
+        strategies: Strategy::LOFT.to_vec(),
+        ..cfg(4)
+    }
+}
+
+#[test]
+fn golden_loft_smoke() {
+    if !OCCT_BACKEND {
+        eprintln!("SKIP: the loft smoke subset needs the occt feature");
+        return;
+    }
+    let cases = select(loft_corpus(), &["smoke".to_owned()], None);
+    let start = Instant::now();
+    let records = run_isolated(&cases, &loft_cfg(), &worker).unwrap();
+    let elapsed = start.elapsed();
+    let report = Report::new(records, vec!["loft smoke".to_owned()]);
+    eprintln!(
+        "{}\n\n{}\n{} cases in {elapsed:?}",
+        report.markdown(&[]),
+        taxonomy_markdown(&report.cases),
+        cases.len()
+    );
+    for r in &report.cases {
+        assert!(
+            !unlabelled(r),
+            "{} ({}) failed without a label",
+            r.id,
+            r.strategy.name()
+        );
+    }
+    let base = Baseline::load(&loft_baseline_path()).unwrap();
+    let regressions = base.regressions(&report.cases);
+    assert!(
+        regressions.is_empty(),
+        "baseline-passing loft cases now fail: {regressions:#?}"
+    );
+    // Every smoke case was in the baseline run.
+    let raw = base.strategy.get("raw").map_or(0, |e| e.cases);
+    assert!(raw >= cases.len(), "baseline has {raw} cases");
+    assert!(
+        elapsed < Duration::from_secs(120),
+        "loft smoke run took {elapsed:?}"
+    );
+}
+
+#[test]
+fn golden_loft_smoke_catches_a_broken_case() {
+    if !OCCT_BACKEND {
+        eprintln!("SKIP: needs the occt feature");
+        return;
+    }
+    let base = Baseline::load(&loft_baseline_path()).unwrap();
+    let passing = base.passing(Strategy::Raw);
+    let all = loft_corpus();
+    let good = |c: &&Case| {
+        c.has_tag("smoke")
+            && passing.contains(c.id.as_str())
+            && c.expect.outcome == ExpectOutcome::Success
+            && c.expect.volume.is_some()
+    };
+    // A synthetic case (its oracle is rebuilt from the seed in the worker) and two handmade
+    // ones (their oracle comes from `case.toml`, so an edited one reaches the worker).
+    let synthetic = all.iter().filter(good).find(|c| c.source == "synthetic");
+    let handmade = all
+        .iter()
+        .filter(good)
+        .filter(|c| c.source == "handmade")
+        .take(2);
+    let mut cases: Vec<Case> = synthetic.into_iter().chain(handmade).cloned().collect();
+    assert_eq!(cases.len(), 3, "three baseline-passing exact smoke cases");
+    // The op of the first fails, the second's (edited) oracle no longer matches; the third is
+    // untouched.
+    cases[0].inject = Some(Inject::NotDone);
+    let v = cases[1].expect.volume.unwrap();
+    cases[1].expect.volume = Some(v * 1.01);
+    let cfg = HarnessConfig {
+        strategies: vec![Strategy::Raw],
+        ..cfg(2)
+    };
+    let records = run_isolated(&cases, &cfg, &worker).unwrap();
+    let regressions = base.regressions(&records);
+    let ids: Vec<&str> = regressions.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [cases[0].id.as_str(), cases[1].id.as_str()],
+        "{regressions:#?}"
+    );
+    assert!(records[2].passed, "{:?}", records[2]);
+    // The broken cases are labelled.
+    assert!(records[0].loft_failure.is_some() && records[1].loft_failure.is_some());
+}
+
+/// The whole loft corpus with raw `ThruSections` and raw `MakePipeShell` (Done-when 2 and 3).
+/// Writes the report to `$AMG_HARNESS_REPORT` (default `<target tmp>/loft-harness.json`) and,
+/// with `AMG_HARNESS_WRITE_BASELINE=1`, rewrites the loft baseline file.
+#[test]
+#[ignore = "full loft corpus (about 160 cases x 2 strategies); run before closing a loft hardening WP"]
+fn full_loft_corpus() {
+    if !OCCT_BACKEND {
+        panic!("the full corpus run needs the occt feature");
+    }
+    let cases = loft_corpus();
+    let start = Instant::now();
+    let records = run_isolated(&cases, &loft_cfg(), &worker).unwrap();
+    let elapsed = start.elapsed();
+    let report = Report::new(
+        records,
+        vec!["loft corpus (seeds.toml + handmade)".to_owned()],
+    );
+    eprintln!(
+        "{}\n\n{}\n{} cases in {elapsed:?}",
+        report.markdown(&[
+            "synthetic",
+            "handmade",
+            "smoke",
+            "loft_translated",
+            "loft_similar_ruled",
+            "loft_random_stack",
+            "loft_tangent_chains",
+            "loft_apex",
+            "loft_rails",
+            "loft_centerline",
+            "exact",
+            "ruled",
+            "smooth",
+            "orientation",
+            "start_vertex",
+            "edge_count",
+            "tangent_chain",
+            "point_section",
+            "coincident",
+            "open_closed",
+            "g1",
+            "centerline",
+            "rails",
+        ]),
+        taxonomy_markdown(&report.cases),
+        cases.len()
+    );
+    for r in report.cases.iter().filter(|r| !r.passed) {
+        eprintln!(
+            "not passing: {} {} {:?} {:?} {:?} {}",
+            r.strategy.name(),
+            r.id,
+            r.verdict,
+            r.loft_failure.map(|f| f.name()),
+            r.failure_class,
+            r.message.clone().unwrap_or_else(|| r.problems.join("; "))
+        );
+    }
+    for r in &report.cases {
+        assert_ne!(r.verdict, Verdict::SetupError, "{}: {:?}", r.id, r.message);
+        assert!(
+            !unlabelled(r),
+            "{} ({}) failed without a label",
+            r.id,
+            r.strategy.name()
+        );
+    }
+    let path = std::env::var_os("AMG_HARNESS_REPORT").map_or_else(
+        || PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("loft-harness.json"),
+        PathBuf::from,
+    );
+    report.write(&path).unwrap();
+    eprintln!("report: {}", path.display());
+    if std::env::var("AMG_HARNESS_WRITE_BASELINE").is_ok_and(|v| v == "1") {
+        let text = Baseline::from_records(&report.cases)
+            .to_toml_with(LOFT_BASELINE_HEADER)
+            .unwrap();
+        std::fs::write(loft_baseline_path(), text).unwrap();
+        eprintln!("baseline rewritten: {}", loft_baseline_path().display());
+    } else {
+        let base = Baseline::load(&loft_baseline_path()).unwrap();
+        let regressions = base.regressions(&report.cases);
+        assert!(regressions.is_empty(), "{regressions:#?}");
+    }
+}
+
+const LOFT_BASELINE_HEADER: &str = "\
+# KH-05 loft regression baseline: the case ids each strategy passes (raw = OCCT ThruSections,
+# pipe_shell = OCCT MakePipeShell through every section). Regenerate after a run on the full
+# corpus with the ignored test `kernel_corpus::full_loft_corpus` and AMG_HARNESS_WRITE_BASELINE=1,
+# or `kernel-harness run --loft --write-baseline <this file>`.
+# Never drop an id to make a regression pass.
+";
+
+#[test]
+fn loft_g1_check_sees_a_crease() {
+    // A loft of 3-arc circles is G1 across its lateral edges; one of 40-gons has 9° creases,
+    // which the check reports (they are below its 15° "intended sharp edge" cut-off).
+    if !OCCT_BACKEND {
+        eprintln!("SKIP: needs the occt feature");
+        return;
+    }
+    use amg_brep::robust::corpus::loft::{
+        G1_TOL, LoftPart, Profile, Section, build_part, frame, g1_max,
+    };
+    use amg_brep::{LoftSection, Point3, Vec3};
+    let k = OcctKernel::new(KernelConfig::default());
+    let ctx = JobCtx::detached();
+    let run = |profile: Profile| {
+        let at = |z: f64, s: f64| {
+            Section::Wire(amg_brep::robust::corpus::loft::SectionSpec {
+                frame: frame(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X, 0.0),
+                profile: amg_brep::robust::corpus::loft::scaled(&profile, s),
+                shift: 0,
+                reversed: false,
+            })
+        };
+        let part = LoftPart::new(vec![at(0.0, 1.0), at(10.0, 1.3), at(20.0, 0.9)]);
+        let built =
+            build_part(&k, &part, amg_brep::robust::corpus::case::Expect::success()).unwrap();
+        assert!(
+            built
+                .sections
+                .iter()
+                .all(|s| matches!(s, LoftSection::Wire(_)))
+        );
+        let out = k
+            .thru_sections(&built.wires, &built.sections, &built.opts, &ctx)
+            .unwrap();
+        g1_max(&k, &out.shape)
+    };
+    let smooth = run(Profile::Circle { r: 5.0, arcs: 3 });
+    let creased = run(Profile::Ngon {
+        n: 40,
+        r: 5.0,
+        splits: 1,
+    });
+    eprintln!("g1_max: circle in 3 arcs {smooth:.3e} rad, 40-gon {creased:.3e} rad");
+    assert!(smooth <= G1_TOL, "{smooth}");
+    let nine = 9.0_f64.to_radians();
+    assert!((creased - nine).abs() < 0.01, "{creased} vs {nine}");
 }

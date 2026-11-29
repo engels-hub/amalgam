@@ -1,0 +1,12 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/hexagon-to-circle"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "smooth", "edge_count", "ngon", "circle"]
+description = "a hexagon to a circle"
+
+[expect]
+outcome = "success"
+volume_bounds = [1017.876019763091, 2673.4204214825545]

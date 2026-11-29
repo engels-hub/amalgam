@@ -1,0 +1,12 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/pentagon-to-square"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "smooth", "edge_count", "ngon"]
+description = "a pentagon to a square"
+
+[expect]
+outcome = "success"
+volume_bounds = [749.9999999999981, 2621.349523038513]

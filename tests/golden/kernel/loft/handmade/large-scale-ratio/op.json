@@ -1,0 +1,22 @@
+{
+  "op": "thru_sections",
+  "wires": [
+    0,
+    1
+  ],
+  "sections": [
+    {
+      "Wire": 0
+    },
+    {
+      "Wire": 1
+    }
+  ],
+  "opts": {
+    "solid": true,
+    "ruled": true,
+    "check_compatibility": true,
+    "smoothing": false,
+    "max_degree": 0
+  }
+}

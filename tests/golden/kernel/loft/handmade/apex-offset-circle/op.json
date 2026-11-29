@@ -1,0 +1,25 @@
+{
+  "op": "thru_sections",
+  "wires": [
+    0
+  ],
+  "sections": [
+    {
+      "Wire": 0
+    },
+    {
+      "Point": [
+        4.0,
+        -2.0,
+        10.0
+      ]
+    }
+  ],
+  "opts": {
+    "solid": true,
+    "ruled": true,
+    "check_compatibility": true,
+    "smoothing": false,
+    "max_degree": 0
+  }
+}

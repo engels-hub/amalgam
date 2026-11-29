@@ -1,0 +1,12 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/tilted-sections"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "smooth", "ngon"]
+description = "three squares tilted -35°, 0°, +35° about x, 20 mm apart"
+
+[expect]
+outcome = "success"
+volume_bounds = [1999.999999999995, 5999.999999999985]

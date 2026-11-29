@@ -1,0 +1,13 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/s-bend-rounded-rects"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "smooth", "tangent_chain", "rounded_rect", "centerline", "pappus"]
+description = "five rounded rectangles perpendicular to an S-bend of two 50 mm arcs (Pappus)"
+
+[expect]
+outcome = "success"
+volume = 3484.1150082346144
+volume_rel_tol = 0.005

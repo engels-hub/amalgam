@@ -1,9 +1,9 @@
 # Kernel metrics: corpus pass rates and strategy timings
 
 Measured numbers for the S20 hardening WPs (design note `kernel-robustness.md` §6). Each
-hardening WP adds a dated section with its before/after table; the KH-02 / KH-05 harnesses
-will append their rows here as well. Numbers come from the tests and benches named in each
-section, on the shared development machine (16 logical cores, other workers running), OCCT 8.0.1.
+hardening WP adds a dated section with its before/after table; the KH-02 (fillet) and KH-05
+(loft) harnesses append their rows here as well. Numbers come from the tests and benches named
+in each section, on the shared development machine (16 logical cores, other workers running), OCCT 8.0.1.
 
 Column meanings (robustness note §6):
 - **valid Ok**: `Ok` that passes an independent check: BRepCheck, every face in a closed solid
@@ -252,6 +252,146 @@ access violation of `boolean_stack-0005` goes through the same path in every ful
 |---|---|---|
 | `fillet/synthetic/boolean_stack-0005` | access violation in `BRepFilletAPI_MakeFillet::Build` (OCCT 8.0.1) | found by KH-02; reproducer (`kernel-harness show --id boolean_stack-0005`, then a Draw script) still to write |
 | `fillet/synthetic/prism_mixed_edges-0008` (and `-0013`, `-0016`) | `MakeFillet` returns an invalid shape (`SelfIntersectingWire`) at a convex vertex where a vertical and two top edges are filleted | found by KH-02 |
+
+## 2026-11-29 — KH-05: loft corpus, raw `ThruSections` and `MakePipeShell` baselines
+
+Source: the ignored test `kernel_corpus::full_loft_corpus`
+(`cargo nextest run -p amg-brep --features occt --run-ignored only -E 'test(full_loft_corpus)'`),
+or `cargo run -p amg-brep --features occt --example kernel-harness -- run --loft --report loft.json`
+(same verdicts). Worker processes as for KH-02 (4 slots, 50 cases per worker, 60 s timeout).
+Two strategies, both raw OCCT 8.0.1 with the validation policy off:
+- **raw** = `OcctKernel::thru_sections` (`BRepOffsetAPI_ThruSections`, compatibility check on,
+  smooth or ruled as the case asks; the op every loft case records);
+- **pipe_shell** = `OcctKernel::pipe` (`BRepOffsetAPI_MakePipeShell`) with every section as a
+  profile (point sections as vertices), corrected Frenet, transformed corners, along the case's
+  centerline or, without one, the spine through the section centres (a line when they are
+  collinear, else a C1 spline). This is the third engine of the KH-08 chain
+  (`robust::corpus::loft::to_pipe`).
+
+Times are the op alone, test profile, shared machine. The whole run takes 195 s wall, because
+three `pipe_shell` cases hit the 60 s timeout.
+
+Corpus (`tests/golden/kernel/loft/`): **164 cases** = 120 synthetic from `seeds.toml`
+(`loft_translated` 16, `loft_similar_ruled` 14, `loft_random_stack` 40, `loft_tangent_chains` 14,
+`loft_apex` 14, `loft_rails` 10, `loft_centerline` 12) + 44 handmade classics
+(`handmade/<name>/`: 2 clean failures, 3 shells). 56 cases have an exact volume (prism `A·h`,
+frustum `h/3·(A₁ + A₂ + √(A₁A₂))`, cone `A·h/3`, Pappus `A·L`); the rest have volume bounds. No
+owner lofts: `AMG_TESTDATA_DIR` is unset on this machine, so `$AMG_TESTDATA_DIR/kernel/loft/owner/`
+(QUESTIONS #7) is skipped with a notice. The `smoke` subset has 35 cases.
+
+A *valid* loft `Ok` passes BRepCheck and is one closed solid (a shell for the 3 open-section
+cases). It matches the volume oracle (`mass_props`, see below) **and** reproduces its input:
+- every section sample is within **1e-4 mm** of the result;
+- every rail sample is within **1e-3 mm**;
+- on `g1` cases, no normal jumps by more than **1e-6 rad** across a smooth lateral edge.
+
+| set | cases | valid Ok / expecting success | clean failures / expecting one | invalid Ok | crashes | timeouts | p50 ms | p95 ms |
+|---|---|---|---|---|---|---|---|---|
+| all, raw | 164 | 146 / 162 (90.1 %) | 1 / 2 | 14 | 0 | 0 | 4.60 | 254.84 |
+| all, pipe_shell | 164 | 111 / 162 (68.5 %) | 2 / 2 | 44 | 0 | 3 | 8.41 | 619.87 |
+| `synthetic`, raw | 120 | 106 / 120 (88.3 %) | – | 11 | 0 | 0 | 5.56 | 392.96 |
+| `handmade`, raw | 44 | 40 / 42 (95.2 %) | 1 / 2 | 3 | 0 | 0 | 2.42 | 12.31 |
+| `smoke`, raw | 35 | 31 / 33 (93.9 %) | 1 / 2 | 3 | 0 | 0 | 3.09 | 68.49 |
+| `exact`, raw | 56 | 56 / 56 (100.0 %) | – | 0 | 0 | 0 | 2.62 | 9.10 |
+| `loft_translated`, raw | 16 | 16 / 16 (100.0 %) | – | 0 | 0 | 0 | 4.47 | 16.74 |
+| `loft_similar_ruled`, raw | 14 | 14 / 14 (100.0 %) | – | 0 | 0 | 0 | 2.06 | 6.12 |
+| `loft_random_stack`, raw | 40 | 37 / 40 (92.5 %) | – | 0 | 0 | 0 | 43.43 | 850.68 |
+| `loft_tangent_chains`, raw | 14 | 14 / 14 (100.0 %) | – | 0 | 0 | 0 | 3.81 | 5.43 |
+| `loft_apex`, raw | 14 | 14 / 14 (100.0 %) | – | 0 | 0 | 0 | 2.62 | 9.10 |
+| `loft_rails`, raw | 10 | 0 / 10 (0.0 %) | – | 10 | 0 | 0 | 3.17 | 4.55 |
+| `loft_centerline`, raw | 12 | 11 / 12 (91.7 %) | – | 1 | 0 | 0 | 9.26 | 15.21 |
+| `orientation`, raw | 23 | 23 / 23 (100.0 %) | – | 0 | 0 | 0 | 62.09 | 850.68 |
+| `start_vertex`, raw | 47 | 44 / 47 (93.6 %) | – | 0 | 0 | 0 | 30.91 | 850.68 |
+| `edge_count`, raw | 49 | 46 / 49 (93.9 %) | – | 0 | 0 | 0 | 30.56 | 850.68 |
+| `tangent_chain`, raw | 79 | 74 / 79 (93.7 %) | – | 2 | 0 | 0 | 9.57 | 550.84 |
+| `point_section`, raw | 19 | 19 / 19 (100.0 %) | – | 0 | 0 | 0 | 2.42 | 9.10 |
+| `synthetic`, pipe_shell | 120 | 73 / 120 (60.8 %) | – | 40 | 0 | 3 | 10.85 | 808.98 |
+| `handmade`, pipe_shell | 44 | 38 / 42 (90.5 %) | 2 / 2 | 4 | 0 | 0 | 3.43 | 17.92 |
+| `smoke`, pipe_shell | 35 | 24 / 33 (72.7 %) | 2 / 2 | 9 | 0 | 0 | 5.89 | 373.47 |
+| `exact`, pipe_shell | 56 | 49 / 56 (87.5 %) | – | 7 | 0 | 0 | 4.60 | 11.05 |
+| `loft_translated`, pipe_shell | 16 | 16 / 16 (100.0 %) | – | 0 | 0 | 0 | 5.03 | 13.22 |
+| `loft_similar_ruled`, pipe_shell | 14 | 14 / 14 (100.0 %) | – | 0 | 0 | 0 | 5.23 | 11.60 |
+| `loft_random_stack`, pipe_shell | 40 | 9 / 40 (22.5 %) | – | 24 | 0 | 3 | 85.93 | 2569.12 |
+| `loft_tangent_chains`, pipe_shell | 14 | 14 / 14 (100.0 %) | – | 0 | 0 | 0 | 9.19 | 15.20 |
+| `loft_apex`, pipe_shell | 14 | 8 / 14 (57.1 %) | – | 6 | 0 | 0 | 5.78 | 13.18 |
+| `loft_rails`, pipe_shell | 10 | 0 / 10 (0.0 %) | – | 10 | 0 | 0 | 4.69 | 6.90 |
+| `loft_centerline`, pipe_shell | 12 | 12 / 12 (100.0 %) | – | 0 | 0 | 0 | 28.60 | 58.34 |
+| `orientation`, pipe_shell | 23 | 6 / 23 (26.1 %) | – | 11 | 0 | 3 | 114.90 | 2551.90 |
+| `start_vertex`, pipe_shell | 47 | 16 / 47 (34.0 %) | – | 24 | 0 | 3 | 52.49 | 2551.90 |
+| `edge_count`, pipe_shell | 49 | 19 / 49 (38.8 %) | – | 23 | 0 | 3 | 51.39 | 2551.90 |
+| `point_section`, pipe_shell | 19 | 11 / 19 (57.9 %) | – | 8 | 0 | 0 | 5.21 | 13.18 |
+
+Baselines (Done-when 3):
+- **Raw `ThruSections`:** success 146 of 162 (90.1 %), clean failure 1 of 2, invalid Ok 14,
+  crash 0, timeout 0, p50 4.60 ms, p95 254.84 ms.
+- **Raw `MakePipeShell`:** success 111 of 162 (68.5 %), clean failure 2 of 2, invalid Ok 44,
+  crash 0, timeout 3, p50 8.41 ms, p95 619.87 ms.
+
+Accuracy of the valid results:
+- Volume deviation where an exact oracle exists: raw p50 2.5e-15, max 3.6e-3 (the Pappus cases,
+  slack 5e-3); pipe_shell p50 3.4e-15, max 9.2e-7.
+- Largest section deviation: 8.9e-8 mm (raw), 7.7e-5 mm (pipe_shell).
+- Largest G1 jump on the 17 `g1` cases: 2.1e-8 rad (raw), 1.5e-8 rad (pipe_shell). OCCT's
+  smooth loft is G1 across tangent joints.
+
+Both clean-failure counts are classified `Err`s with class `NotDone`, not the `SectionPreprocess`
+the cases expect (0 of 2 class matches; KH-06's job). Repeated runs gave the same verdicts.
+
+**Failure taxonomy** (Done-when 2). `robust::corpus::loft::label_record` labels every failing
+loft record, and the test asserts that none is left unlabelled. The class is the case's
+preprocessing hazard where it has one, in the priority order `open_closed`, `coincident`,
+`orientation`, `edge_count`, `start_vertex`, `point_section`, `tangent_chain`. Without a hazard it
+is the stage the failure showed up in. Missed rails and a missed Pappus volume on a centerline
+case count as `surface`.
+
+| class | stage | raw | pipe_shell |
+|---|---|---|---|
+| `preprocessing:coincident` | preprocessing | 1 | 0 |
+| `preprocessing:orientation` | preprocessing | 0 | 17 |
+| `preprocessing:edge_count` | preprocessing | 3 | 13 |
+| `preprocessing:start_vertex` | preprocessing | 0 | 1 |
+| `preprocessing:point_section` | preprocessing | 0 | 8 |
+| `surface` | surface | 13 | 12 |
+
+The stage each of these failures showed up in (`CaseRecord::loft_stage`):
+- raw: surface 14 (3 `NotDone`, 11 missed rails), validity 2, sewing 1;
+- pipe_shell: surface 42 (missed sections or rails, `uncompatible wires`, 3 timeouts), validity 8
+  (point-section volumes), sewing 1.
+
+What fails:
+
+| case(s) | strategy | verdict | what |
+|---|---|---|---|
+| `loft_rails-*` (10), `handmade/rails-pinched-square` | both | invalid Ok, `surface` | neither engine has rails: the lofts miss the bulging rails by 0.24–3.2 mm (KH-18) |
+| `loft_random_stack-0007`, `-0009`, `-0030` | raw | `NotDone`, `edge_count` | `ThruSections` gives up on mixed segment counts (star, ellipse and blob mixes) |
+| `loft_centerline-0009`, `handmade/s-bend-rounded-rects` | raw | invalid Ok, `surface` | `ThruSections` ignores the centerline: 0.96–1.06 % above the Pappus volume |
+| `handmade/coincident-sections` | raw | invalid Ok, `coincident` | two sections in one plane give an open shell instead of a clean failure |
+| `loft_random_stack-*` (31 of 40) | pipe_shell | 24 invalid Ok, 4 `uncompatible wires`, 3 timeouts | `MakePipeShell` does not match reversed, shifted or differently segmented sections: sections missed by up to 5.4 mm |
+| `loft_apex-*` cones and bicones (6), `handmade/bicone-hexagon`, `handmade/dome-circles-apex` | pipe_shell | invalid Ok, `point_section` | a vertex as the **last** profile gives 1.6–2.0× the cone volume (BREP-15's golden has the vertex first, which works) |
+| `handmade/open-arcs-shell` | pipe_shell | invalid Ok, `surface` | open sections missed by 4.5e-3 mm |
+
+**Reading.** With its compatibility check, raw `ThruSections` is a strong baseline for section
+preparation. Every exact case passes: prisms through shifted, reversed and differently split
+sections, frusta and cones. So does every orientation, start-vertex and point-section case. Its
+failures are missing features (rails, centerlines) and three mixed-segment `NotDone`s.
+`MakePipeShell` is only a fallback for sections that are already matched. It reproduces
+translated, similar, tangent-chain and centerline lofts exactly. But it loses 31 of 40 random
+stacks to unmatched sections, and every cone with a trailing apex (KH-08's fallback should
+reverse the order). The measurable work for KH-06 is the 3 `edge_count` `NotDone`s, the
+coincident case and the clean-failure classes; for KH-18 it is the rails and centerline cases.
+
+**Volume measurement.** Loft and pipe results are measured with `mass_props` (BREP-19). The
+fixed-order `Shape::volume` that the fillet corpus uses misreads many-span B-spline lateral faces.
+On the blob lofts it was 2.6–6 % off the exact prism and frustum volumes; raw and pipe_shell
+agreed with each other. With `mass_props` both match the oracle to 1e-15.
+
+**Smoke subset** (Done-when 4, `kernel_corpus::golden_loft_smoke`): 35 cases × 2 strategies in
+50–56 s under nextest (target < 2 min). It is checked against its own baseline,
+`tests/golden/kernel/loft-baseline.toml` (raw passes 147 ids, pipe_shell 113). On the subset, raw
+gets 31/33 + 1/2 and pipe_shell 24/33 + 2/2. `golden_loft_smoke_catches_a_broken_case` breaks two
+baseline-passing cases on purpose (an injected `NotDone`, a volume oracle off by 1 %), and both
+come back as labelled regressions. The test runs in CI's `occt` job (the `golden_` selection).
+The `golden` job's archive has no OCCT, as for the fillet smoke.
 
 ## 2026-11-28 — KH-03: fillet strategy chain (`robust::fillet`), before/after
 

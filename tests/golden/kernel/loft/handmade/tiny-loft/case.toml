@@ -1,0 +1,13 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/tiny-loft"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "smooth", "ngon", "exact"]
+description = "two 0.05 mm squares 0.1 mm apart: a prism"
+
+[expect]
+outcome = "success"
+volume = 0.00025000000000000006
+volume_rel_tol = 0.000001

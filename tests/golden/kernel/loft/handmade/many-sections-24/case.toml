@@ -1,0 +1,12 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/many-sections-24"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "smooth", "ngon"]
+description = "24 twelve-gons of radius 5 + sin(0.4 z), 2 mm apart"
+
+[expect]
+outcome = "success"
+volume_bounds = [2867.92222094778, 4254.581062740573]

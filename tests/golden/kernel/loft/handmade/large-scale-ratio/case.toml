@@ -1,0 +1,13 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/large-scale-ratio"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "ruled", "circle", "exact"]
+description = "a circle of radius 50 to one of radius 0.5, 40 mm apart, ruled: a frustum"
+
+[expect]
+outcome = "success"
+volume = 105777.42464636834
+volume_rel_tol = 0.000001
