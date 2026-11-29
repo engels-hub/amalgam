@@ -1,0 +1,12 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/square-to-triangle"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "smooth", "edge_count", "ngon", "smoke"]
+description = "a 4-edge square to a 3-edge triangle"
+
+[expect]
+outcome = "success"
+volume_bounds = [477.3965038361707, 2249.999999999994]

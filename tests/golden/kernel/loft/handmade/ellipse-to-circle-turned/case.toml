@@ -1,0 +1,12 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/ellipse-to-circle-turned"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "smooth", "edge_count", "start_vertex", "tangent_chain", "ellipse", "circle"]
+description = "an ellipse with its major axis on y to a circle"
+
+[expect]
+outcome = "success"
+volume_bounds = [589.048622548085, 2261.946710584646]

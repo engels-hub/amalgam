@@ -5,8 +5,8 @@
 //! calls) so the harness runs from the `amg-brep` crate alone.
 //!
 //! ```text
-//! kernel-harness run [--corpus <dir>]... [--seeds <seeds.toml>]... [--tag <tag>]...
-//!                    [--limit N] [--strategy raw|hardened|all] [--jobs N] [--timeout-s S]
+//! kernel-harness run [--loft] [--corpus <dir>]... [--seeds <seeds.toml>]... [--tag <tag>]...
+//!                    [--limit N] [--strategy raw|hardened|pipe_shell|all|loft] [--jobs N] [--timeout-s S]
 //!                    [--report out.json] [--baseline <file>] [--write-baseline <file>]
 //! kernel-harness list [--corpus <dir>]... [--seeds <seeds.toml>]... [--tag <tag>]... [--id <s>]...
 //! kernel-harness show (the same filters: the case JSON and, for synthetic cases, the drawn part)
@@ -14,7 +14,9 @@
 //!
 //! Without `--corpus`/`--seeds` it runs the committed fillet corpus
 //! (`tests/golden/kernel/fillet/{seeds.toml, handmade/}` plus
-//! `$AMG_TESTDATA_DIR/kernel/fillet/{owner,harvested}` when set). Every case runs in a child
+//! `$AMG_TESTDATA_DIR/kernel/fillet/{owner,harvested}` when set); `--loft` selects the committed
+//! loft corpus (`tests/golden/kernel/loft/`, KH-05) and its strategies (`raw` = `ThruSections`,
+//! `pipe_shell` = `MakePipeShell`) and prints the loft failure taxonomy. Every case runs in a child
 //! process (this program with the hidden `worker` command), so an OCCT access violation is a
 //! `Crash` record and the run goes on. Prints the summary table (markdown, as in
 //! `docs/notes/kernel-metrics.md`) on stdout; `--baseline` exits with 1 when a baseline-passing
@@ -36,13 +38,36 @@ use amg_brep::robust::corpus::case::{CaseInput, CorpusSource};
 use amg_brep::robust::corpus::harness::{
     Baseline, HarnessConfig, Report, Strategy, describe, run_isolated, select, serve_stdio,
 };
+use amg_brep::robust::corpus::loft::taxonomy_markdown;
+
+/// The per-tag rows of a loft run.
+const LOFT_TAGS: [&str; 18] = [
+    "synthetic",
+    "handmade",
+    "smoke",
+    "loft_translated",
+    "loft_similar_ruled",
+    "loft_random_stack",
+    "loft_tangent_chains",
+    "loft_apex",
+    "loft_rails",
+    "loft_centerline",
+    "ruled",
+    "smooth",
+    "orientation",
+    "start_vertex",
+    "edge_count",
+    "tangent_chain",
+    "point_section",
+    "open_closed",
+];
 
 const USAGE: &str = "usage:
-  kernel-harness run  [--corpus <dir>]... [--seeds <file>]... [--tag <tag>]... [--id <substring>]... [--limit N]
-                      [--strategy raw|hardened|all] [--jobs N] [--timeout-s S]
+  kernel-harness run  [--loft] [--corpus <dir>]... [--seeds <file>]... [--tag <tag>]... [--id <substring>]... [--limit N]
+                      [--strategy raw|hardened|pipe_shell|all|loft] [--jobs N] [--timeout-s S]
                       [--report out.json] [--baseline <file>] [--write-baseline <file>]
-  kernel-harness list [--corpus <dir>]... [--seeds <file>]... [--tag <tag>]... [--id <substring>]...
-  kernel-harness show [--corpus <dir>]... [--seeds <file>]... [--tag <tag>]... [--id <substring>]...";
+  kernel-harness list [--loft] [--corpus <dir>]... [--seeds <file>]... [--tag <tag>]... [--id <substring>]...
+  kernel-harness show [--loft] [--corpus <dir>]... [--seeds <file>]... [--tag <tag>]... [--id <substring>]...";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -65,6 +90,7 @@ struct Opts {
     report: Option<PathBuf>,
     baseline: Option<PathBuf>,
     write_baseline: Option<PathBuf>,
+    loft: bool,
 }
 
 fn parse(args: &[String]) -> Result<Opts, String> {
@@ -77,6 +103,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                 .ok_or_else(|| format!("{a} needs a value"))
         };
         match a.as_str() {
+            "--loft" => o.loft = true,
             "--corpus" => o.source.dirs.push(PathBuf::from(value()?)),
             "--seeds" => o.source.seeds.push(PathBuf::from(value()?)),
             "--tag" => o.tags.push(value()?),
@@ -91,6 +118,8 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                 let v = value()?;
                 o.cfg.strategies = if v == "all" {
                     Strategy::ALL.to_vec()
+                } else if v == "loft" {
+                    Strategy::LOFT.to_vec()
                 } else {
                     vec![Strategy::from_name(&v).ok_or_else(|| format!("unknown strategy {v}"))?]
                 };
@@ -101,8 +130,15 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
+    if o.loft && !args.iter().any(|a| a == "--strategy") {
+        o.cfg.strategies = Strategy::LOFT.to_vec();
+    }
     if o.source.dirs.is_empty() && o.source.seeds.is_empty() {
-        o.source = CorpusSource::fillet();
+        o.source = if o.loft {
+            CorpusSource::loft()
+        } else {
+            CorpusSource::fillet()
+        };
     }
     Ok(o)
 }
@@ -135,8 +171,10 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                     "{}",
                     serde_json::to_string_pretty(c).map_err(|e| e.to_string())?
                 );
-                if let CaseInput::Fillet(g) = &c.input {
-                    println!("{:#?}", g.part());
+                match &c.input {
+                    CaseInput::Fillet(g) => println!("{:#?}", g.part()),
+                    CaseInput::Loft(g) => println!("{:#?}", g.part()),
+                    CaseInput::Dir { .. } => {}
                 }
             }
             Ok(ExitCode::SUCCESS)
@@ -165,9 +203,10 @@ fn run_cmd(o: &Opts) -> Result<ExitCode, String> {
     );
     let records = run_isolated(&cases, &o.cfg, &worker).map_err(|e| e.to_string())?;
     let report = Report::new(records, describe(&o.source, &o.tags));
-    println!(
-        "{}",
-        report.markdown(&[
+    let tags: &[&str] = if o.loft {
+        &LOFT_TAGS
+    } else {
+        &[
             "synthetic",
             "handmade",
             "smoke",
@@ -177,8 +216,16 @@ fn run_cmd(o: &Opts) -> Result<ExitCode, String> {
             "radius_too_large",
             "corner3",
             "concave",
-        ])
-    );
+        ]
+    };
+    println!("{}", report.markdown(tags));
+    if o.loft {
+        println!(
+            "
+{}",
+            taxonomy_markdown(&report.cases)
+        );
+    }
     if let Some(path) = &o.report {
         report.write(path).map_err(|e| e.to_string())?;
         eprintln!("report: {}", path.display());

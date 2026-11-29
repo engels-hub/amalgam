@@ -1,0 +1,12 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/twisted-squares-45"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "smooth", "start_vertex", "ngon"]
+description = "a 10 mm square and the same square turned 45°, 15 mm apart"
+
+[expect]
+outcome = "success"
+volume_bounds = [749.9999999999981, 2249.999999999994]

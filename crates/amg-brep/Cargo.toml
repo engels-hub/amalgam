@@ -75,6 +75,12 @@ name = "gen_fillet_corpus"
 path = "tests/gen/fillet_corpus.rs"
 required-features = ["occt"]
 
+# S20 KH-05: regenerates tests/golden/kernel/loft/handmade/, the handmade loft cases.
+[[example]]
+name = "gen_loft_corpus"
+path = "tests/gen/loft_corpus.rs"
+required-features = ["occt"]
+
 # S20 KH-01: OnFailure capture overhead. Runs without OCCT too (the make_box pair needs it).
 [[bench]]
 name = "capture"

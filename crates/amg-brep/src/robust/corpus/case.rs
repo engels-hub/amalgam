@@ -3,7 +3,9 @@
 //! A **case directory** holds `case.toml` ([`CaseToml`], schema 1), `op.json` (a
 //! [`KernelOp`] whose `InputRef(n)` is `inputs/<n>.brep`) and `inputs/`. `capture::promote`
 //! writes the same layout. A **seed list** (`seeds.toml`, [`SeedFile`]) names synthetic cases
-//! as `(generator, seeds)`; they are rebuilt by [`super::fillet`] and never stored as files.
+//! as `(generator, seeds)`; they are rebuilt by [`super::fillet`] or [`super::loft`] and never
+//! stored as files. A loft case directory may also hold `inputs/spine.brep` (its centerline, the
+//! `pipe_shell` spine) and `inputs/rail-<n>.brep` (rails), which the op does not reference.
 //!
 //! ```toml
 //! schema = 1
@@ -28,6 +30,7 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use super::fillet::{FilletGenCase, FilletGenerator};
+use super::loft::{LoftGenCase, LoftGenerator};
 use crate::capture::{EdgeRecord, FailureClass, InputRef, KernelOp};
 use crate::error::KernelError;
 use crate::kernel::BrepKernel;
@@ -167,6 +170,8 @@ pub enum CaseInput {
     },
     /// A fillet generator case.
     Fillet(FilletGenCase),
+    /// A loft generator case (KH-05).
+    Loft(LoftGenCase),
 }
 
 /// A fault the harness worker injects instead of (or into) running the case, to test the
@@ -215,6 +220,10 @@ pub struct Prepared {
     pub inputs: Vec<Shape>,
     /// The final expectation.
     pub expect: Expect,
+    /// A loft's centerline (the `pipe_shell` spine; KH-05), not an op input.
+    pub spine: Option<Shape>,
+    /// A loft's rails (KH-05), not op inputs; the judge checks the result reproduces them.
+    pub rails: Vec<Shape>,
 }
 
 /// Why loading or preparing a case failed.
@@ -280,6 +289,18 @@ impl Case {
         }
     }
 
+    /// The synthetic loft case of `gen_case`, with its generator's tags and expectation.
+    pub fn loft_synthetic(gen_case: LoftGenCase) -> Case {
+        Case {
+            id: gen_case.id(),
+            source: "synthetic".to_owned(),
+            tags: gen_case.tags(),
+            expect: gen_case.expect(),
+            input: CaseInput::Loft(gen_case),
+            inject: None,
+        }
+    }
+
     /// Builds or loads the op and its inputs.
     ///
     /// # Errors
@@ -302,6 +323,24 @@ impl Case {
                     op,
                     inputs: vec![built.input],
                     expect: built.expect,
+                    spine: None,
+                    rails: Vec::new(),
+                })
+            }
+            CaseInput::Loft(g) => {
+                let built = g.build(k)?;
+                #[allow(clippy::cast_possible_truncation, reason = "a handful of sections")]
+                let wires = (0..built.wires.len()).map(|i| InputRef(i as u32)).collect();
+                Ok(Prepared {
+                    op: KernelOp::ThruSections {
+                        wires,
+                        sections: built.sections,
+                        opts: built.opts,
+                    },
+                    inputs: built.wires,
+                    expect: built.expect,
+                    spine: built.spine,
+                    rails: built.rails,
                 })
             }
             CaseInput::Dir { dir, op } => {
@@ -317,10 +356,32 @@ impl Case {
                     })
                     .collect::<Result<Vec<_>, CaseError>>()?;
                 op.reindex(&inputs)?;
+                let read = |p: &Path| -> Result<Shape, CaseError> {
+                    let f = fs::File::open(p).map_err(io(p))?;
+                    Ok(Shape::read_text(BufReader::new(f))?)
+                };
+                let spine_path = dir.join("inputs").join("spine.brep");
+                let spine = if spine_path.is_file() {
+                    Some(read(&spine_path)?)
+                } else {
+                    None
+                };
+                let mut rails = Vec::new();
+                loop {
+                    let p = dir
+                        .join("inputs")
+                        .join(format!("rail-{}.brep", rails.len()));
+                    if !p.is_file() {
+                        break;
+                    }
+                    rails.push(read(&p)?);
+                }
                 Ok(Prepared {
                     op,
                     inputs,
                     expect: self.expect.clone(),
+                    spine,
+                    rails,
                 })
             }
         }
@@ -390,7 +451,7 @@ fn walk(dir: &Path, out: &mut Vec<Case>) -> Result<(), CaseError> {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SeedEntry {
-    /// The generator's name ([`FilletGenerator::name`]).
+    /// The generator's name ([`FilletGenerator::name`] or [`LoftGenerator::name`]).
     pub name: String,
     /// The first seed.
     #[serde(default)]
@@ -423,10 +484,21 @@ impl SeedFile {
     pub fn cases(&self, path: &Path) -> Result<Vec<Case>, CaseError> {
         let mut out = Vec::new();
         for entry in &self.generator {
-            let generator = FilletGenerator::from_name(&entry.name)
-                .ok_or_else(|| schema(path, format!("unknown generator `{}`", entry.name)))?;
+            let generator = match (
+                FilletGenerator::from_name(&entry.name),
+                LoftGenerator::from_name(&entry.name),
+            ) {
+                (Some(f), _) => Ok(f),
+                (None, Some(l)) => Err(l),
+                (None, None) => {
+                    return Err(schema(path, format!("unknown generator `{}`", entry.name)));
+                }
+            };
             for seed in entry.first..entry.first + entry.count {
-                let mut case = Case::synthetic(FilletGenCase { generator, seed });
+                let mut case = match generator {
+                    Ok(generator) => Case::synthetic(FilletGenCase { generator, seed }),
+                    Err(generator) => Case::loft_synthetic(LoftGenCase { generator, seed }),
+                };
                 case.tags.extend(entry.tags.iter().cloned());
                 if seed < entry.first + entry.smoke {
                     case.tags.push("smoke".to_owned());
@@ -482,6 +554,23 @@ impl CorpusSource {
         }
     }
 
+    /// The committed loft corpus (KH-05): `tests/golden/kernel/loft/{handmade/, seeds.toml}`,
+    /// plus `$AMG_TESTDATA_DIR/kernel/loft/{owner,harvested}` when that variable is set (the
+    /// owner's Fusion lofts, QUESTIONS #7; missing directories give no cases).
+    pub fn loft() -> CorpusSource {
+        let root = loft_corpus_dir();
+        let mut dirs = vec![root.join("handmade")];
+        if let Some(ext) = std::env::var_os(ENV_TESTDATA_DIR).filter(|v| !v.is_empty()) {
+            let ext = PathBuf::from(ext).join("kernel").join("loft");
+            dirs.push(ext.join("owner"));
+            dirs.push(ext.join("harvested"));
+        }
+        CorpusSource {
+            dirs,
+            seeds: vec![root.join("seeds.toml")],
+        }
+    }
+
     /// Every case: the seed lists' cases, then the directories' cases, ids unique.
     ///
     /// # Errors
@@ -506,6 +595,11 @@ impl CorpusSource {
 /// `<workspace>/tests/golden/kernel/fillet` of the source checkout this crate was built from.
 pub fn fillet_corpus_dir() -> PathBuf {
     golden_kernel_dir().join("fillet")
+}
+
+/// `<workspace>/tests/golden/kernel/loft` of the source checkout this crate was built from.
+pub fn loft_corpus_dir() -> PathBuf {
+    golden_kernel_dir().join("loft")
 }
 
 /// `<workspace>/tests/golden/kernel`, holding the corpora and the `*-baseline.toml` files.

@@ -1,0 +1,13 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/arc-centerline-circles"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "smooth", "circle", "centerline", "pappus", "smoke"]
+description = "four circles of radius 5 perpendicular to a 90° arc of radius 40 (Pappus)"
+
+[expect]
+outcome = "success"
+volume = 4934.802200544679
+volume_rel_tol = 0.005

@@ -1,0 +1,12 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/cone-apex-smooth"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "smooth", "point_section", "circle"]
+description = "a circle to its apex, smooth (two sections)"
+
+[expect]
+outcome = "success"
+volume_bounds = [429.7698750110837, 475.00880922277673]

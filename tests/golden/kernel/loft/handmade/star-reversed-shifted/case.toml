@@ -1,0 +1,13 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/star-reversed-shifted"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "ruled", "orientation", "start_vertex", "star", "exact"]
+description = "two identical stars, the second clockwise and starting three edges on: a prism"
+
+[expect]
+outcome = "success"
+volume = 1410.6846055019316
+volume_rel_tol = 0.000001

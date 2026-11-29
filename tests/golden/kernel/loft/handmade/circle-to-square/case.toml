@@ -1,0 +1,12 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/circle-to-square"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "smooth", "edge_count", "circle", "ngon", "smoke"]
+description = "a circle (one edge) to a square (four edges)"
+
+[expect]
+outcome = "success"
+volume_bounds = [899.9999999999976, 2375.0440461138787]

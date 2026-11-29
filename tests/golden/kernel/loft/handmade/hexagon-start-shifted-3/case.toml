@@ -1,0 +1,13 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/hexagon-start-shifted-3"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "ruled", "start_vertex", "ngon", "exact"]
+description = "two identical hexagons, the second wire starting three edges on: a prism"
+
+[expect]
+outcome = "success"
+volume = 1402.9611541307872
+volume_rel_tol = 0.000001

@@ -1,0 +1,12 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/middle-section-reversed"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "smooth", "orientation", "circle"]
+description = "three circles of radius 5, 6, 4, the middle one clockwise"
+
+[expect]
+outcome = "success"
+volume_bounds = [1545.663585566175, 4410.796085640061]

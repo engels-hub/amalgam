@@ -1,0 +1,13 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_loft_corpus`.
+schema = 1
+id = "loft/handmade/twisted-squares-90-ruled"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["loft", "handmade", "ruled", "start_vertex", "ngon", "exact", "smoke"]
+description = "a square and the same square turned 90° (start vertex one corner on), ruled: aligned, it is a prism"
+
+[expect]
+outcome = "success"
+volume = 1500.0
+volume_rel_tol = 0.000001

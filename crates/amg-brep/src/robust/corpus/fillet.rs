@@ -387,6 +387,11 @@ fn polygon(state: &mut u64) -> Vec<Point2> {
     }
 }
 
+/// The random star-shaped polygon draw of the prism generators, for the loft generators (KH-05).
+pub(crate) fn star_polygon(state: &mut u64) -> Vec<Point2> {
+    polygon(state)
+}
+
 /// A random non-empty subset of `0..n`, each element with probability `p`.
 fn subset(state: &mut u64, n: usize, p: f64) -> Vec<usize> {
     let mut out: Vec<usize> = (0..n).filter(|_| uniform(state, 0.0, 1.0) < p).collect();

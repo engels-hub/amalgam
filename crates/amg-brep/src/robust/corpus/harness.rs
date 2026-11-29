@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 use amg_jobs::JobCtx;
 
 use super::case::{Case, CaseError, ExpectOutcome, Inject, Prepared};
+use super::loft::{self, LoftFailure, LoftStage};
 use crate::capture::FailureClass;
 use crate::config::{KernelConfig, Validate};
 use crate::error::KernelError;
@@ -75,23 +76,32 @@ pub enum Strategy {
     /// Through `HardenedKernel` with `RetryPolicy::recompute()`: fillets run the KH-03 strategy
     /// chain (`robust::fillet::fillet`).
     Hardened,
+    /// Loft cases only (KH-05): the raw OCCT `MakePipeShell` with every section as a profile,
+    /// along the case's centerline or the spine through the section centres
+    /// ([`super::loft::to_pipe`]). Other cases are setup errors.
+    PipeShell,
 }
 
 impl Strategy {
-    /// Every strategy.
+    /// The strategies the fillet corpus runs (`--strategy all`).
     pub const ALL: [Strategy; 2] = [Strategy::Raw, Strategy::Hardened];
+    /// The strategies the loft corpus runs (KH-05): raw `ThruSections` and raw `MakePipeShell`.
+    pub const LOFT: [Strategy; 2] = [Strategy::Raw, Strategy::PipeShell];
+    /// Every strategy.
+    pub const EVERY: [Strategy; 3] = [Strategy::Raw, Strategy::Hardened, Strategy::PipeShell];
 
     /// Its name.
     pub fn name(self) -> &'static str {
         match self {
             Strategy::Raw => "raw",
             Strategy::Hardened => "hardened",
+            Strategy::PipeShell => "pipe_shell",
         }
     }
 
     /// The strategy called `name`.
     pub fn from_name(name: &str) -> Option<Strategy> {
-        Strategy::ALL.into_iter().find(|s| s.name() == name)
+        Strategy::EVERY.into_iter().find(|s| s.name() == name)
     }
 }
 
@@ -174,6 +184,21 @@ pub struct CaseRecord {
     /// The result's face count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub faces: Option<u32>,
+    /// Loft cases: the largest distance of a section point from the result, mm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section_dev: Option<f64>,
+    /// Loft cases with rails: the largest distance of a rail point from the result, mm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rail_dev: Option<f64>,
+    /// `g1` loft cases: the largest normal jump across a smooth edge, rad.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub g1_max: Option<f64>,
+    /// Failing loft cases: the failure class of the loft taxonomy (KH-05 Done-when 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loft_failure: Option<LoftFailure>,
+    /// Failing loft cases: the stage the failure showed up in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loft_stage: Option<LoftStage>,
     /// Wall time of the op alone (not the input build or the judging), ms; for crashes and
     /// timeouts the time until the parent noticed.
     pub millis: f64,
@@ -198,6 +223,11 @@ impl CaseRecord {
             volume_dev: None,
             max_tolerance: None,
             faces: None,
+            section_dev: None,
+            rail_dev: None,
+            g1_max: None,
+            loft_failure: None,
+            loft_stage: None,
             millis: 0.0,
         }
     }
@@ -214,14 +244,16 @@ impl CaseRecord {
             Outcome::Timeout => (Verdict::Timeout, FailureClass::Timeout),
             _ => (Verdict::Crash, FailureClass::Crash),
         };
-        CaseRecord {
+        let mut rec = CaseRecord {
             outcome,
             verdict,
             failure_class: Some(class),
             message: Some(message),
             millis,
             ..CaseRecord::new(case, strategy, case.expect.outcome)
-        }
+        };
+        loft::label_record(&mut rec);
+        rec
     }
 
     /// Whether the record has `tag`.
@@ -277,6 +309,7 @@ pub fn run_case_phased(
             Ok(e) => failed(&mut rec, &e, case.expect.failure_class),
         }
         rec.passed = passes(rec.expect, rec.verdict);
+        loft::label_record(&mut rec);
         return rec;
     }
     phase("prepare");
@@ -296,6 +329,29 @@ pub fn run_case_phased(
         }
     };
     rec.expect = prepared.expect.outcome;
+    let prepared = if strategy == Strategy::PipeShell {
+        if !loft::is_loft_op(&prepared.op) {
+            rec.message = Some("pipe_shell runs loft cases only".to_owned());
+            return rec;
+        }
+        match catch_unwind(AssertUnwindSafe(|| loft::to_pipe(k, prepared))) {
+            Ok(Ok(p)) => p,
+            Ok(Err(e)) => {
+                failed(&mut rec, &e, None);
+                rec.passed = passes(rec.expect, rec.verdict);
+                loft::label_record(&mut rec);
+                return rec;
+            }
+            Err(payload) => {
+                panicked(&mut rec, payload.as_ref());
+                rec.passed = passes(rec.expect, rec.verdict);
+                loft::label_record(&mut rec);
+                return rec;
+            }
+        }
+    } else {
+        prepared
+    };
     phase("op");
     let ctx = JobCtx::detached();
     let start = Instant::now();
@@ -312,6 +368,7 @@ pub fn run_case_phased(
         }
     }
     rec.passed = passes(rec.expect, rec.verdict);
+    loft::label_record(&mut rec);
     rec
 }
 
@@ -365,9 +422,11 @@ fn judge(k: &dyn BrepKernel, p: &Prepared, shape: Option<&Shape>, rec: &mut Case
         rec.problems.push("no result shape".to_owned());
         return;
     };
+    // A loft or pipe asked for a shell is judged as a shell (BRepCheck and the loft checks).
+    let solid = loft::wants_solid(&p.op);
     let gate = Validation {
         brepcheck: true,
-        require_solid: true,
+        require_solid: solid,
         max_tolerance: f64::INFINITY,
         volume_bounds: None,
         self_interference: false,
@@ -384,6 +443,9 @@ fn judge(k: &dyn BrepKernel, p: &Prepared, shape: Option<&Shape>, rec: &mut Case
         rec.problems
             .push(format!("{solids} solids from a one-solid input"));
     }
+    if solid && loft::is_loft_op(&p.op) && solids != 1 {
+        rec.problems.push(format!("{solids} solids from a loft"));
+    }
     let faces = s.count(SubKind::Face);
     rec.faces = Some(faces);
     if let Some(want) = p.expect.faces
@@ -391,7 +453,17 @@ fn judge(k: &dyn BrepKernel, p: &Prepared, shape: Option<&Shape>, rec: &mut Case
     {
         rec.problems.push(format!("{faces} faces, expected {want}"));
     }
-    match s.volume() {
+    // Lofts and pipes are measured with `mass_props` (adaptive, knot spans of B-spline faces
+    // integrated separately, BREP-19): the fixed-order `Shape::volume` misreads their many-span
+    // lateral faces by up to a few per cent. Fillet results keep `Shape::volume` (KH-02).
+    let volume = if loft::is_loft_op(&p.op) {
+        loft::judge(k, p, s, rec);
+        k.mass_props(s).map(|m| m.volume)
+    } else {
+        s.volume()
+    };
+    match volume {
+        Ok(v) if !solid => rec.volume = Some(v),
         Ok(v) => {
             rec.volume = Some(v);
             if let Some(want) = p.expect.volume {
@@ -444,7 +516,7 @@ impl Kernels {
     /// The kernel of `s`.
     pub fn get(&self, s: Strategy) -> &dyn BrepKernel {
         match s {
-            Strategy::Raw => self.raw.as_ref(),
+            Strategy::Raw | Strategy::PipeShell => self.raw.as_ref(),
             Strategy::Hardened => self.hardened.as_ref(),
         }
     }
@@ -939,6 +1011,9 @@ pub struct Aggregate {
     pub p50_ms: Option<f64>,
     /// 95th percentile op time, ms.
     pub p95_ms: Option<f64>,
+    /// Loft cases: failing records per loft failure class ([`LoftFailure::name`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub loft_failures: BTreeMap<String, usize>,
 }
 
 impl Aggregate {
@@ -981,6 +1056,9 @@ impl Aggregate {
                 if let Some(d) = r.volume_dev {
                     devs.push(d.abs());
                 }
+            }
+            if let Some(f) = r.loft_failure {
+                *a.loft_failures.entry(f.name().to_owned()).or_default() += 1;
             }
             if matches!(r.outcome, Outcome::Ok | Outcome::Err) && r.verdict != Verdict::SetupError {
                 times.push(r.millis);
@@ -1215,15 +1293,23 @@ impl Baseline {
     /// # Errors
     /// Serialisation errors (none for a well-formed baseline).
     pub fn to_toml(&self) -> Result<String, toml::ser::Error> {
-        let quote = |s: &str| toml::Value::String(s.to_owned()).to_string();
-        let mut out = String::from(
+        self.to_toml_with(
             "# KH-02 regression baseline: the case ids each strategy passes (valid Ok where success\n\
              # is expected, a classified Err where a clean failure is). Regenerate after a run on the\n\
              # full corpus with\n\
              # `cargo run -p amg-brep --features occt --example kernel-harness -- run --write-baseline <this file>`\n\
              # (or the ignored test `kernel_corpus::full_fillet_corpus` with AMG_HARNESS_WRITE_BASELINE=1).\n\
              # Never drop an id to make a regression pass.\n",
-        );
+        )
+    }
+
+    /// [`Baseline::to_toml`] with `header` (comment lines) instead of the fillet corpus header.
+    ///
+    /// # Errors
+    /// Serialisation errors (none for a well-formed baseline).
+    pub fn to_toml_with(&self, header: &str) -> Result<String, toml::ser::Error> {
+        let quote = |s: &str| toml::Value::String(s.to_owned()).to_string();
+        let mut out = String::from(header);
         out.push_str(&format!(
             "schema = {}\nkernel_version = {}\n",
             self.schema,

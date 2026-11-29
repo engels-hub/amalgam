@@ -1,0 +1,47 @@
+# S20 KH-05: the synthetic loft cases (design note `kernel-robustness.md` §5.3). Each entry
+# expands to seeds `first .. first + count` of one `amg_brep::robust::corpus::loft` generator;
+# the first `smoke` seeds are in the CI smoke subset. The cases are rebuilt from the seeds, never
+# stored. Changing a generator changes its cases: rewrite `../loft-baseline.toml` in the same PR.
+schema = 1
+
+[[generator]]
+name = "loft_translated"
+first = 0
+count = 16
+smoke = 3
+
+[[generator]]
+name = "loft_similar_ruled"
+first = 0
+count = 14
+smoke = 3
+
+[[generator]]
+name = "loft_random_stack"
+first = 0
+count = 40
+smoke = 4
+
+[[generator]]
+name = "loft_tangent_chains"
+first = 0
+count = 14
+smoke = 3
+
+[[generator]]
+name = "loft_apex"
+first = 0
+count = 14
+smoke = 3
+
+[[generator]]
+name = "loft_rails"
+first = 0
+count = 10
+smoke = 2
+
+[[generator]]
+name = "loft_centerline"
+first = 0
+count = 12
+smoke = 3

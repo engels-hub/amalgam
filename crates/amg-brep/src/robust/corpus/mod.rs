@@ -4,6 +4,9 @@
 //! - The boolean near-coincidence generator (KH-17): [`near_coincident`], [`NearCase`].
 //! - [`fillet`] (KH-02): the fillet generators `prism_vertical_edges` (exact volume oracle),
 //!   `prism_mixed_edges`, `boolean_stack` and `radius_too_large`.
+//! - [`loft`] (KH-05): the loft generators `loft_translated` and `loft_similar_ruled` (exact
+//!   volume oracles), `loft_random_stack`, `loft_tangent_chains`, `loft_apex`, `loft_rails` and
+//!   `loft_centerline`, the `pipe_shell` rewrite, the loft checks and the failure taxonomy.
 //! - [`case`] (KH-02): the `case.toml` schema, `seeds.toml` seed lists and corpus loading.
 //! - [`harness`] (KH-02): runs cases in worker processes (an OCCT access violation is a
 //!   `Crash` record, not the end of the run), the report JSON, baselines and the regression
@@ -16,6 +19,7 @@
 pub mod case;
 pub mod fillet;
 pub mod harness;
+pub mod loft;
 mod near;
 
 pub use near::{ANGLES, MAX_FUZZY, NearCase, NearFamily, OFFSETS, TILTS, near_coincident};

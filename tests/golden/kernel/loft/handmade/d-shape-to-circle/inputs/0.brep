@@ -1,0 +1,47 @@
+
+CASCADE Topology V3, (c) Open Cascade
+Locations 0
+Curve2ds 0
+Curves 2
+2 0 0 0 0 0 1 6.123233995736766e-17 -1 0 1 6.123233995736766e-17 -0 6
+1 0 6 0 0 -1 0 
+Polygon3D 0
+PolygonOnTriangulations 0
+Surfaces 0
+Triangulations 0
+
+TShapes 5
+Ve
+1e-07
+3.67394039744206e-16 -6 0
+0 0
+
+0101101
+*
+Ve
+1e-07
+0 6 0
+0 0
+
+0101101
+*
+Ed
+ 1e-07 1 1 0
+1  1 0 0 3.14159265358979
+0
+
+0101000
++5 0 -4 0 *
+Ed
+ 1e-07 1 1 0
+1  2 0 0 12
+0
+
+0101000
++4 0 -5 0 *
+Wi
+
+1101100
++3 0 +2 0 *
+
++1 0 
