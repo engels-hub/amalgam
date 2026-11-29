@@ -134,6 +134,9 @@ pub struct PickMap {
     bodies: HashMap<(BodyId, u32), RenderEntityKey>,
     sketches: HashMap<SketchId, RenderEntityKey>,
     constructions: HashMap<ConstructionId, RenderEntityKey>,
+    /// Per body with sparse edge sub-ids: the sub-id of each render edge id, ascending
+    /// (MESH-31, [`DisplayGeometry::edge_ids`]).
+    edge_ids: HashMap<BodyId, Arc<[u32]>>,
     generation: u64,
 }
 
@@ -163,7 +166,14 @@ impl PickMap {
             Owner::Body { body, instance } => {
                 let sub = match sub {
                     None => None,
-                    Some(s) => Some((topo_of(s.kind)?, s.index)),
+                    Some(s) => {
+                        let kind = topo_of(s.kind)?;
+                        let index = match self.edge_ids.get(body) {
+                            Some(ids) if kind == TopoKind::Edge => *ids.get(s.index as usize)?,
+                            _ => s.index,
+                        };
+                        Some((kind, index))
+                    }
                 };
                 Some(PickTarget::Body {
                     body: *body,
@@ -183,7 +193,8 @@ impl PickMap {
         }
     }
 
-    /// The render key and sub-id of a target (highlights). `None` if it is not displayed.
+    /// The render key and sub-id of a target (highlights). `None` if it is not displayed,
+    /// which includes a mesh edge that is not in the body's drawn edge set.
     pub fn render(&self, t: &PickTarget) -> Option<(RenderEntityKey, Option<RenderSub>)> {
         match t {
             PickTarget::Body {
@@ -194,10 +205,18 @@ impl PickMap {
                 let key = *self.bodies.get(&(*body, *instance))?;
                 let sub = match sub {
                     None => None,
-                    Some((kind, index)) => Some(RenderSub {
-                        kind: render_of(*kind)?,
-                        index: *index,
-                    }),
+                    Some((kind, index)) => {
+                        let index = match self.edge_ids.get(body) {
+                            Some(ids) if *kind == TopoKind::Edge => {
+                                u32::try_from(ids.binary_search(index).ok()?).ok()?
+                            }
+                            _ => *index,
+                        };
+                        Some(RenderSub {
+                            kind: render_of(*kind)?,
+                            index,
+                        })
+                    }
                 };
                 Some((key, sub))
             }
@@ -205,6 +224,12 @@ impl PickMap {
             PickTarget::Construction(c) => self.constructions.get(c).map(|k| (*k, None)),
             PickTarget::Occurrence(_) => None,
         }
+    }
+
+    /// The sub-ids of a body's drawn edges, ascending, where they differ from the render ids
+    /// (mesh bodies: `3 × triangle + corner`; additive, MESH-31).
+    pub fn edge_ids(&self, body: BodyId) -> Option<&[u32]> {
+        self.edge_ids.get(&body).map(AsRef::as_ref)
     }
 
     /// The key of a body instance.
@@ -259,6 +284,18 @@ impl PickMap {
         self.generation
     }
 
+    /// Replaces the edge-id table of a body's mesh (`None`: render ids are the sub-ids).
+    fn set_edge_ids(&mut self, body: BodyId, ids: Option<Arc<[u32]>>) {
+        if self.edge_ids.get(&body) == ids.as_ref() {
+            return;
+        }
+        match ids {
+            Some(ids) => self.edge_ids.insert(body, ids),
+            None => self.edge_ids.remove(&body),
+        };
+        self.generation += 1;
+    }
+
     fn insert(&mut self, key: RenderEntityKey, owner: Owner) {
         match &owner {
             Owner::Body { body, instance } => {
@@ -297,6 +334,7 @@ impl PickMap {
         self.bodies.clear();
         self.sketches.clear();
         self.constructions.clear();
+        self.edge_ids.clear();
         self.generation += 1;
     }
 }
@@ -345,13 +383,19 @@ pub enum DisplayError {
     Cancelled(#[from] amg_core::Cancelled),
 }
 
-type TessOutput = (Arc<DisplayMesh>, Option<Arc<EdgeData>>, UploadedMesh);
+/// What a tessellation job returns.
+struct TessOutput {
+    cpu: Arc<DisplayMesh>,
+    edges: Option<Arc<EdgeData>>,
+    edge_ids: Option<Arc<[u32]>>,
+    uploaded: UploadedMesh,
+}
 
 #[derive(Debug)]
 struct LiveMesh {
     slot: MeshSlot,
     cpu: Arc<DisplayMesh>,
-    /// B-rep edge polylines (CPU edge picks).
+    /// Edge polylines (CPU edge picks).
     edges: Option<Arc<EdgeData>>,
     bvh: OnceLock<Bvh>,
     /// Mesh-local bounds, computed on first use (scene bounds for navigation, UI-03).
@@ -507,7 +551,12 @@ impl Core {
             if let Some(edges) = &g.edges {
                 up = uploader.upload_edges(up, edges, ctx)?;
             }
-            Ok::<_, DisplayError>((Arc::new(g.mesh), g.edges.map(Arc::new), up))
+            Ok::<_, DisplayError>(TessOutput {
+                cpu: Arc::new(g.mesh),
+                edges: g.edges.map(Arc::new),
+                edge_ids: g.edge_ids.map(Arc::from),
+                uploaded: up,
+            })
         });
         e.pending = Some(handle);
         self.pending.insert((set, id));
@@ -665,13 +714,28 @@ impl Core {
         if let Some(m) = e.mesh.take() {
             self.ops.push(SceneOp::RemoveMesh(m.slot));
         }
+        if set == Set::Model {
+            self.pick.set_edge_ids(id, None);
+        }
     }
 
     /// Inserts a finished upload: new mesh, instances repointed, old mesh removed.
-    fn install(&mut self, set: Set, e: &mut Entry, (cpu, edges, up): TessOutput) {
+    fn install(&mut self, set: Set, id: BodyId, e: &mut Entry, out: TessOutput) {
+        let TessOutput {
+            cpu,
+            edges,
+            edge_ids,
+            uploaded,
+        } = out;
+        if set == Set::Model {
+            self.pick.set_edge_ids(id, edge_ids);
+        }
         self.next_mesh += 1;
         let slot = MeshSlot(self.next_mesh);
-        self.ops.push(SceneOp::InsertMesh { slot, mesh: up });
+        self.ops.push(SceneOp::InsertMesh {
+            slot,
+            mesh: uploaded,
+        });
         let old = e.mesh.replace(LiveMesh {
             slot,
             cpu,
@@ -974,7 +1038,7 @@ impl SceneAdapter {
                 self.core.pending.remove(&(set, id));
                 match res {
                     Ok(out) => {
-                        self.core.install(set, e, out);
+                        self.core.install(set, id, e, out);
                         changed = true;
                     }
                     Err(JobError::Cancelled) => {}
@@ -1296,8 +1360,8 @@ impl SceneAdapter {
         self.bodies.get(&body)?.mesh.as_ref().map(|m| &m.cpu)
     }
 
-    /// The current B-rep edge polylines of a body (UI-22; `None` for mesh bodies and bodies
-    /// without a mesh yet).
+    /// The current edge polylines of a body (UI-22; mesh bodies since MESH-31, with ids that
+    /// index [`PickMap::edge_ids`]). `None` for bodies without a mesh yet.
     pub fn display_edges(&self, body: BodyId) -> Option<&Arc<EdgeData>> {
         self.bodies.get(&body)?.mesh.as_ref()?.edges.as_ref()
     }
@@ -1431,8 +1495,8 @@ impl SceneAdapter {
         Some((corners, [idx[0], idx[1], idx[2]]))
     }
 
-    /// The B-rep edge of the instance `key` nearest to the world point `at`, within `radius`
-    /// mm (CPU edge picks, UI-22). `None` for mesh bodies and unknown keys.
+    /// The render id of the drawn edge of the instance `key` nearest to the world point `at`,
+    /// within `radius` mm (CPU edge picks, UI-22 and MESH-31). `None` for unknown keys.
     pub(crate) fn edge_near(&self, key: RenderEntityKey, at: Point3, radius: f64) -> Option<u32> {
         let PickTarget::Body { body, .. } = self.core.pick.target(key, None)? else {
             return None;

@@ -35,6 +35,7 @@ pub struct UploadedMesh {
     triangles: u32,
     gpu_edges: Option<GpuEdges>,
     edge_polylines: u32,
+    triangle_wire: bool,
 }
 
 impl UploadedMesh {
@@ -45,6 +46,7 @@ impl UploadedMesh {
             gpu: Some(mesh),
             gpu_edges: None,
             edge_polylines: 0,
+            triangle_wire: false,
         }
     }
 
@@ -55,6 +57,7 @@ impl UploadedMesh {
             triangles,
             gpu_edges: None,
             edge_polylines: 0,
+            triangle_wire: false,
         }
     }
 
@@ -65,6 +68,19 @@ impl UploadedMesh {
         self.gpu_edges = edges;
         self.edge_polylines = polylines;
         self
+    }
+
+    /// A mesh body: the wireframe styles draw its triangle wireframe also when it has an edge
+    /// set (additive, MESH-31).
+    #[must_use]
+    pub fn with_triangle_wire(mut self, triangle_wire: bool) -> UploadedMesh {
+        self.triangle_wire = triangle_wire;
+        self
+    }
+
+    /// Whether the wireframe styles draw the triangle wireframe (MESH-31).
+    pub fn triangle_wire(&self) -> bool {
+        self.triangle_wire
     }
 
     /// Number of edge polylines uploaded with the mesh.
@@ -96,8 +112,8 @@ pub trait MeshUploader: Send + Sync + 'static {
     /// The S10 upload errors (`InvalidData`, `TooLarge`, `Cancelled`).
     fn upload(&self, mesh: &DisplayMesh, ctx: &JobCtx) -> Result<UploadedMesh, RenderError>;
 
-    /// Uploads a B-rep body's edges next to its uploaded mesh (additive, UI-22). The default
-    /// only records how many polylines there are.
+    /// Uploads a body's edges next to its uploaded mesh (additive, UI-22; mesh bodies since
+    /// MESH-31). The default only records how many polylines there are.
     ///
     /// # Errors
     /// As [`MeshUploader::upload`].
@@ -386,7 +402,8 @@ impl MeshUploader for GpuUploader {
             .collect();
         let m = amg_render::upload_mesh_with_faces(&self.gpu, &mesh.data, &faces, ctx)?;
         self.uploads.fetch_add(1, Ordering::Relaxed);
-        Ok(UploadedMesh::gpu(m))
+        // Without face ranges this is a mesh body (S10 scene-adapter contract).
+        Ok(UploadedMesh::gpu(m).with_triangle_wire(mesh.face_ranges.is_empty()))
     }
 
     fn upload_edges(
@@ -407,6 +424,10 @@ impl MeshUploader for GpuUploader {
 /// Reaches the `RenderScene` for one batch of ops (egui's renderer lock, or a test mutex).
 pub type SceneAccess = Box<dyn FnMut(&mut dyn FnMut(&mut RenderScene))>;
 
+/// A mesh in the `RenderScene`, and whether the wireframe styles draw its triangles
+/// ([`UploadedMesh::triangle_wire`]).
+type SceneMesh = (MeshKey, bool);
+
 /// Drives S10's [`RenderScene`]: uploads with `upload_mesh` on the job, inserts with
 /// `insert_mesh` / `add_instance` on the UI thread. A geometry swap points the instance at
 /// the new mesh before the old one is removed (no frame without the body).
@@ -417,7 +438,7 @@ pub type SceneAccess = Box<dyn FnMut(&mut dyn FnMut(&mut RenderScene))>;
 pub struct GpuSceneBackend {
     uploader: Arc<GpuUploader>,
     access: SceneAccess,
-    meshes: HashMap<MeshSlot, MeshKey>,
+    meshes: HashMap<MeshSlot, SceneMesh>,
     edges: HashMap<MeshSlot, EdgesKey>,
     instances: HashMap<InstanceSlot, InstanceKey>,
     highlights: [Vec<HighlightItem>; 4],
@@ -480,10 +501,10 @@ impl GpuSceneBackend {
 
     /// The `RenderScene` key of a slot's mesh.
     pub fn mesh_key(&self, slot: MeshSlot) -> Option<MeshKey> {
-        self.meshes.get(&slot).copied()
+        self.meshes.get(&slot).map(|(k, _)| *k)
     }
 
-    /// The `RenderScene` key of the edge set of a slot's mesh (B-rep bodies).
+    /// The `RenderScene` key of the edge set of a slot's mesh.
     pub fn edges_key(&self, slot: MeshSlot) -> Option<EdgesKey> {
         self.edges.get(&slot).copied()
     }
@@ -546,23 +567,24 @@ impl SceneBackend for GpuSceneBackend {
 
 fn apply_gpu(
     scene: &mut RenderScene,
-    meshes: &mut HashMap<MeshSlot, MeshKey>,
+    meshes: &mut HashMap<MeshSlot, SceneMesh>,
     edges: &mut HashMap<MeshSlot, EdgesKey>,
     instances: &mut HashMap<InstanceSlot, InstanceKey>,
     op: SceneOp,
 ) {
     match op {
         SceneOp::InsertMesh { slot, mesh } => {
+            let triangle_wire = mesh.triangle_wire();
             let (m, e) = mesh.into_gpu_parts();
             if let Some(m) = m {
-                meshes.insert(slot, scene.insert_mesh(m));
+                meshes.insert(slot, (scene.insert_mesh(m), triangle_wire));
             }
             if let Some(e) = e {
                 edges.insert(slot, scene.insert_edges(e));
             }
         }
         SceneOp::RemoveMesh(slot) => {
-            if let Some(k) = meshes.remove(&slot) {
+            if let Some((k, _)) = meshes.remove(&slot) {
                 scene.remove_mesh(k);
             }
             if let Some(k) = edges.remove(&slot) {
@@ -570,17 +592,17 @@ fn apply_gpu(
             }
         }
         SceneOp::SetInstance { slot, desc } => {
-            let Some(&mesh) = meshes.get(&desc.mesh) else {
+            let Some(&(mesh, triangle_wire)) = meshes.get(&desc.mesh) else {
                 tracing::warn!(
                     ?slot,
                     "scene: instance points at a mesh that is not uploaded"
                 );
                 return;
             };
-            // Mesh bodies have no edge set: the wireframe styles draw their triangle
-            // wireframe. B-rep bodies draw their edges instead.
+            // The wireframe styles draw the triangle wireframe of mesh bodies (and of
+            // anything without an edge set); B-rep bodies draw their edges instead.
             let edge_set = edges.get(&desc.mesh).copied();
-            let mesh_wireframe = edge_set.is_none();
+            let mesh_wireframe = triangle_wire || edge_set.is_none();
             if let Some(inst) = instances.get(&slot).and_then(|k| scene.instance_mut(*k)) {
                 inst.mesh = Some(mesh);
                 inst.edges = edge_set;
