@@ -9,5 +9,6 @@
  "edit": [
   {"bind":"notch","cmd":{"AddFeature":{"at":"$index_of:fil","feature":{"kind":"test.brep_prism","v":1,"data":{"points":[[41,45,-10],[42,55,-10],[43,55,10],[44,45,10]],"z0":30,"height":20,"op":"Cut","target":{"origin":"$box","slot":0}}},"context":"$root","name":null}}}
  ],
- "expect": {"subject":{"feature":"$fil","ref":0},"outcome":"Error","error":"Ambiguous","intended":null}
+ "expect": {"subject":{"feature":"$fil","ref":0},"outcome":"Error","error":"Ambiguous","intended":null},
+ "expect_doc13": {"subject":{"feature":"$fil","ref":0},"health":"Warning","outcome":"Warning","quality":"Disambiguated","warning":"NewSplit","entities":[{"kind":"Edge","class":"Line","centroid":[22.5,0,40],"measure":45},{"kind":"Edge","class":"Line","centroid":[77.5,0,40],"measure":45}]}
 }

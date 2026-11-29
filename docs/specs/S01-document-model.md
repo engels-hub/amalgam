@@ -883,7 +883,7 @@ inventory::collect!(ExtRegistration);
 | DOC-06 | Persistent naming framework: final `TopoName`/`EntityRef`/`BodyNaming` types per DOC-11, `NamingBuilder` (incl. `from_history` over `amg_brep::ShapeHistory`), element-map storage in `Evaluated` + `.amg` cache, 4-stage resolver with `MatchQuality`, fingerprint computation | DOC-03, DOC-11, BREP-05, BREP-06 | P0 | Done | 1. Resolver unit tests on synthetic histories cover exact / split-disambiguated / fingerprint-only / not-found / ambiguous, plus unmerged, widened, class-changed (no ∞ arithmetic) and tombstone lookup by lineage. 2. 10 golden cases from the DOC-11 corpus (TNP-01/02/03/05/06/07/08/09/10/12) run on lane-E test features built directly on `BrepKernel` (box, prism from polygon, fillet, boolean cut, probe) and resolve to the intended entity (asserted by fingerprint); the other DOC-06-phase cases (TNP-04/11/24..28) meet their recorded `expect`. 3. Zero silent wrong resolutions (DOC-11 note §11.2 definition) over all DOC-06-phase cases. 4. Naming survives save/load (TNP-28). 5. The note §9 benches (`naming/finish-1000`, `naming/resolve`) run and their results are recorded in the note's §13. |
 | DOC-13 | Golden TNP corpus on real features: run the full DOC-11 corpus (≥ 20 cases) through S04 features in `tests/golden/tnp/`, CI-gated | DOC-06, SOL-02, SOL-03, SOL-05, SOL-07, SOL-08 | P0 | Done | ≥ 90 % of the core corpus cases (DOC-11 note §11.4) meet their recorded `expect` (intended entity and quality, or the expected warning/error); the remainder fail with a feature error or warning; **0 silent wrong resolutions** (note §11.2 definition: a quiet `Ok` on a non-intended entity, or a quiet `Ok` where an error is expected). The harness measures the naive index baseline on every case and ≥ 5 cases are measured to break it (predictions in the corpus are corrected where the measurement differs). The held-out fuzz set (note §11.6) has 0 silent wrong resolutions. Runs in CI under 60 s (the fuzz set may run nightly if it doesn't fit). |
 | DOC-15 | Context-body inputs: a feature can declare that it reads every body (or every body of a component) in its context, and the recompute cache key covers them; used by SOL-02 extrude "All" and SOL-08 feature patterns without an explicit target | DOC-06, SOL-02, SOL-08 | P0 | Done | 1. A `Dependency`/`Feature` API (additive) lets a feature declare context-body reads; the cache key hashes the keys of those bodies. 2. Regression tests: inserting or editing a feature between the seed and an "All" cut or a target-less feature pattern that changes a participating body recomputes the dependent feature (today it stays stale), and an unrelated edit still hits the cache. 3. SOL-02 "All" and SOL-08 patterns use it; no existing test changes. |
-| DOC-16 | TNP-04 expectation on real features (owner 2026-11-28): record a DOC-13-specific `expect` for TNP-04 (Warning `NewSplit`, both pieces; the S04 fillet resolves with `DropMissing` per QUESTIONS #44) while DOC-06 keeps checking `Error Ambiguous` on the lane-E test fillet | DOC-13 | P1 | Todo | 1. The DOC-13 corpus reports 30 / 30 `expect` met and 0 silent wrong. 2. The DOC-06 corpus still checks TNP-04 as `Error Ambiguous`. 3. The case-format note (§11.2) documents the per-phase expectation field. |
+| DOC-16 | TNP-04 expectation on real features (owner 2026-11-28): record a DOC-13-specific `expect` for TNP-04 (Warning `NewSplit`, both pieces; the S04 fillet resolves with `DropMissing` per QUESTIONS #44) while DOC-06 keeps checking `Error Ambiguous` on the lane-E test fillet | DOC-13 | P1 | Review | 1. The DOC-13 corpus reports 30 / 30 `expect` met and 0 silent wrong. 2. The DOC-06 corpus still checks TNP-04 as `Error Ambiguous`. 3. The case-format note (§11.2) documents the per-phase expectation field. |
 
 | DOC-08 | Direct mode + bake: `SetDesignMode` both ways, `baked` bodies in `bodies/`, `BaseFeature` for Direct→History | DOC-03, DOC-07 | P1 | Done | On 3 test designs (solid, mesh, mixed), History→Direct→History keeps volume/area/bbox within 1e-9 relative and identical topology counts. `BodyId`s and body props are preserved. Undo restores the full timeline. Save/load in Direct mode round-trips. |
 | DOC-10 | Configurations: `ConfigTable`, param/suppression overrides, `SetActiveConfig`, per-config cache keys, persistence | DOC-05, DOC-12 | P2 | Done | Design with 3 configurations: switching recomputes to the expected per-config volumes; switching back is a full cache hit (0 computes); configurations survive save/load. |
@@ -1258,6 +1258,26 @@ changes (2026-11-25, DOC-06).
 
 ### 2026-11-28 - Owner decisions (DOC-13 TNP-04)
 - TNP-04 on real features ends in Warning `NewSplit` with both pieces, which follows QUESTIONS #44. The owner chose to record that as its DOC-13 expectation (no new fillet policy option). New WP **DOC-16**, P1, Phase 2.
+
+### 2026-11-29 - DOC-16 TNP-04 expectation on real features (lane E)
+- **Landed.** Corpus cases may carry `expect_doc13` (same shape as `expect`); the DOC-13 harness
+  (`amg-features/tests/tnp_common`) checks it instead of `expect`, the DOC-06 harness
+  (`amg-doc/tests/tnp.rs`, unchanged) always checks `expect`. TNP-04's `expect_doc13`: feature
+  health and outcome Warning, quality Disambiguated, warning `NewSplit`, and both pieces
+  (Line, length 45, centroids (22.5,0,40) and (77.5,0,40)) through a new `entities` list
+  ("exactly these, any order"; a quiet `Ok` failing it counts as silent wrong). Documented in
+  note §11.2 / §11.4 and the corpus README.
+- **Deviation.** `entities` is a second, DOC-13-only field: `entity` checks one resolved piece,
+  so "both pieces" could not be asserted with it. TNP-04 stays outside the naive baseline.
+- **Done-when evidence** (OCCT 8.0.1):
+  1. DOC-13 corpus: 30 / 30 meet their expect, silent wrong `[]`, harness errors `[]`, 13 break
+     the naive baseline, 1.1 s. TNP-04: Warning Disambiguated `NewSplit`, both 45 mm pieces.
+     Moving one expected centroid by 1 mm (temporary, reverted) gives 29 / 30 with TNP-04 not met.
+  2. DOC-06 corpus: 17 cases, 0 failed, 0 silent wrong; TNP-04 `Error Ambiguous`.
+  3. Note §11.2 documents `expect_doc13` and `entities`.
+  Gates: fmt; workspace clippy; clippy for both crates with and without `occt`; nextest for both
+  crates, default 671 passed / 3 skipped, `occt` 919 passed / 3 skipped.
+- **No change** to naming/resolution, the fillet, other cases or the fuzz set. No leftovers.
 
 ## Interface changes
 
