@@ -12,6 +12,7 @@
 
 #[cfg(feature = "brep")]
 pub mod brep;
+pub mod drawing;
 mod endpoint;
 mod error;
 mod format;

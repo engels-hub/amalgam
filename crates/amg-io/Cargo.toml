@@ -23,6 +23,8 @@ zip.workspace = true
 quick-xml = { version = "0.42.0", default-features = false }
 memchr = "2.8.3"
 serde_json.workspace = true
+# DXF export (IO-08); same version as amg-sketch (DXF import).
+dxf = "0.6.2"
 # 3MF thumbnails (IO-11): PNG encode; same version as amg-render.
 png = "0.18.1"
 
@@ -44,6 +46,8 @@ tobj = { version = "4.0.5", default-features = false }
 ply-rs-bw = "4.0.1"
 dhat = "0.3.3"
 sha2 = "0.10.9"
+# SVG export oracle (IO-08), dev only; same version and features as amg-sketch.
+usvg = { version = "0.48.1", default-features = false }
 tempfile = "3.27.0"
 toml.workspace = true
 
