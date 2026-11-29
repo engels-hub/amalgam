@@ -1,21 +1,36 @@
-//! `solid.fillet` and `solid.chamfer` (S04 SOL-05) on raw BREP-06.
+//! `solid.fillet` and `solid.chamfer` (S04 SOL-05; fillets on S20's robust chain since SOL-20).
 //!
 //! A feature holds edge **sets**, each with its own radius (constant, chord or variable) or
 //! chamfer kind. Picked edges resolve per body (`SetPolicy::DropMissing`); with
 //! `tangent_chain` each pick grows along its tangent chain ([`tangent_chain_edges`],
 //! R-S04-1). Every body gets one kernel call with all its edges, in pick order (OCCT numbers
-//! contours in that order). A kernel failure highlights the offending edges (`kernel_failure`).
+//! contours in that order). Fillets run S20's strategy chain (`robust::fillet::fillet`, see
+//! [`chain`]): its `FilletDiagnosis` highlights the failing edges and puts the largest workable
+//! radius in the message; previews use the interactive policy under a wall-time deadline, and
+//! [`MaxRadiusJob`] computes the max radius in the background. Chamfers stay on raw BREP-06 (S20
+//! has no chamfer chain); a kernel failure highlights the offending edges (`kernel_failure`).
 //!
 //! Naming (naming note §5.2): blend faces are `Blend#0` (chamfer faces `Chamfer#0`) from
 //! `Selection(key)` for picked edges and from the propagated edge's own name otherwise;
 //! corner patches `Corner#k` by the role-only rule; neighbours keep their names (`Modified`
 //! 1:1).
 //!
-//! G1 only (G2 is S20 KH-10, QUESTIONS #55); setback corners are SOL-21; the S20 robust chain
-//! and `FilletDiagnosis` are SOL-20.
+//! G1 only (G2 is S20 KH-10, QUESTIONS #55); setback corners are SOL-21.
 
+pub mod chain;
 mod dialog;
 pub mod harness;
+
+use std::sync::Arc;
+
+use amg_brep::BrepKernel;
+use amg_brep::robust::fillet::FilletFailure;
+use amg_doc::ComputeMode;
+
+pub use chain::{
+    EdgeMaxRadius, MaxRadiusError, MaxRadiusJob, failure_message, fillet_policy,
+    max_radius_message, preview_deadline,
+};
 
 use amg_brep::{ChamferSpec, EdgeId, FaceId, FilletOpts, FilletSpec, OpResult, SubKind, SubShape};
 use amg_doc::naming::OperandNaming;
@@ -457,19 +472,38 @@ impl Feature for Fillet {
     }
 
     fn compute(&self, ctx: &mut RecomputeCtx<'_>) -> Result<FeatureOutput, FeatureError> {
+        self.compute_robust(ctx, &mut None)
+    }
+}
+
+impl Fillet {
+    /// The kernel spec of every set, in set order.
+    fn specs(&self, ctx: &RecomputeCtx<'_>) -> Result<Vec<FilletSpec>, FeatureError> {
+        self.sets
+            .iter()
+            .map(|s| fillet_spec(ctx, &s.radius))
+            .collect()
+    }
+
+    /// `compute` through the robust chain; a chain failure is also left in `failure` (the
+    /// harness reads its diagnosis).
+    pub(crate) fn compute_robust(
+        &self,
+        ctx: &RecomputeCtx<'_>,
+        failure: &mut Option<FilletFailure>,
+    ) -> Result<FeatureOutput, FeatureError> {
         if self.corner == CornerType::Setback {
             return Err(SolidError::NotYet {
                 what: "setback fillet corners",
             }
             .into());
         }
-        let specs = self
-            .sets
-            .iter()
-            .map(|s| fillet_spec(ctx, &s.radius))
-            .collect::<Result<Vec<_>, _>>()?;
+        let specs = self.specs(ctx)?;
         let plan = self.plan(ctx)?;
         let k = op_kernel(ctx);
+        let policy = fillet_policy(ctx.mode());
+        let deadline = (ctx.mode() == ComputeMode::Preview)
+            .then(|| chain::Deadline::arm(ctx.job(), preview_deadline()));
         let mut out = FeatureOutput::default();
         for p in &plan {
             ctx.check_cancelled()?;
@@ -479,13 +513,83 @@ impl Feature for Fillet {
                 .iter()
                 .map(|e| (e.edge, specs[e.set].clone()))
                 .collect();
-            let r = with_job(ctx, |job| {
-                k.fillet(shape, &edges, &FilletOpts::default(), job)
-            })
-            .map_err(|e| kernel_failure(ctx, Some(p.body), e, &mut out))?;
-            emit(ctx, p, naming, r, &mut out)?;
+            #[allow(
+                clippy::result_large_err,
+                reason = "S20's `robust::fillet::fillet` signature; the failure carries its diagnosis"
+            )]
+            let run = |job: &amg_jobs::JobCtx| {
+                amg_brep::robust::fillet::fillet(
+                    k,
+                    shape,
+                    &edges,
+                    &FilletOpts::default(),
+                    &policy,
+                    &chain::robust_ctx(job),
+                )
+            };
+            let r = match &deadline {
+                Some(d) => run(&d.job()),
+                None => with_job(ctx, run),
+            };
+            match r {
+                Ok(done) => {
+                    chain::strategy_warnings(&done.report, &mut out);
+                    emit(ctx, p, naming, done.result, &mut out)?;
+                }
+                Err(f) => {
+                    let timed_out = deadline.as_ref().is_some_and(chain::Deadline::fired);
+                    let e = chain::failure(ctx, p, &f, timed_out, &mut out);
+                    *failure = Some(f);
+                    return Err(e);
+                }
+            }
         }
         Ok(out)
+    }
+
+    /// A background job computing the largest workable radius of `edges` (the highlighted
+    /// edges of a failed compute, as `TopoRef`s on this feature's input bodies) with `kernel`
+    /// (S20 `robust::fillet::max_radius` per edge). Each edge searches up to its set's radius;
+    /// an edge outside the plan (OCCT reported a propagated edge) up to the feature's largest.
+    ///
+    /// # Errors
+    /// Resolution and value errors of the feature; [`SolidError::Invalid`] for a pick that is
+    /// not an edge of an input body.
+    pub fn max_radius_job(
+        &self,
+        ctx: &RecomputeCtx<'_>,
+        kernel: Arc<dyn BrepKernel>,
+        edges: &[TopoRef],
+    ) -> Result<MaxRadiusJob, FeatureError> {
+        let specs = self.specs(ctx)?;
+        let plan = self.plan(ctx)?;
+        let largest = specs
+            .iter()
+            .map(chain::requested_radius)
+            .fold(0.0, f64::max);
+        let mut items = Vec::with_capacity(edges.len());
+        for pick in edges {
+            let r = ctx.resolve(pick)?;
+            if r.kind != TopoKind::Edge {
+                return Err(invalid("edges", "select edges"));
+            }
+            let (shape, _) = input_solid(ctx, r.body)?;
+            let edge = EdgeId(r.index);
+            let requested = plan
+                .iter()
+                .filter(|p| p.body == r.body)
+                .flat_map(|p| &p.edges)
+                .find(|e| e.edge == edge)
+                .map_or(largest, |e| chain::requested_radius(&specs[e.set]));
+            items.push(chain::MaxRadiusItem {
+                pick: pick.clone(),
+                body: r.body,
+                shape: shape.clone(),
+                edge,
+                requested,
+            });
+        }
+        Ok(MaxRadiusJob { kernel, items })
     }
 }
 

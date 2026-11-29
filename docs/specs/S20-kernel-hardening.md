@@ -1833,6 +1833,7 @@ touches OCCT through `amg-brep`, and that gate is cleared (2026-10-20).
 ### 2026-11-28 - Owner: KH-03 Done-when 1 reworded (lane A)
 - KH-03 Done-when 1 asked for +10 percentage points and >= 50 % of the baseline failures fixed, which cannot be reached from the 95.8 % raw baseline (183/191): all 8 remaining failures belong to KH-19 (corner3), KH-09 (the OCCT crash) and KH-04 (face-consuming radii, 2-degree creases). The owner reworded it to "success rate >= baseline (no loss)"; the gain moves to KH-04/KH-19. KH-03 met it (183/191, 0 regressions, invalid Ok 3 -> 0, every failure diagnosed) and is Done after the merge gate.
 
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -1915,3 +1916,14 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   `Generated` faces; recording its trimmed image as `Modified` would let sequential strategies
   and naming follow it (KH-03 works around it for straight edges).
 - S04: `FilletDiagnosis` / `FilletFailure` are ready for SOL-20; `amg-features` was not touched.
+
+
+### 2026-11-28: S04 SOL-20 -> S20 (requests; `amg-brep` not changed)
+- SOL-20 uses `robust::fillet::{fillet, max_radius}`, `FilletFailure::smallest_max_radius`,
+  `RetryPolicy::{interactive, recompute}` and `RobustCtx` as published. Nothing was missing
+  for fillets.
+- Request, additive: `robust::chamfer::chamfer` with the same chain, gate and diagnosis shape.
+  Until then `solid.chamfer` stays on raw BREP-06.
+- Request, additive: an optional whole-op deadline in `RetryPolicy` (for example
+  `op_deadline: Option<Duration>`, `#[serde(default)]`), so a preview can be bounded without a
+  caller-side watchdog. SOL-20 cancels a child token itself in the meantime.

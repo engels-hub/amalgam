@@ -145,7 +145,8 @@ body, a shell of a 100-face body. Benches: `budget/sol-extrude-preview`,
   `amg_core::Diagnostic`.
 - Fillet and chamfer use raw BREP-06 in SOL-05. SOL-20 moves them onto S20's
   `robust::fillet::fillet` and shows `FilletDiagnosis` (failing edges, largest workable
-  radius).
+  radius). Done (SOL-20, `solid::fillet::chain`) for fillets; chamfers stay on raw
+  BREP-06 because S20 has no chamfer chain.
 
 ### 8. Standards tables
 `solid::standards` holds thread and hole data in `crates/amg-features/data/threads/*.toml`
@@ -681,7 +682,7 @@ note §5.2 checked by at least one edit-and-resolve test per feature.
 | SOL-17 | Sheet metal (flange, bend, unfold, flat pattern) | SOL-01, SOL-06 | P3 | Todo | Placeholder: split into 1–3-day WPs before Phase 6. |
 | SOL-18 | Thin extrude and thin revolve: open and closed chains, side 1/2/center (R-S04-3), names `ThinInner`/`ThinOuter`/`ThinEnd` | SOL-02, SOL-03 | P0 | Done | 1. Thin extrude of an open line+arc chain (length L, t 2 mm, h 10 mm) in each side mode: volume L·t·h within 1e-9 relative. 2. A closed rectangle thin extrude gives a ring with the analytic volume. 3. A thin revolve of an open chain matches Pappus within 1e-9. 4. Editing the thickness keeps all names (`Exact`). |
 | SOL-19 | Coil (all size modes, sections, positions, taper) and pipe (path chain, sections, hollow, distance) | SOL-04, SOL-10, BREP-11 | P0 | Todo | 1. Circular-section coil (d 20, 5 turns, pitch 4, section 2): volume within 0.1 % of section area × helix length. 2. Square and triangle sections and inside/outside positions give valid solids with reference volumes within 0.1 %. 3. Hollow pipe along a 3-segment path: volume within 1e-6 of the analytic value. 4. A coil whose pitch is smaller than its section size fails with a self-intersection error, never an invalid body. |
-| SOL-20 | Fillet/chamfer on S20's robust chain: `robust::fillet::fillet` with `FilletDiagnosis` (failing edges highlighted, largest workable radius in the message), `max_radius` as a background job, interactive policy in preview | SOL-05, KH-03 | P0 | Todo | 1. On the KH-02 fillet corpus driven through `solid.fillet`, the success rate equals KH-03's recorded rate (no loss in the feature layer). 2. 100 % of failures highlight ≥ 1 edge and show a max radius when `max_radius` returns one. 3. Preview never exceeds the interactive deadline (test with an injected slow strategy). |
+| SOL-20 | Fillet/chamfer on S20's robust chain: `robust::fillet::fillet` with `FilletDiagnosis` (failing edges highlighted, largest workable radius in the message), `max_radius` as a background job, interactive policy in preview | SOL-05, KH-03 | P0 | Review | 1. On the KH-02 fillet corpus driven through `solid.fillet`, the success rate equals KH-03's recorded rate (no loss in the feature layer). 2. 100 % of failures highlight ≥ 1 edge and show a max radius when `max_radius` returns one. 3. Preview never exceeds the interactive deadline (test with an injected slow strategy). |
 | SOL-21 | Setback corners for fillets (S20 KH-19 corner patches): `CornerType::Setback` with setback distances | SOL-20, KH-19 | P1 | Todo | 1. The `corner3` subset driven through `solid.fillet` with setback reaches KH-19's success rate (≥ 95 %). 2. TNP-27 still meets its `expect` with setback on. |
 | SOL-22 | Silhouette split (R-S04-4): faces split along the silhouette for a view direction, optional body split | SOL-07 | P1 | Todo | 1. A sphere r 10 split for +Z gives two faces of area 2π·100 within 1e-6 relative. 2. A cylinder seen side-on splits into two half-cylinders; with `split_body` the body splits into two solids of equal volume within 1e-9. 3. A B-spline face split matches the sampled silhouette within 1e-4 mm. |
 | SOL-23 | Pattern on path (spacing/extent, start, orientation), face pattern (boss/pocket on a planar support), adjust compute type | SOL-08, CON-03 | P0 | Done | 1. 8 instances along a spline path with path-direction orientation: instance frames within 1e-9 of `CurveEval` frames. 2. A face pattern of a boss (6 faces) on a plate gives the analytic volume; a pocket the same. 3. Adjust compute of a to-object extrude seed across a sloped target gives per-instance heights matching the reference within 1e-6. |
@@ -2018,3 +2019,79 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
 
 ### 2026-11-28 - Owner: SOL-29 budget miss accepted (lane C)
 - The owner accepted the SOL-29 miss (`budget/sol-recompute-50` median 666 ms vs < 500 ms, measured on a shared, never-idle machine; booleans after blends dominate) and marked SOL-29 Done. Follow-up for later: **SOL-30** (idle re-measure, faster booleans after blends; depends on KH-21), P2.
+
+### 2026-11-28 - SOL-20 fillets on S20's robust chain (lane C)
+- **Landed** (`amg_features::solid::fillet`, new module `chain`): `solid.fillet` runs
+  `amg_brep::robust::fillet::fillet` per body instead of raw `BrepKernel::fillet`. The public
+  additions are `fillet_policy(ComputeMode)`, `preview_deadline()`, `failure_message`,
+  `MaxRadiusJob` (an `amg_jobs::Job`), `EdgeMaxRadius`, `MaxRadiusError`,
+  `max_radius_message` and `Fillet::max_radius_job(ctx, kernel, edges)`.
+  `harness::FilletRunError` gains `class`, `diagnosis` (boxed) and `to_kernel_error()`, so
+  S20's harness can judge the feature like a kernel op. The fillet dialog's radius tooltip now
+  says what a failure shows (schema only). Feature JSON, `version` and naming are unchanged.
+- **Behaviour.**
+  - Full compute: `RetryPolicy::recompute()`, so the max radius is computed inline for up to
+    8 failing edges.
+  - Preview: `RetryPolicy::interactive()` with BRepCheck off (§6), plus a feature-level
+    watchdog. It cancels a child of the compute's cancellation token once
+    `preview_deadline()` (the interactive attempt deadline, 2 s) has passed, which bounds the
+    **whole** preview (all bodies, strategies and isolation probes). It then fails with "the
+    fillet preview took longer than 2.0 s" and highlights the planned edges.
+  - A `FilletFailure` becomes `FeatureError::Kernel`:
+    - The failing edges are highlighted through `topo_ref_at` (all planned edges if the chain
+      named none) and listed in a diagnostic.
+    - The message reads "fillet failed on N edges: <reason>; the largest workable radius is
+      R mm. <hint>". R is "about R mm" when it is approximate.
+    - A cancelled compute stays `Cancelled`.
+  - Non-direct acceptances add a warning per report line.
+  - `MaxRadiusJob` runs S20 `max_radius` per highlighted edge, with progress and
+    cancellation. It searches up to the set's radius: the largest radius of a variable law,
+    or the chord length for a chord set.
+- **Done-when evidence** (OCCT 8.0.1, `--features occt`;
+  `crates/amg-features/tests/solid_fillet_sol20.rs`, 13 tests, one of them ignored; wrapper
+  kernel `tests/solid_fillet_sol20/wrap.rs` forwards all 51 trait methods):
+  1. Met. `sol20_full_fillet_corpus_through_the_feature` (ignored; run explicitly) drives
+     all 216 KH-02 cases through `solid.fillet`. Each case becomes a one-body design through
+     `harness::run_fillet`, inside S20's process-isolated harness and judged by it. Result:
+     **183/191 valid Ok (95.8 %), 25/25 clean failures, 0 invalid Ok, 1 crash**
+     (`boolean_stack-0005`, OCCT access violation, KH-09). That is identical to KH-03's
+     hardened rate: the same 8 non-passing ids, and 0 baseline-passing ids lost. With
+     `tangent_chain = true` the result is the same: 208/216 passing, 0 invalid Ok. The run
+     takes 3.3 s. `golden_sol20_fillet_corpus_smoke` runs on every test run: the smoke subset
+     passes 44/44, KH-03's hardened number.
+  2. Met.
+     - On the corpus, all 32 feature failures highlight ≥ 1 edge. In the 27 where the chain
+       computed a max radius, the message shows it (27/27). The other 5 are 3 `VertexBlend`,
+       2 `InvalidInput` and 1 `NotDone`, with no radius.
+     - In preview, all 32 highlight ≥ 1 edge, and the background job finds a radius below
+       the request in 26.
+     - `dw2_every_corpus_failure_highlights_an_edge_and_shows_the_max_radius` runs the 25
+       clean-failure cases on every run.
+     - On SOL-05's 5 mm plate with a 7 mm radius, exactly that edge is highlighted and the
+       max radius is within 2 % of 5 mm, both in the full message and from the
+       preview-plus-job path. The job can be cancelled.
+  3. Met with an injected slow strategy (the wrapper's slow `fillet`):
+     - A hanging fillet stops the preview after 2.06 s.
+     - 1.5 s attempts, each under the attempt deadline, would take more than 6 s through the
+       chain alone; the preview stops after 2.02 s.
+     - With 2.5 s per fillet, the preview times out but the full compute succeeds.
+     - The tests assert below deadline + 0.75 s.
+- **Deviations.**
+  - **Chamfer is not on a robust chain.** S20 has no `robust::chamfer`; it is requested under
+    S20 Interface changes (2026-11-28 SOL-20). `solid.chamfer` keeps raw BREP-06 with the
+    `kernel_failure` highlight.
+  - The preview bound is SOL-20's own watchdog. `RetryPolicy` has only a per-attempt
+    deadline; a whole-op deadline is requested in S20.
+  - The corpus run drops the op's `FilletOpts`: the feature has no blend-shape field. 2
+    handmade cases use `Polynomial`/`QuasiAngular` and pass with the defaults.
+  - The feature hands the chain `ctx.kernel()` as given. A `HardenedKernel` there would run
+    the chain twice. Nothing wires one into `amg-features` today.
+  - The `budget/sol-fillet-preview` bench was not re-run. KH-03 measured +1.1 % for the gate.
+- **Interface changes elsewhere.** Only public `amg-brep`, `amg-doc` and `amg-jobs` APIs are
+  used. No new dependency. Requests are recorded in S20 (chamfer chain, whole-op deadline).
+- **Leftovers.**
+  - UI-05 should spawn `Fillet::max_radius_job` after a preview failure and show
+    `max_radius_message`.
+  - `robust::chamfer` (S20).
+  - Re-measure `budget/sol-fillet-preview` on an idle machine.
+

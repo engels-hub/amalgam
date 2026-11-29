@@ -146,12 +146,17 @@ const RADIUS_TYPES: [(&str, &str); 3] = [
     ("variable", "Variable radius"),
 ];
 
+/// The radius tooltip (SOL-20: what a failure shows).
+const FILLET_RADIUS_TOOLTIP: &str = "Radius, or the chord length for a chord fillet. If the \
+     fillet fails, the failing edges are highlighted and the message gives the largest radius \
+     that works on them.";
+
 fn fillet_schema() -> &'static DialogSchema {
     static S: OnceLock<DialogSchema> = OnceLock::new();
     S.get_or_init(|| {
         let mut radius = length(RADIUS, "Radius");
         radius.visible_if = Some(when(RADIUS_TYPE, &["constant", "chord"]));
-        radius.tooltip = Some("Radius, or the chord length for a chord fillet.".into());
+        radius.tooltip = Some(FILLET_RADIUS_TOOLTIP.into());
         let mut start = length(START_RADIUS, "Start radius");
         start.visible_if = Some(when(RADIUS_TYPE, &["variable"]));
         let mut end = length(END_RADIUS, "End radius");
