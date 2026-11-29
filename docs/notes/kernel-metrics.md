@@ -533,3 +533,41 @@ on cases `MakeFillet` already does; it pays where `MakeFillet` fails.
 Criterion (`cargo bench -p amg-brep --features occt --bench robust -- robust-fillet`): the group
 `robust-fillet/cube-4-vertical` gains `fast-path` (`fillet`, fast path accepted) next to `raw`,
 `raw+gate` and `robust-direct` (now `chain_only`).
+
+## 2026-11-29 — KH-04 follow-up: the fast path only after a direct failure (QUESTIONS #105)
+
+Owner decision (QUESTIONS #105, option (b)): `robust::fillet::fillet` runs `Direct` first and
+the analytic fast path only when the direct attempt fails, is rejected by the gate, or is refused
+as invalid input (`MakeFillet::Add` on a 2° crease); then the rest of the KH-03 chain.
+`POLICY_VERSION` 5. Source: `kernel_corpus::full_fillet_corpus` (worker processes, 4 slots, test
+profile, shared machine), report `D:/coding/amalgam-handoff/kh04/after-105.json` (not committed),
+plus `tests/robust_fillet_analytic.rs`. "Direct-solved" = the 183 cases raw `MakeFillet` passes
+(in process: the 183 cases whose chain accepts `Direct`).
+
+| Done-when | KH-03 (policy 3) | KH-04, fast path first (policy 4) | **KH-04, fast path after `Direct` (policy 5)** |
+|---|---|---|---|
+| 1. `analytic & !corner3` valid Ok / 165 | 161 (97.6 %) | 164 (99.4 %) | **164 (99.4 %)**, same 3 gains |
+| 2. fast-path results: exact-oracle worst deviation, tolerance | – | 1.4e-11, ≤ 1e-5 mm | **1.37e-11** (147 cases, `analytic_only`), ≤ 1e-5 mm¹ |
+| 3. direct-solved: hardened p50 / p95 ms | 9.26 / 32.74 | 19.47 / 60.32 | **6.07 / 22.57** |
+| 3. direct-solved: raw p50 / p95 ms (same run) | 5.10 / 21.88 | 3.82 / 15.91 | 3.27 / 14.80 |
+| 3. direct-solved: per-case median hardened / raw (same run) | 1.76 | 5.58 | **1.83** |
+| 4. direct-solved + out-of-scope + refused, same as `chain_only` | – | 68 (out of scope) | **183 + 29 + 0** (bit-identical `.brep`, history, report) |
+| 5. regressions against `fillet-baseline.toml` | 0 | 0 | **0** |
+| all: valid Ok / 191, invalid Ok, crashes | 183, 0, 1 | 186, 0, 1 | 186, 0, 1 |
+
+¹ `fillet-after-chamfer-r1`: its input already has 1e-4 mm (cap `max(1e-5, input)`). The three
+gains through `fillet`: volume deviation 0, 0 and 5.6e-16, tolerance ≤ 1e-6 mm, 7–9 ms each
+(direct failure + fast path).
+
+**Done-when 3 (reworded: unchanged vs KH-03).** For the cases `MakeFillet` does, `fillet` *is*
+the KH-03 chain: `other_cases_equal_the_chain_alone` checks the same `.brep` text, history and
+report as `chain_only` for all 183, and the fast path does not run (no attempt logged). Absolute
+harness times move with the machine load (the KH-03 run's raw p50 was 5.10 ms, this run's 3.27
+ms); the load-independent per-case ratio to raw `MakeFillet` is 1.83 (KH-03: 1.76, the first
+KH-04 order: 5.58).
+
+Criterion (`cargo bench -p amg-brep --features occt --bench robust -- robust-fillet`, shared
+machine): `robust` (`fillet`) now matches `robust-direct` (`chain_only`): cube-4-vertical
+4.87 vs 4.99 ms (raw 2.73, raw+gate 4.75), cube-12-edges 14.2 vs 16.2 ms (raw 6.74), inside each
+other's noise. `fast-path` (`analytic_only`, the fast path alone) on cube-4-vertical: 12.4 ms;
+that cost is now paid only where `MakeFillet` failed.

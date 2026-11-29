@@ -5,7 +5,7 @@
 # (or the ignored test `kernel_corpus::full_fillet_corpus` with AMG_HARNESS_WRITE_BASELINE=1).
 # Never drop an id to make a regression pass.
 schema = 1
-kernel_version = "occt-8.0.1;amg-brep-1;policy-4"
+kernel_version = "occt-8.0.1;amg-brep-1;policy-5"
 
 [strategy.hardened]
 cases = 216

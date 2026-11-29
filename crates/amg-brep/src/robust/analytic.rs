@@ -11,7 +11,8 @@
 //! 2. **Scope**: the contact strips (the face area between the edge and its contact line) lie
 //!    inside their faces and do not overlap another strip on the same face; every end vertex is
 //!    one the boolean resolves exactly (below). Anything else is out of scope and runs the KH-03
-//!    chain unchanged.
+//!    chain unchanged. [`super::fillet::fillet`] runs the fast path only after the direct
+//!    `MakeFillet` attempt failed or was refused (owner, QUESTIONS #105).
 //! 3. **Tools**: the cross-section between the arc and the edge (closed beyond the edge, away
 //!    from the ball) swept along the spine (`prism` / `revol`): convex edges are cut away,
 //!    concave ones fused on, with the General Fuse booleans and the fuzzy ladder up to 1e-5 mm.

@@ -138,7 +138,8 @@ Rules (robustness note §2):
      analytic spine).
   2. Trim it and merge it with the modern General Fuse booleans and the fuzzy ladder.
 
-  This runs before the strategy chain. Cases it doesn't cover fall back to `ChFi3d` and the
+  It runs only after the direct `ChFi3d` attempt fails or is refused, before the rest of the
+  strategy chain (owner 2026-11-29, QUESTIONS #105); cases it doesn't cover go on with the
   chain.
 - **Corner patches (KH-19).** At 3-edge vertices: setback the blends, then fill the hole with
   a G1 patch, either OCCT `GeomPlate` or our own N-sided patch (Open question 2).
@@ -651,7 +652,7 @@ pub fn promote(dump_dir: &std::path::Path, corpus_dir: &std::path::Path, id: &st
 
 ### `amg_brep::robust` (KH-17, KH-03, KH-04, KH-19, KH-06, KH-08, KH-18)
 ```rust
-pub const POLICY_VERSION: u32 = 4; // bumped by any change of default chains/ladders/gate (2: KH-17 fix, 3: KH-03, 4: KH-04)
+pub const POLICY_VERSION: u32 = 5; // bumped by any change of default chains/ladders/gate (2: KH-17 fix, 3: KH-03, 4: KH-04, 5: KH-04 fast path after Direct, QUESTIONS #105)
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RetryPolicy {
@@ -735,10 +736,14 @@ pub mod fillet {
         cx: &RobustCtx<'_>) -> Result<(f64, bool /* approximate */), RobustError>;
     /// True if the edge set is fully inside the analytic fast-path scope (KH-04).
     pub fn analytic_scope(k: &dyn BrepKernel, s: &Shape, edges: &[(EdgeId, FilletSpec)]) -> bool;
-    /// KH-04: `fillet` without the fast path (the KH-03 chain alone); what `fillet` runs for
-    /// edge sets outside `analytic_scope`.
+    /// KH-04: `fillet` without the fast path (the KH-03 chain alone); what `fillet` gives when
+    /// the direct attempt succeeds, and for edge sets outside `analytic_scope`.
     pub fn chain_only(k: &dyn BrepKernel, s: &Shape, edges: &[(EdgeId, FilletSpec)], base: &FilletOpts,
         p: &RetryPolicy, cx: &RobustCtx<'_>) -> Result<RobustOutput, FilletFailure>;
+    /// KH-04 (QUESTIONS #105): the analytic fast path alone (tests, benches); `None` when out of
+    /// scope or under `exact_only`. What `fillet` runs after a failed or refused direct attempt.
+    pub fn analytic_only(k: &dyn BrepKernel, s: &Shape, edges: &[(EdgeId, FilletSpec)], base: &FilletOpts,
+        p: &RetryPolicy, cx: &RobustCtx<'_>) -> Option<Result<RobustOutput, RobustError>>;
 }
 
 pub mod loft {
@@ -859,7 +864,7 @@ open request.
 | KH-17 | `amg_brep::robust` framework: `RetryPolicy` presets, `validate` gate, `Attempt`/`RobustReport`, deterministic chain runner (deadline aborts), fuzzy ladder + glue + non-destructive in `robust_boolean`, `heal` levels with composed history, `POLICY_VERSION`, `HardenedKernel` decorator; boolean near-coincidence generator + proptests | KH-01, BREP-04, BREP-10 | P1 | Done | 1. On the BREP-04 boolean corpus plus 100 generated near-coincident cases (offsets 0…1e-4 mm, tangent cylinders, coplanar faces), `robust_boolean` gives valid `Ok` on ≥ 95 % of the generated cases with zero invalid `Ok`. Baseline raw OCCT and the improvement are recorded in `kernel-metrics.md`. 2. `exact_only` reproduces raw OCCT bit-identically. 3. Determinism: identical `.brep` bytes and `RobustReport` across two runs and across 1 vs 8 rayon threads. 4. A deadline expiry yields `Timeout` and never a later strategy's result (test with an injected slow strategy). 5. Healing history composition: a test feature filleting after `Unify` resolves names through the composed history (`ShapeHistory` test). 6. Every non-direct acceptance adds a warning. |
 | KH-02 | Fillet corpus + harness: `robust::corpus` generators (`prism_vertical_edges` with exact volume oracle, `prism_mixed_edges`, `boolean_stack`, `radius_too_large`), ≥ 50 handmade cases, case schema, process-isolated harness (`kernel-harness` example / `amg-cli kernel harness`), report JSON, `docs/notes/kernel-metrics.md`, baseline files + smoke-subset CI test | KH-01, BREP-06 | P1 | Done | 1. ≥ 200 cases (≥ 120 synthetic from `seeds.toml`, ≥ 50 handmade committed, the rest harvested/owner under `AMG_TESTDATA_DIR` when present). 2. The exact-volume oracle agrees with a high-resolution tessellation volume within 1e-4 relative on 20 cases (validates the formula). 3. Baseline raw `MakeFillet` success, clean-failure, invalid-Ok and crash counts plus p50/p95 time are recorded in `kernel-metrics.md`. 4. The smoke subset (≈ 40 cases) runs in CI `golden` in < 2 min and fails when a baseline-passing case is broken on purpose. 5. An OCCT access violation in one case (injected) is reported as `Crash` and the run completes. |
 | KH-03 | Fillet strategy wrapper + diagnostics: `robust::fillet::fillet` chain (design §4), failing-edge isolation (OCCT report, then ddmin), `max_radius`, `FilletDiagnosis` for SOL-05 | KH-02, KH-17, SOL-05 | P1 | Done | 1. Full-corpus success rate ≥ the raw `MakeFillet` baseline (no loss; owner 2026-11-28: the success-rate gain moves to KH-04 and KH-19, which own the remaining baseline failures). 2. Zero regressions (every baseline-passing case still passes) and zero invalid `Ok`. 3. 100 % of failures name ≥ 1 failing edge and a `FailureClass`. 4. On `radius_too_large`, `max_radius` is within 2 % of the analytic limit; on other failures `r̂` succeeds and `1.02·r̂` fails in ≥ 95 % of cases (else flagged `approximate`). 5. Proptest: 256 generated parts give valid `Ok` or a classified `Err`, never a panic. 6. Before/after table in `kernel-metrics.md`. |
-| KH-04 | Analytic fast-path fillet: edge classification, exact blend surfaces (cylinder/torus/cone/pipe), trimming tools, General Fuse booleans with the fuzzy ladder, tangent chains; runs before the KH-03 chain | KH-03, KH-16, BREP-09 | P1 | Review | 1. ≥ 98 % success on the analytic-edge subset **without** 3-edge corners (tag `analytic & !corner3`). 2. Exact-oracle cases match volume within 1e-6 relative; all results BRepCheck-valid with `max_tolerance ≤ 1e-5 mm`. 3. p50 time ≤ raw `MakeFillet` p50 on the same subset. 4. Out-of-scope cases fall through unchanged (the chain result is bit-identical to KH-03 alone). 5. Zero regressions on the full corpus. |
+| KH-04 | Analytic fast-path fillet: edge classification, exact blend surfaces (cylinder/torus/cone/pipe), trimming tools, General Fuse booleans with the fuzzy ladder, tangent chains; runs only after the direct `MakeFillet` attempt fails or is refused, before the rest of the KH-03 chain (owner 2026-11-29, QUESTIONS #105) | KH-03, KH-16, BREP-09 | P1 | Review | 1. ≥ 98 % success on the analytic-edge subset **without** 3-edge corners (tag `analytic & !corner3`). 2. Exact-oracle cases match volume within 1e-6 relative; all results BRepCheck-valid with `max_tolerance ≤ 1e-5 mm`. 3. p50 of the cases the direct attempt solves is unchanged vs KH-03 (their result and time are KH-03's); the fast path runs only after a direct failure or refusal (owner 2026-11-29, QUESTIONS #105). 4. Out-of-scope cases fall through unchanged (the chain result is bit-identical to KH-03 alone). 5. Zero regressions on the full corpus. |
 | KH-19 | 3-edge corner patches: setback blends, G1 N-sided fill with OCCT `GeomPlate` and our own patch candidate, sewing; decides Open question 2 | KH-04 | P1 | Todo | 1. ≥ 95 % success on the `corner3` subset (convex box corners, mixed convex/concave, unequal radii). 2. G1 deviation along patch boundaries ≤ 0.5° at 50 samples per boundary, G0 ≤ 1e-5 mm. 3. Both patch candidates are measured; the winner and its numbers are recorded in `kernel-metrics.md`, and Open question 2 is closed. 4. Zero regressions on the full corpus. |
 | KH-05 | Loft corpus + harness: generators (`loft_translated`/`loft_similar_ruled` exact oracles, `loft_random_stack`, `loft_tangent_chains`, `loft_apex`, `loft_rails`, `loft_centerline`), ≥ 30 handmade classics, owner lofts (`$AMG_TESTDATA_DIR/kernel/loft/owner/`, QUESTIONS #7), failure-taxonomy label per case | KH-01, KH-02, BREP-15 | P1 | Review | 1. ≥ 150 cases (≥ 100 synthetic, ≥ 30 handmade; owner cases when supplied). 2. Each failing case is labelled with its failure class (preprocessing vs surface vs sewing vs validity). 3. Baselines for raw `ThruSections` and `MakePipeShell` are recorded in `kernel-metrics.md`. 4. Loft smoke subset in CI with its own baseline file. |
 | KH-06 | Section preprocessing (`robust::loft::prepare`): validation, orientation, tangent-chain merge, twist-minimising start alignment, arc-length edge-count matching, point sections, user mapping, twist/crossing warnings, `LoftDiagnostics` | KH-05, KH-12, KH-13, KH-16 | P1 | Todo | 1. Run on the corpus with KH-08's builder stubbed by `ThruSections` on the prepared wires, **zero** cases fail in the preprocessing classes (orientation, start vertex/twist, edge count, tangent chains, point sections). 2. Proptests: matched segment counts equal; arc length preserved within 1e-9 relative; user-mapped points correspond exactly; alignment invariant under cyclic relabelling and reversal of inputs. 3. Every `SectionProblem` variant has a fixture with the right section index. 4. `prepare` takes < 5 ms for 6 sections × 32 segments (dialog live preview). |
@@ -2003,6 +2008,49 @@ touches OCCT through `amg-brep`, and that gate is cleared (2026-10-20).
   spines; `boolean_stack-0005` (KH-09); a faster trimming step (a local boolean on the faces
   next to the blend, KH-21 territory) if the owner keeps the fast path first.
 
+### 2026-11-29 - KH-04 follow-up: the fast path only after a direct failure (QUESTIONS #105)
+- **Owner decision** (QUESTIONS #105, option (b), 2026-11-29): the analytic fast path runs only
+  when the direct `MakeFillet` attempt fails or is refused. Done-when 3 reworded accordingly.
+- **Landed in `amg-brep`:** `robust::fillet::fillet` runs `Direct` through the chain first
+  (`Chain::attempt`). Only when it fails or is rejected by the gate (the chain would go on), or
+  stops on `InvalidInput` (`MakeFillet::Add` refusing an edge, e.g. the 2° creases: the KH-03
+  chain stops there), does it run the fast path for in-scope sets; then the rest of the chain
+  (or the KH-03 stop). The fast path stays outside the chain's attempt budget and does not set
+  its "first failure", so behind it the chain is unchanged. An accepted fast path now adds the
+  usual fallback warning (`fillet built with the analytic fast path (…) after 1 failed
+  attempt(s)`); a refused one logs its attempt second, after `Direct`. A deadline expiry or
+  cancellation still stops. New `robust::fillet::analytic_only` (the fast path alone, for tests
+  and benches; Interfaces). `POLICY_VERSION` 4 → 5 (the accepted strategy of the 144 cases
+  `MakeFillet` already does changes back to `Direct`); `fillet-baseline.toml` `…;policy-5`, ids
+  unchanged.
+- **Tests:** `robust_fillet_analytic::other_cases_equal_the_chain_alone` now covers Done-when 3
+  and 4: every corpus case whose direct attempt succeeds (183) and every direct failure the fast
+  path does not take (29 out of scope, 0 refused) gives the same `.brep` text, history and report
+  through `fillet` as through `chain_only`; the 3 gains run exactly `[Direct (failed),
+  AnalyticFastPath (accepted)]`. `fast_path_results_are_exact_and_tight` and the `parts::*` tests
+  run the fast path through `analytic_only`; `cube_edge_…` checks `fillet` accepts `Direct`,
+  `nearly_flat_crease` checks the order and warning after the refused direct attempt. Bench:
+  `robust-fillet/*/robust` (`fillet`, direct accepted) next to `robust-direct`; `fast-path` now
+  `analytic_only`.
+- **Done-when evidence** (OCCT 8.0.1, `full_fillet_corpus`, report
+  `D:/coding/amalgam-handoff/kh04/after-105.json`; tables in `kernel-metrics.md`):
+  1. Met: `analytic & !corner3` **164/165 (99.4 %)**, the same three gains as before
+     (`cube-edge-r10-full`, `near-flat-vertex-r5`, `-r50`); left `boolean_stack-0005` (KH-09).
+  2. Met: the fast path alone accepts the same 147 corpus cases, all valid single solids, 99
+     exact-oracle volumes within **1.37e-11**, tolerance ≤ 1e-5 mm (input tolerance for
+     `fillet-after-chamfer-r1`); the 3 gains through `fillet`: volume deviation ≤ 5.6e-16,
+     tolerance ≤ 1e-6 mm.
+  3. Met (reworded): on the 183 cases the direct attempt solves, `fillet` is `chain_only`
+     (bit-identical, above); harness p50 6.07 ms vs raw 3.27 ms in the same run, per-case median
+     ratio hardened/raw **1.83** (KH-03's run: 1.76, p50 9.26 vs 5.10 on a busier machine; the
+     first KH-04 order: 5.58).
+  4. Met: all 29 out-of-scope direct failures and 0 refused: same as `chain_only`.
+  - Bench: `robust` 4.87 ms vs `robust-direct` 4.99 ms (cube-4-vertical), 14.2 vs 16.2 ms
+    (cube-12-edges): equal within noise; `fast-path` alone 12.4 ms.
+  5. Met: 0 regressions against `fillet-baseline.toml`; 186/191 overall, 0 invalid `Ok`.
+- **Leftovers:** unchanged (pipe blends, extended ends on circular spines, `boolean_stack-0005`
+  for KH-09). The faster local trimming step is no longer needed for Done-when 3.
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -2139,6 +2187,13 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
 ### 2026-11-29: KH-04 -> S02 (`amg-brep` shared crate, lane A) and S04 (SOL-20, behaviour)
 - `amg-brep` (additive): `robust::fillet::{analytic_scope, chain_only}`; the private
   `robust::analytic`. No `BrepKernel`, `KernelOp`, `KernelError` or `amg-occt-sys` change.
+- 2026-11-29 follow-up (QUESTIONS #105): `POLICY_VERSION` 5; the fast path runs only after a
+  failed or refused direct attempt, so every fillet `MakeFillet` already does is KH-03's again
+  (`accepted: Direct`); fast-path acceptances now carry the fallback warning. New
+  `robust::fillet::analytic_only` (additive). The `Slow` boolean delay in SOL-20's `wrap.rs`
+  below stays (harmless, and still needed when an injected slow direct attempt fails). The
+  TNP-25 change below is **reverted**: with `MakeFillet` building that fillet again, DOC-13
+  measures `naive_index_breaks: true`, as DOC-06 does.
 - `POLICY_VERSION` 4 (`kernel_version()` `…;policy-4`): `HardenedKernel::fillet` and
   `robust::fillet::fillet` now return fast-path results for in-scope edge sets (exact cylinder and
   torus blends built by booleans; history `Generated` from the edge with `FilletBlend` roles, as

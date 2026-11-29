@@ -53,7 +53,9 @@ pub use heal::{compose_operands, heal, identity_history};
 ///   [`Validation::disjoint_solids`]).
 /// - 3: KH-03 (`HardenedKernel::fillet` runs the fillet strategy chain, [`fillet::fillet`]).
 /// - 4: KH-04 (the analytic fast path runs before the fillet chain, [`fillet::analytic_scope`]).
-pub const POLICY_VERSION: u32 = 4;
+/// - 5: KH-04, QUESTIONS #105 (the analytic fast path runs only after the direct fillet attempt
+///   failed or was refused, before the rest of the chain).
+pub const POLICY_VERSION: u32 = 5;
 
 /// The fuzzy value above which an accepted rung adds a health warning, mm (design §3.4).
 pub const FUZZY_WARN_ABOVE: f64 = 1e-5;

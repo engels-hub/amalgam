@@ -28,7 +28,7 @@ fn hardened_kernel_passes_backend_errors_through() {
         amg_brep::kernel_version()
             .ends_with(&format!("policy-{}", amg_brep::robust::POLICY_VERSION))
     );
-    assert_eq!(amg_brep::robust::POLICY_VERSION, 4);
+    assert_eq!(amg_brep::robust::POLICY_VERSION, 5);
     if !amg_brep::OCCT_BACKEND {
         let r = k.boolean(
             BoolOp::Fuse,

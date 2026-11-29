@@ -1,12 +1,14 @@
-//! S20 KH-04: the analytic fast path in front of the fillet chain.
+//! S20 KH-04: the analytic fast path of the fillet chain, run after a failed or refused direct
+//! attempt (owner decision, QUESTIONS #105).
 //!
 //! - `fast_path_results_are_exact_and_tight` (Done-when 2): every committed corpus case the fast
-//!   path accepts gives one BRepCheck-valid solid with `max_tolerance ≤ 1e-5 mm`, within 1e-6
-//!   relative of its exact volume where the case has one.
-//! - `other_cases_equal_the_chain_alone` (Done-when 4): for every corpus case the fast path does
-//!   not accept (out of scope, or refused), `fillet` gives the same `.brep` bytes and the same
-//!   report (timings aside, the refused fast-path attempt first) as `chain_only`, the KH-03
-//!   chain alone.
+//!   path accepts when run alone (`analytic_only`) gives one BRepCheck-valid solid with
+//!   `max_tolerance ≤ 1e-5 mm`, within 1e-6 relative of its exact volume where the case has one.
+//! - `other_cases_equal_the_chain_alone` (Done-when 3 and 4): every corpus case the direct
+//!   attempt solves, and every case the fast path does not accept (out of scope, or refused),
+//!   gives through `fillet` the same `.brep` bytes and the same report (timings aside, a refused
+//!   fast-path attempt second) as `chain_only`, the KH-03 chain alone; the fast path only ever
+//!   runs right after a failed direct attempt.
 //! - `parts::*`: built parts with exact volumes (cube edge → cylinder, rims → tori, concave
 //!   edges, a loop's miter, a nearly flat crease, a face consumed whole), scope refusals
 //!   (radius too large, overlapping strips, three edges at a corner, variable and chord specs,
@@ -26,8 +28,10 @@
 
 use amg_brep::capture::KernelOp;
 use amg_brep::robust::corpus::case::{Case, CaseInput, CorpusSource};
-use amg_brep::robust::fillet::{FilletFailure, analytic_scope, chain_only, fillet};
-use amg_brep::robust::{RetryPolicy, RobustCtx, RobustOutput, StrategyId};
+use amg_brep::robust::fillet::{FilletFailure, analytic_only, analytic_scope, chain_only, fillet};
+use amg_brep::robust::{
+    AttemptOutcome, RetryPolicy, RobustCtx, RobustError, RobustOutput, StrategyId,
+};
 use amg_brep::{
     BrepKernel, CheckOpts, EdgeId, FilletOpts, FilletSpec, JobCtx, KernelConfig, OCCT_BACKEND,
     OcctKernel, Shape, SubKind, Validate,
@@ -117,7 +121,20 @@ fn text(s: &Shape) -> Vec<u8> {
     bytes
 }
 
-fn accepted_fast(r: &Result<RobustOutput, FilletFailure>) -> bool {
+/// The fast path alone (`None`: out of scope).
+fn run_fast(
+    k: &dyn BrepKernel,
+    s: &Shape,
+    edges: &[(EdgeId, FilletSpec)],
+    opts: &FilletOpts,
+    p: &RetryPolicy,
+) -> Option<Result<RobustOutput, RobustError>> {
+    let job = JobCtx::detached();
+    let cx = RobustCtx::new(&job);
+    analytic_only(k, s, edges, opts, p, &cx)
+}
+
+fn accepted_fast<E>(r: &Result<RobustOutput, E>) -> bool {
     matches!(r, Ok(out) if out.report.accepted == Some(StrategyId::AnalyticFastPath))
 }
 
@@ -150,13 +167,15 @@ fn fast_path_results_are_exact_and_tight() {
         let Some(input) = fillet_input(&k, &c) else {
             continue;
         };
-        let r = run(
+        let Some(r) = run_fast(
             &k,
             &input.shape,
             &input.edges,
             &input.opts,
             &RetryPolicy::recompute(),
-        );
+        ) else {
+            continue;
+        };
         if !accepted_fast(&r) {
             continue;
         }
@@ -187,7 +206,7 @@ fn fast_path_results_are_exact_and_tight() {
     assert!(accepted >= 100, "only {accepted} cases took the fast path");
 }
 
-/// Done-when 4.
+/// Done-when 3 (as reworded by the owner) and 4.
 #[test]
 fn other_cases_equal_the_chain_alone() {
     if !OCCT_BACKEND {
@@ -196,7 +215,7 @@ fn other_cases_equal_the_chain_alone() {
     }
     let k = raw();
     let p = RetryPolicy::recompute();
-    let (mut out_of_scope, mut refused) = (0, 0);
+    let (mut direct, mut gained, mut out_of_scope, mut refused) = (0, 0, 0, 0);
     for c in corpus() {
         let Some(input) = fillet_input(&k, &c) else {
             continue;
@@ -204,10 +223,6 @@ fn other_cases_equal_the_chain_alone() {
         let (s, edges, opts) = (&input.shape, &input.edges, &input.opts);
         let in_scope = analytic_scope(&k, s, edges);
         let with = run(&k, s, edges, opts, &p);
-        if accepted_fast(&with) {
-            assert!(in_scope, "{}: accepted outside the scope", c.id);
-            continue;
-        }
         let job = JobCtx::detached();
         let cx = RobustCtx::new(&job);
         let alone = chain_only(&k, s, edges, opts, &p, &cx);
@@ -216,20 +231,51 @@ fn other_cases_equal_the_chain_alone() {
             Err(f) => f.diagnosis.report.without_timing(),
         };
         let (mut a, b) = (attempts(&with), attempts(&alone));
-        // A refused fast path logs its attempt first; only an in-scope set (with the default
-        // blend shape) runs it.
-        if a.attempts.first().map(|x| x.strategy) == Some(StrategyId::AnalyticFastPath) {
-            assert!(in_scope, "{}: fast path run outside the scope", c.id);
+        let direct_failed = b.attempts.first().is_some_and(|x| {
+            x.strategy == StrategyId::Direct && x.outcome != AttemptOutcome::Accepted
+        });
+        if accepted_fast(&with) {
+            // A gain: only after the chain's direct attempt failed, and only in scope.
+            assert!(in_scope, "{}: accepted outside the scope", c.id);
+            assert!(
+                direct_failed,
+                "{}: fast path without a direct failure",
+                c.id
+            );
+            let strategies: Vec<_> = a.attempts.iter().map(|x| x.strategy).collect();
+            assert_eq!(
+                strategies,
+                [StrategyId::Direct, StrategyId::AnalyticFastPath],
+                "{}",
+                c.id
+            );
+            assert_eq!(a.attempts[0], b.attempts[0], "{}: direct attempt", c.id);
+            eprintln!("{}: gained by the fast path", c.id);
+            gained += 1;
+            continue;
+        }
+        if a.attempts.get(1).map(|x| x.strategy) == Some(StrategyId::AnalyticFastPath) {
+            // A refused fast path logs its attempt right after the failed direct one.
+            assert!(in_scope && direct_failed, "{}: fast path run wrongly", c.id);
             refused += 1;
-            a.attempts.remove(0);
-        } else {
+            a.attempts.remove(1);
+        } else if direct_failed {
             assert!(
                 !in_scope || input.opts != FilletOpts::default(),
-                "{}: in scope but not run",
+                "{}: in scope but not run after a direct failure",
                 c.id
             );
             out_of_scope += 1;
+        } else {
+            direct += 1;
         }
+        assert!(
+            a.attempts
+                .iter()
+                .all(|x| x.strategy != StrategyId::AnalyticFastPath),
+            "{}: {a:?}",
+            c.id
+        );
         assert_eq!(
             serde_json::to_string(&a).unwrap(),
             serde_json::to_string(&b).unwrap(),
@@ -248,8 +294,13 @@ fn other_cases_equal_the_chain_alone() {
             _ => panic!("{}: one Ok, one Err", c.id),
         }
     }
-    eprintln!("{out_of_scope} out of scope, {refused} refused by the fast path: same as the chain");
-    assert!(out_of_scope >= 20, "{out_of_scope}");
+    eprintln!(
+        "{direct} solved by the direct attempt, {gained} gained by the fast path, \
+         {out_of_scope} direct failures out of scope, {refused} refused by the fast path: \
+         all but the gains same as the chain"
+    );
+    assert!(direct >= 100, "{direct}");
+    assert!(gained >= 2, "{gained}");
 }
 
 /// Scope and outcome per corpus case (`AMG_KH04_IDS`: comma-separated id suffixes, default all).
@@ -340,18 +391,20 @@ mod parts {
             .unwrap()
     }
 
+    /// The fast path alone (it must be in scope).
     fn fast(
         k: &OcctKernel,
         s: &Shape,
         edges: &[(EdgeId, FilletSpec)],
-    ) -> Result<RobustOutput, FilletFailure> {
-        run(
+    ) -> Result<RobustOutput, RobustError> {
+        run_fast(
             k,
             s,
             edges,
             &FilletOpts::default(),
             &RetryPolicy::recompute(),
         )
+        .expect("in scope")
     }
 
     fn assert_fast_volume(k: &OcctKernel, s: &Shape, edges: &[(EdgeId, FilletSpec)], want: f64) {
@@ -406,8 +459,19 @@ mod parts {
         );
         assert_eq!(h.operand_counts.len(), 1);
         assert_eq!(out.result.shape.count(SubKind::Face), 7);
-        // No warning: the fast path is not a fallback.
+        // No warning from the fast path itself.
         assert!(out.report.warnings.is_empty(), "{:?}", out.report.warnings);
+        // `MakeFillet` does this edge, so `fillet` keeps the KH-03 result (QUESTIONS #105).
+        let r = run(
+            &k,
+            &s,
+            &edges,
+            &FilletOpts::default(),
+            &RetryPolicy::recompute(),
+        )
+        .unwrap();
+        assert_eq!(r.report.accepted, Some(StrategyId::Direct));
+        assert_eq!(r.report.attempts.len(), 1);
     }
 
     #[test]
@@ -644,6 +708,26 @@ mod parts {
                 &JobCtx::detached()
             )
             .is_err()
+        );
+        // So `fillet` takes the fast path right after the failed direct attempt, with a warning.
+        let out = run(
+            &k,
+            &prism,
+            &[(e, FilletSpec::Constant(r))],
+            &FilletOpts::default(),
+            &RetryPolicy::recompute(),
+        )
+        .unwrap();
+        assert_eq!(out.report.accepted, Some(StrategyId::AnalyticFastPath));
+        let strategies: Vec<_> = out.report.attempts.iter().map(|a| a.strategy).collect();
+        assert_eq!(
+            strategies,
+            [StrategyId::Direct, StrategyId::AnalyticFastPath]
+        );
+        assert!(
+            out.report.warnings[0].contains("after 1 failed attempt"),
+            "{:?}",
+            out.report.warnings
         );
     }
 
