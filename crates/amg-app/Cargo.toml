@@ -22,7 +22,7 @@ occt = ["amg-features/occt"]
 
 [dependencies]
 amg-core.workspace = true
-amg-jobs.workspace = true
+amg-jobs = { workspace = true, features = ["native-crash"] }
 amg-doc.workspace = true
 amg-features.workspace = true
 amg-render.workspace = true

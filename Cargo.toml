@@ -53,6 +53,11 @@ parking_lot = "0.12.5"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 tracing-appender = "0.2.5"
+# amg-jobs `native-crash` (S00 FND-12): out-of-process minidumps of native crashes.
+crash-handler = "0.8.1"
+minidumper = "0.11.0"
+# Dev-only: parses the dumps in the amg-jobs native crash test.
+minidump = "0.27.0"
 # Optional profiler layer (amg-jobs feature `tracy`). Tracy's own crash handler is left off:
 # the diag panic hook and FND-12 minidumps own crash handling.
 tracing-tracy = { version = "0.12.0", default-features = false, features = ["enable", "system-tracing", "context-switch-tracing", "sampling", "code-transfer", "broadcast", "callstack-inlines"] }

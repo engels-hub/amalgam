@@ -37,6 +37,10 @@ fn info_prints_and_writes_to_the_log() {
         .collect();
     assert!(log.contains("amg-cli info"), "{log}");
     assert!(log.contains(env!("CARGO_PKG_VERSION")), "{log}");
+    // FND-12: the crash server (this binary, re-run) started and the handler attached.
+    if cfg!(windows) {
+        assert!(log.contains("native crash capture installed"), "{log}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

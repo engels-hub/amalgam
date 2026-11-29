@@ -22,16 +22,34 @@ tracing-tracy = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 
 [features]
-default = ["gpu"]
+default = ["gpu", "native-crash"]
+# Native crash capture (FND-12): `diag::install_native_crash_capture`, out-of-process minidumps
+# (Windows; elsewhere the call returns `Unsupported`).
+native-crash = ["dep:crash-handler", "dep:minidumper"]
 # `amg_jobs::gpu`: the shared wgpu device (FND-09).
 gpu = ["dep:wgpu", "dep:bytemuck", "dep:pollster"]
 # Tracy profiler layer in `diag::init` (builds the Tracy C++ client).
 tracy = ["dep:tracing-tracy"]
 
+[target.'cfg(windows)'.dependencies]
+crash-handler = { workspace = true, optional = true }
+minidumper = { workspace = true, optional = true }
+
 [dev-dependencies]
 amg-testkit.workspace = true
 bytemuck.workspace = true
 criterion.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+# FND-12 test: parse the minidump, then unwind and symbolise it with the OS's dbghelp.
+minidump.workspace = true
+windows-sys = { version = "0.61.2", features = ["Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_SystemInformation"] }
+
+# Its own `main`: the test binary re-runs itself as the crash server and as the crashing child.
+[[test]]
+name = "native_crash"
+harness = false
+required-features = ["native-crash"]
 
 [[bench]]
 name = "jobs"

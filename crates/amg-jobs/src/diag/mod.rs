@@ -31,8 +31,17 @@
 //! and writes `crash-<utc>.txt` into the log directory with the version, git SHA, the registered
 //! [`register_crash_info`] sections (e.g. the GPU adapter), the panic, a backtrace and the last
 //! log lines. The previous hook is not called once [`init`] has run (the log has everything).
+//!
+//! # Native crashes
+//! An access violation in a C++ dependency is not a panic. With the `native-crash` feature a
+//! binary calls `run_crash_server_if_requested` first thing in `main` and
+//! `install_native_crash_capture` after [`init`]: a second process then writes
+//! `crash-<utc>.dmp` (a minidump) into the log directory, the recovery hooks run as on a panic,
+//! and a `crash-<utc>.txt` of the same name records both.
 
 mod hook;
+#[cfg(feature = "native-crash")]
+mod native;
 mod ring;
 mod time;
 
@@ -51,6 +60,11 @@ use tracing_subscriber::{
 pub use hook::{
     CrashInfoProvider, HOOK_TIMEOUT, RecoveryHook, catch_panic, install_panic_hook,
     register_crash_info, register_recovery_hook, unregister_recovery_hook,
+};
+#[cfg(feature = "native-crash")]
+pub use native::{
+    CRASH_SERVER_ARG, DUMP_TIMEOUT, NativeCrashError, NativeCrashGuard,
+    install_native_crash_capture, run_crash_server_if_requested,
 };
 
 /// Environment variable with the log filter (`tracing-subscriber` env-filter syntax), e.g.
