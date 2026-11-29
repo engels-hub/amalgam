@@ -236,7 +236,8 @@ fn rasterising_happens_only_on_a_scale_change() {
     h.drive_until_idle();
     let n3 = cache(&mut h).raster_count();
     assert!(n3 > n2);
-    assert!(drawn(&mut h, MeshOp::Repair.icon()));
+    // The first toolbar button (Insert Mesh, MESH-32): later ones can be off the 640 pt window.
+    assert!(drawn(&mut h, ids::IMPORT));
 }
 
 #[test]

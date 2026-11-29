@@ -1,5 +1,6 @@
-//! Import/export UI (lane G, S12 IO-15): File ▸ Import ▸ Insert Mesh…, File ▸ Export ▸
-//! Export…, drag and drop onto the window, the import and export dialogs.
+//! Import/export UI (lane G, S12 IO-15): File ▸ Import ▸ Insert Mesh… (also the MESH tab's
+//! *Create* group, MESH-32), File ▸ Export ▸ Export…, drag and drop onto the window, the import
+//! and export dialogs.
 //!
 //! - **Insert Mesh / Import** ([`ImportDialog`]). The file is read once on a job (progress and
 //!   Cancel in the dialog and in the jobs panel, UI-10) with the raw options of
@@ -24,7 +25,7 @@ pub mod export;
 pub mod import;
 pub mod prefs;
 
-use crate::command::{CmdAction, CmdId, CommandDef, Enablement, Enabler};
+use crate::command::{CmdAction, CmdId, CommandDef, Enablement, Enabler, Placement};
 use crate::module::{Registrar, UiModule};
 
 pub use export::{ExportDialog, Outcome, export_formats};
@@ -63,7 +64,13 @@ pub fn register(r: &mut Registrar<'_>) {
         .with_icon(crate::icons::ids::IMPORT)
         .with_tooltip("Insert an STL, 3MF, OBJ or PLY file as a mesh body")
         .with_keywords(&["import", "stl", "3mf", "obj", "ply", "open mesh", "load"])
-        .in_menu("File/Import", 0),
+        .in_menu("File/Import", 0)
+        // MESH-32: also the first button of the MESH tab.
+        .placed(Placement::Toolbar {
+            group: crate::mesh::ops::GROUP_CREATE,
+            pinned: true,
+            order: 0,
+        }),
     );
     r.command(
         CommandDef::new(

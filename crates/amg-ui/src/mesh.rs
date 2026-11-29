@@ -5,6 +5,8 @@
 //!   Plane Cut, Shell, Combine (MESH-27), Separate, Reverse Normal, Erase and Fill, Wrap in
 //!   *Modify*; Generate Face Groups and Convert Mesh (MESH-13) in *Prepare*) plus [`ANALYSIS_CMD`] in *Inspect*. Every command is in a MESH
 //!   toolbar group and in S-key search (labels end in `…` for commands that open a dialog).
+//!   *Create* holds Insert Mesh (MESH-32): IO-15's [`crate::io::INSERT_MESH_CMD`], placed there
+//!   by the `io` module, so it is the same command as File ▸ Import ▸ Insert Mesh….
 //! - **Dialogs** ([`tool::MeshOpTool`]; Combine: [`combine::CombineTool`]) are hand-built on the framework API (UI-03 tools and
 //!   previews, UI-04 selection, UI-15 widgets) and migrate to the UI-05 generic renderer in
 //!   Phase 2. Each one creates the op's MESH-16/26/18/12 timeline feature (Combine: MESH-27's `mesh.combine`).

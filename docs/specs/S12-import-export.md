@@ -1519,3 +1519,6 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
 - **Additive public API of `amg-io` (same crate):** module `amg_io::drawing` as in the Interfaces, plus `sketch_drawing(&Sketch) -> Result<Drawing2d, IoError>`, `face_drawing<K: BrepKernel + ?Sized>(&K, &Shape, FaceId) -> Result<Drawing2d, IoError>` (feature `brep`), the layer name constants `SKETCH_LAYER`, `CONSTRUCTION_LAYER`, `OUTLINE_LAYER`, `HOLES_LAYER`, and `PartialEq` on `Layer` and `Drawing2d`.
 - **No change in `amg-sketch`, `amg-brep` or any other crate.** The S02 request for `planar_face_loops` is not needed: `Shape::face_wires` (outer first) with `project_edges` per wire gives ordered closed loops.
 - **Dependencies of `amg-io`:** `dxf` 0.6.2, dev-only `usvg` 0.48.1 (see THIRD_PARTY.md).
+
+### 2026-11-29: from MESH-32 (lane C, additive in `amg-ui::io`)
+- `io.insert_mesh` (`INSERT_MESH_CMD`) has a second placement besides File ▸ Import: `Placement::Toolbar { group: crate::mesh::ops::GROUP_CREATE, pinned: true, order: 0 }`, the first button of the MESH tab. Command, label, icon, action and dialog are unchanged. No public API change.

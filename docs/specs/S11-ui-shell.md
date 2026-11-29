@@ -3338,3 +3338,8 @@ pass unchanged.
   `set_origin_item_command` and the optional `data.shown` field (see the S05 log).
 - **`sketch` (Create Sketch), `feature_dialog`, `inspect`:** the hovered origin plane starts a
   sketch; dialogs map `EntityRef::Origin` to its target; Measure / Section Analysis accept it.
+
+### 2026-11-29: MESH-32 (lane C) - one assert changed in `tests/icons.rs` (lane D)
+- `rasterising_happens_only_on_a_scale_change` ended by checking that the Repair icon is drawn at 2x scale. The pinned Insert Mesh button (first in MESH > Create, about 116 pt with spacing) pushes Repair off the 640 pt window that scale gives, next to the two buttons the test itself adds to Create. The assert now checks the first toolbar icon (`icons::ids::IMPORT`). Agreed with the coordinator; no framework code changed.
+- Leftover for lane D: toolbar buttons that do not fit the window width are cut off silently. Wrapping the row (`horizontal_wrapped`) was tried and reverted: it moves the viewport and fails two sketch tests.
+
