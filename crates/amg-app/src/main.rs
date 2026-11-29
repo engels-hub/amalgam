@@ -10,9 +10,12 @@
 //! `elapsed_ms`.
 //!
 //! ```text
-//! amg-app [--tris N] [--no-demo] [--theme light|dark|system] [--exit-after-first-frame]
+//! amg-app [--demo] [--tris N] [--theme light|dark|system] [--exit-after-first-frame]
 //!         [--recovery-dir DIR | --no-recovery] [FILE.amg]
 //! ```
+//!
+//! The RND-01 demo icosphere is shown only with `--demo` (S11 UI-28, owner 2026-11-29); `--tris`
+//! sets its size. `--no-demo` is still accepted and does nothing.
 
 mod demo;
 
@@ -50,15 +53,20 @@ struct Args {
 }
 
 fn parse_args() -> anyhow::Result<Args> {
+    parse_args_from(std::env::args().skip(1))
+}
+
+/// [`parse_args`] over explicit arguments (without the program name).
+fn parse_args_from(args: impl IntoIterator<Item = String>) -> anyhow::Result<Args> {
     let mut out = Args {
         tris: DEFAULT_DEMO_TRIS,
-        demo: true,
+        demo: false,
         theme: Theme::System,
         exit_after_first_frame: false,
         recovery_dir: amg_ui::file::default_recovery_dir(),
         open: None,
     };
-    let mut it = std::env::args().skip(1);
+    let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--tris" => {
@@ -68,6 +76,8 @@ fn parse_args() -> anyhow::Result<Args> {
                     .parse()
                     .context("--tris needs a number")?;
             }
+            "--demo" => out.demo = true,
+            // Kept so old command lines still start (the demo is off by default since UI-28).
             "--no-demo" => out.demo = false,
             "--theme" => {
                 out.theme = match it.next().as_deref() {
@@ -86,7 +96,7 @@ fn parse_args() -> anyhow::Result<Args> {
                 out.open = Some(other.into());
             }
             other => bail!(
-                "unknown argument `{other}`; usage: amg-app [--tris N] [--no-demo] \
+                "unknown argument `{other}`; usage: amg-app [--demo] [--tris N] \
                  [--theme light|dark|system] [--exit-after-first-frame] \
                  [--recovery-dir DIR | --no-recovery] [FILE.amg]"
             ),
@@ -328,5 +338,31 @@ impl eframe::App for Shell {
         if let Err(e) = self.app.save_layout() {
             tracing::warn!("could not save the dock layout: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Args {
+        parse_args_from(args.iter().map(|s| (*s).to_owned())).unwrap()
+    }
+
+    #[test]
+    fn the_demo_mesh_is_off_unless_asked_for() {
+        assert!(!parse(&[]).demo);
+        assert!(parse(&["--demo"]).demo);
+        assert!(!parse(&["--no-demo"]).demo);
+        assert!(!parse(&["--demo", "--no-demo"]).demo);
+        let a = parse(&["--demo", "--tris", "5000", "part.amg"]);
+        assert!(a.demo);
+        assert_eq!(a.tris, 5000);
+        assert_eq!(a.open.as_deref(), Some(std::path::Path::new("part.amg")));
+    }
+
+    #[test]
+    fn unknown_flags_are_rejected() {
+        assert!(parse_args_from(["--bogus".to_owned()]).is_err());
     }
 }

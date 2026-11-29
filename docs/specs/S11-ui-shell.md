@@ -2789,6 +2789,10 @@ profile). Done-when 2 now says so; the UI-16 tutorial test already checks all 6 
 - Kept as is: the selection menu (filter bar) at the top.
 - New WPs: **UI-24** descriptive custom icons (most icons look alike today), **UI-25** ≥ 24 px hit targets everywhere (a11y), **UI-26** drag-to-change on every number field, **UI-27** larger browser eye icons, **UI-28** demo mesh off by default (P0; the RND-01 icosphere showed in every session, unselectable). Related: S10 RND-15 (view cube hover), RND-16 (Orbit/Pan/Zoom toggle state), RND-17 (ground grid); S07 MESH-31 (mesh edges shown and pickable), MESH-32 (Insert Mesh in the mesh toolbar), MESH-33 (protected regions for Remesh/Reduce).
 
+### 2026-11-29 - UI-28 demo mesh off by default (lane D, coordinator)
+- `amg-app` shows the RND-01 demo icosphere only with the new `--demo` flag; `--no-demo` is still accepted and does nothing (old command lines start). `parse_args_from` takes explicit arguments so the parser is unit-tested (`the_demo_mesh_is_off_unless_asked_for`, `unknown_flags_are_rejected`). No script or test used the old default.
+- Done-when 1 "an empty design shows the grid only" waits for RND-17 (ground grid); until then an empty design shows an empty viewport.
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
