@@ -28,6 +28,17 @@ pub enum MeshFeatureError {
         "{0} is an implicit body: a combine with an implicit body stays implicit, use Implicit Combine (S08 IMP-08)"
     )]
     ImplicitOperand(String),
+    /// An option is out of range (MESH-13 conversion options).
+    #[error("invalid option: {0}")]
+    InvalidOption(String),
+    /// Edges with more than two triangles, or two triangles running the same way (MESH-13).
+    #[error(
+        "the mesh has {0} non-manifold or inconsistently oriented edge(s); run Repair on the mesh first"
+    )]
+    NonManifold(usize),
+    /// The mesh cannot be converted (MESH-13): empty, non-finite, or unusable triangles.
+    #[error("the mesh cannot be converted: {0}")]
+    NotConvertible(String),
 }
 
 impl amg_core::Diagnostic for MeshFeatureError {
@@ -54,6 +65,16 @@ impl From<MeshFeatureError> for FeatureError {
                 field: "tools",
                 msg: e.to_string(),
             },
+            MeshFeatureError::InvalidOption(_) => FeatureError::InvalidValue {
+                field: "opts",
+                msg: e.to_string(),
+            },
+            MeshFeatureError::NonManifold(_) | MeshFeatureError::NotConvertible(_) => {
+                FeatureError::InvalidValue {
+                    field: "body",
+                    msg: e.to_string(),
+                }
+            }
             other => FeatureError::Kernel(other.to_string()),
         }
     }

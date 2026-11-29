@@ -9,13 +9,14 @@ use std::borrow::Cow;
 use amg_core::{Aabb3, Dimension};
 use amg_doc::param::ParamTable;
 use amg_doc::{BodyId, Expr, FeatureBox, UnitPrefs};
+use amg_features::mesh::to_brep::ConvertMethod;
 use amg_features::mesh::{
-    CutPlane, EdgeLengthParam, FairingParam, KeepSideParam, MeshCombineFeature, MeshEntityRef,
-    MeshEraseFillFeature, MeshFaceGroupsFeature, MeshPlaneCutFeature, MeshReduceFeature,
-    MeshRemeshFeature, MeshRepairFeature, MeshReverseNormalFeature, MeshSeparateFeature,
-    MeshShellFeature, MeshSmoothFeature, MeshWrapFeature, OriginPlane, OutputMode, ReduceParams,
-    ReduceTarget, RemeshParams, RemeshSizing, RepairParams, SegmentParams, SmoothMethodParam,
-    SmoothParams,
+    CutPlane, DEFAULT_ANGLE_EXPR, DEFAULT_TOLERANCE_EXPR, EdgeLengthParam, FairingParam,
+    KeepSideParam, MeshCombineFeature, MeshConvertFeature, MeshEntityRef, MeshEraseFillFeature,
+    MeshFaceGroupsFeature, MeshPlaneCutFeature, MeshReduceFeature, MeshRemeshFeature,
+    MeshRepairFeature, MeshReverseNormalFeature, MeshSeparateFeature, MeshShellFeature,
+    MeshSmoothFeature, MeshWrapFeature, OriginPlane, OutputMode, ReduceParams, ReduceTarget,
+    RemeshParams, RemeshSizing, RepairParams, SegmentParams, SmoothMethodParam, SmoothParams,
 };
 use amg_mesh::{BoolOp, FaceId, IndexedMesh, ShellSide};
 
@@ -55,6 +56,9 @@ pub enum MeshOp {
     Wrap,
     /// MESH-12 face groups (`mesh.face_groups`).
     FaceGroups,
+    /// MESH-13 mesh → B-rep (`mesh.convert`). Its dialog is
+    /// [`ConvertTool`](super::convert::ConvertTool) (method, tolerances, hide source).
+    Convert,
 }
 
 /// Toolbar group ids of the MESH tab.
@@ -68,7 +72,7 @@ pub const GROUP_INSPECT: GroupId = GroupId("mesh.inspect");
 
 impl MeshOp {
     /// Every op, in toolbar order.
-    pub const ALL: [MeshOp; 12] = [
+    pub const ALL: [MeshOp; 13] = [
         MeshOp::Repair,
         MeshOp::Remesh,
         MeshOp::Reduce,
@@ -81,6 +85,7 @@ impl MeshOp {
         MeshOp::EraseFill,
         MeshOp::Wrap,
         MeshOp::FaceGroups,
+        MeshOp::Convert,
     ];
 
     /// The command that starts the op's tool.
@@ -98,6 +103,7 @@ impl MeshOp {
             MeshOp::EraseFill => "mesh.erase_fill",
             MeshOp::Wrap => "mesh.wrap",
             MeshOp::FaceGroups => "mesh.face_groups",
+            MeshOp::Convert => "mesh.convert",
         })
     }
 
@@ -121,6 +127,7 @@ impl MeshOp {
             MeshOp::EraseFill => "Erase and Fill",
             MeshOp::Wrap => "Wrap",
             MeshOp::FaceGroups => "Generate Face Groups",
+            MeshOp::Convert => "Convert Mesh",
         }
     }
 
@@ -140,6 +147,7 @@ impl MeshOp {
             MeshOp::EraseFill => ids::ERASE,
             MeshOp::Wrap => ids::WRAP,
             MeshOp::FaceGroups => ids::FACE_GROUPS,
+            MeshOp::Convert => ids::POLYGON,
         }
     }
 
@@ -168,6 +176,9 @@ impl MeshOp {
             MeshOp::EraseFill => "Delete face groups and fill the holes",
             MeshOp::Wrap => "Shrink-wrap the mesh into one watertight solid",
             MeshOp::FaceGroups => "Segment the mesh into face groups by normal and curvature",
+            MeshOp::Convert => {
+                "Convert the mesh into a B-rep solid: one planar face per flat region (faceted)"
+            }
         }
     }
 
@@ -186,13 +197,14 @@ impl MeshOp {
             MeshOp::EraseFill => &["delete", "remove", "patch", "fill"],
             MeshOp::Wrap => &["shrinkwrap", "envelope", "solidify", "voxel"],
             MeshOp::FaceGroups => &["segment", "regions", "groups"],
+            MeshOp::Convert => &["brep", "solid", "faceted", "prismatic", "step"],
         }
     }
 
     /// Toolbar group.
     pub fn group(self) -> GroupId {
         match self {
-            MeshOp::FaceGroups => GROUP_PREPARE,
+            MeshOp::FaceGroups | MeshOp::Convert => GROUP_PREPARE,
             _ => GROUP_MODIFY,
         }
     }
@@ -201,7 +213,12 @@ impl MeshOp {
     pub fn pinned(self) -> bool {
         matches!(
             self,
-            MeshOp::Repair | MeshOp::Remesh | MeshOp::Reduce | MeshOp::PlaneCut | MeshOp::Shell
+            MeshOp::Repair
+                | MeshOp::Remesh
+                | MeshOp::Reduce
+                | MeshOp::PlaneCut
+                | MeshOp::Shell
+                | MeshOp::Convert
         )
     }
 
@@ -337,6 +354,10 @@ pub enum OpParams {
         angle: String,
         min_group_faces: i64,
     },
+    Convert {
+        tolerance: String,
+        angle: String,
+    },
 }
 
 /// A length literal in mm with three significant decimals at most (`1.25 mm`).
@@ -453,6 +474,10 @@ impl OpParams {
             MeshOp::FaceGroups => OpParams::FaceGroups {
                 angle: "30 deg".into(),
                 min_group_faces: i64::from(SegmentParams::default().min_group_faces),
+            },
+            MeshOp::Convert => OpParams::Convert {
+                tolerance: DEFAULT_TOLERANCE_EXPR.into(),
+                angle: DEFAULT_ANGLE_EXPR.into(),
             },
         };
         p.fit(&Aabb3::EMPTY, None);
@@ -585,6 +610,10 @@ impl OpParams {
                 v
             }
             OpParams::FaceGroups { angle, .. } => vec![("Angle threshold", angle.as_str(), A)],
+            OpParams::Convert { tolerance, angle } => vec![
+                ("Planar tolerance", tolerance.as_str(), L),
+                ("Coplanar angle", angle.as_str(), A),
+            ],
             OpParams::Combine { .. }
             | OpParams::Separate
             | OpParams::ReverseNormal
@@ -830,6 +859,10 @@ impl OpParams {
                     .range(0, 1_000_000)
                     .show(ui);
             }
+            OpParams::Convert { tolerance, angle } => {
+                expr(ui, "Planar tolerance", tolerance, L);
+                expr(ui, "Coplanar angle", angle, A);
+            }
         }
     }
 
@@ -998,6 +1031,7 @@ impl OpParams {
             OpParams::Combine { .. } => {
                 return Err("Combine needs tool bodies (see `OpParams::combine_feature`)".into());
             }
+            OpParams::Convert { .. } => FeatureBox::new(self.convert_feature(body)?),
             OpParams::Separate => FeatureBox::new(MeshSeparateFeature { body }),
             OpParams::ReverseNormal => FeatureBox::new(MeshReverseNormalFeature {
                 body,
@@ -1040,6 +1074,24 @@ impl OpParams {
                 },
                 output,
             }),
+        })
+    }
+}
+
+impl OpParams {
+    /// The faceted `mesh.convert` feature of `body` (the Convert dialog's tolerances).
+    ///
+    /// # Errors
+    /// Not the Convert state.
+    pub fn convert_feature(&self, body: BodyId) -> Result<MeshConvertFeature, Cow<'static, str>> {
+        let OpParams::Convert { tolerance, angle } = self else {
+            return Err("not a convert".into());
+        };
+        Ok(MeshConvertFeature {
+            body,
+            method: ConvertMethod::Faceted,
+            tolerance: Expr::Inline(tolerance.trim().into()),
+            angle: Expr::Inline(angle.trim().into()),
         })
     }
 }

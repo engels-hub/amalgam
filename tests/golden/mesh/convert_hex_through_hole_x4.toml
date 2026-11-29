@@ -1,0 +1,11 @@
+# B-rep metrics of mesh/convert_hex_through_hole_x4 (S07 MESH-13). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 1e-9
+
+[metrics]
+volume = 12396.82856068236
+area = 4066.5323031685443
+faces = 80
+edges = 234
+vertices = 156

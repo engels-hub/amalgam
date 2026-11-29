@@ -3,7 +3,7 @@
 //! MESH-23 (Phase 1 workspace):
 //! - **Toolbar and search.** One command per op ([`MeshOp`]: Repair, Remesh, Reduce, Smooth,
 //!   Plane Cut, Shell, Combine (MESH-27), Separate, Reverse Normal, Erase and Fill, Wrap in
-//!   *Modify*; Generate Face Groups in *Prepare*) plus [`ANALYSIS_CMD`] in *Inspect*. Every command is in a MESH
+//!   *Modify*; Generate Face Groups and Convert Mesh (MESH-13) in *Prepare*) plus [`ANALYSIS_CMD`] in *Inspect*. Every command is in a MESH
 //!   toolbar group and in S-key search (labels end in `…` for commands that open a dialog).
 //! - **Dialogs** ([`tool::MeshOpTool`]; Combine: [`combine::CombineTool`]) are hand-built on the framework API (UI-03 tools and
 //!   previews, UI-04 selection, UI-15 widgets) and migrate to the UI-05 generic renderer in
@@ -18,6 +18,7 @@
 
 pub mod analysis;
 pub mod combine;
+pub mod convert;
 pub mod ops;
 pub mod tool;
 
@@ -31,6 +32,7 @@ use crate::tool::{Tool, ToolInit};
 
 pub use analysis::{ANALYSIS_PANEL, AnalysisPanel, DefectFaces, MeshAnalysis, analyse};
 pub use combine::CombineTool;
+pub use convert::{ConvertMenu, ConvertTool};
 pub use ops::{MeshOp, OpParams};
 pub use tool::MeshOpTool;
 
@@ -69,6 +71,7 @@ macro_rules! starters {
             match op {
                 $($op => $name,)*
                 MeshOp::Combine => start_combine,
+                MeshOp::Convert => start_convert,
             }
         }
     };
@@ -77,6 +80,11 @@ macro_rules! starters {
 /// The Combine dialog has its own tool (two body fields).
 fn start_combine(init: &ToolInit<'_>) -> Box<dyn Tool> {
     Box::new(CombineTool::new(init))
+}
+
+/// The Convert Mesh dialog has its own tool (method, hide source).
+fn start_convert(init: &ToolInit<'_>) -> Box<dyn Tool> {
+    Box::new(ConvertTool::new(init))
 }
 
 starters! {
@@ -155,4 +163,5 @@ pub fn register(r: &mut Registrar<'_>) {
         workspaces: Some(vec![DESIGN]),
         create: analysis::create_panel,
     });
+    r.context_menu(Box::new(ConvertMenu));
 }
