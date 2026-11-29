@@ -299,9 +299,15 @@ impl ViewportBackend for RenderViewport {
         self.exclusions.clear();
         let cube = egui_glue::view_cube_rect(&out);
         self.exclusions.push(cube);
-        if let Some(a) = egui_glue::view_cube(ui, &out, &camera) {
-            self.actions.push(a);
-        }
+        let cube = egui_glue::view_cube_with_hover(ui, &out, &camera);
+        self.actions.extend(cube.action);
+        // The 3D passes are recorded after the UI pass, so this frame shows the highlight
+        // (RND-15); the layout set above starts each frame without one.
+        egui_glue::with_renderer(&self.rs, |r| {
+            if let Some(v) = r.view_mut(view) {
+                v.view_cube.hover = cube.hover;
+            }
+        });
         if let Some(style) = style {
             let bar = egui::Rect::from_center_size(
                 egui::pos2(out.rect.center().x, out.rect.bottom() - 18.0),

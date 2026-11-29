@@ -900,7 +900,9 @@ impl AmalgamApp {
             if !events.is_empty() {
                 ctx.request_repaint();
             }
+            // Over the backend's own widgets (view cube, nav bar) their cursor stands (RND-15).
             if let Some(c) = ts.frame.cursor
+                && ts.pointer_inside
                 && response.contains_pointer()
             {
                 ctx.set_cursor_icon(c);

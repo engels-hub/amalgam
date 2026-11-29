@@ -259,13 +259,42 @@ pub fn view_cube_rect(resp: &ViewportResponse) -> egui::Rect {
 /// is hit-tested here with [`nav::view_cube_hit`]). A click on a region returns
 /// [`CameraAction::Region`], a drag [`CameraAction::Orbit`], the home button in the inset's
 /// top-left corner [`CameraAction::SetView`]`(Home)`. Returns the action for the shell to
-/// forward (S11 §Navigation).
+/// forward (S11 §Navigation). Over a region the cursor is a pointing hand; to highlight that
+/// region too, use [`view_cube_with_hover`].
 pub fn view_cube(ui: &mut egui::Ui, resp: &ViewportResponse, cam: &Camera) -> Option<CameraAction> {
+    view_cube_with_hover(ui, resp, cam).action
+}
+
+/// What the view-cube widget saw this frame ([`view_cube_with_hover`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewCubeResponse {
+    /// The action for the shell to forward.
+    pub action: Option<CameraAction>,
+    /// The region under the cursor, which a click would go to: put it in
+    /// [`nav::ViewCube::hover`] of the view before the frame is rendered. `None` without a
+    /// cursor over the cube, under the home button or another layer, and while the cube is
+    /// being dragged.
+    pub hover: Option<nav::CubeRegion>,
+}
+
+/// [`view_cube`], also reporting the hovered region (RND-15).
+pub fn view_cube_with_hover(
+    ui: &mut egui::Ui,
+    resp: &ViewportResponse,
+    cam: &Camera,
+) -> ViewCubeResponse {
+    let mut out = ViewCubeResponse::default();
     let ppp = resp.pixels_per_point.max(1e-6);
     let rect = view_cube_rect(resp);
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
-        return None;
+        return out;
     }
+    // The same hit test for the highlight and the click.
+    let region_at = |pos: egui::Pos2| {
+        let px = (pos - rect.min) * ppp;
+        let side = (rect.width() * ppp).round() as u32;
+        nav::view_cube_hit(cam, [f64::from(px.x), f64::from(px.y)], side)
+    };
     let id = resp.response.id.with("amg_view_cube");
     let cube = ui.interact(rect, id, egui::Sense::click_and_drag());
     // Registered after the cube, so it wins where they overlap.
@@ -275,25 +304,27 @@ pub fn view_cube(ui: &mut egui::Ui, resp: &ViewportResponse, cam: &Camera) -> Op
         .on_hover_text("Home view");
     paint_home_button(ui, home_rect, home.hovered());
 
+    if !cube.dragged() && !home.hovered() {
+        out.hover = cube.hover_pos().and_then(region_at);
+    }
+    if out.hover.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
     if home.clicked() {
-        return Some(CameraAction::SetView(nav::StandardView::Home));
-    }
-    if cube.dragged() {
+        out.action = Some(CameraAction::SetView(nav::StandardView::Home));
+    } else if cube.dragged() && cube.drag_delta() != egui::Vec2::ZERO {
         let d = cube.drag_delta() * ppp;
-        if d != egui::Vec2::ZERO {
-            return Some(CameraAction::Orbit {
-                delta_px: [d.x, d.y],
-            });
-        }
+        out.action = Some(CameraAction::Orbit {
+            delta_px: [d.x, d.y],
+        });
+    } else if cube.clicked() {
+        out.action = cube
+            .interact_pointer_pos()
+            .and_then(region_at)
+            .map(CameraAction::Region);
     }
-    if cube.clicked() {
-        let pos = cube.interact_pointer_pos()?;
-        let px = (pos - rect.min) * ppp;
-        let side = (rect.width() * ppp).round() as u32;
-        let region = nav::view_cube_hit(cam, [f64::from(px.x), f64::from(px.y)], side)?;
-        return Some(CameraAction::Region(region));
-    }
-    None
+    out
 }
 
 /// A small house outline.
@@ -727,6 +758,8 @@ mod tests {
     struct Harness {
         ctx: egui::Context,
         time: f64,
+        /// The cursor the last frame asked for.
+        cursor: egui::CursorIcon,
     }
 
     const PPP: f32 = 2.0;
@@ -737,7 +770,11 @@ mod tests {
         fn new() -> Harness {
             let ctx = egui::Context::default();
             ctx.set_pixels_per_point(PPP);
-            let mut h = Harness { ctx, time: 0.0 };
+            let mut h = Harness {
+                ctx,
+                time: 0.0,
+                cursor: egui::CursorIcon::Default,
+            };
             // The first frame sets up the fonts.
             h.frame(Vec::new(), &mut |_, _| {});
             h
@@ -778,6 +815,7 @@ mod tests {
                 };
                 f(ui, &resp);
             });
+            self.cursor = out.platform_output.cursor_icon;
             let shapes = std::mem::take(&mut out.shapes);
             out.drop_without_applying_deltas();
             shapes
@@ -919,6 +957,194 @@ mod tests {
             view_cube(ui, resp, &home)
         });
         assert_eq!(actions, vec![CameraAction::SetView(V::Home)]);
+    }
+
+    /// Moves the pointer to `pos` and returns what the cube reports once egui settled.
+    fn hover(h: &mut Harness, cam: &Camera, pos: egui::Pos2) -> ViewCubeResponse {
+        let mut out = ViewCubeResponse::default();
+        for events in [vec![egui::Event::PointerMoved(pos)], vec![]] {
+            h.frame(events, &mut |ui, resp| {
+                out = view_cube_with_hover(ui, resp, cam);
+            });
+        }
+        out
+    }
+
+    /// Sample points (cube units) inside the patches of the region with signs `s`, on the faces
+    /// of the cube that `cam` sees well. Built from the cube's layout (a rim 0.4 wide), not
+    /// from the hit test.
+    fn region_samples(cam: &Camera, s: [i8; 3]) -> Vec<Vec3> {
+        let toward_eye = -nav::view_cube_camera(cam).forward().get();
+        let mut out = Vec::new();
+        for axis in 0..3 {
+            if s[axis] == 0 || f64::from(s[axis]) * toward_eye[axis] < 0.2 {
+                continue;
+            }
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            // Across the middle strip, or across the rim on the region's side.
+            let span = |sign: i8| {
+                if sign == 0 {
+                    [-0.55, 0.0, 0.55]
+                } else {
+                    [0.65, 0.8, 0.95].map(|c| c * f64::from(sign))
+                }
+            };
+            for a in span(s[u]) {
+                for b in span(s[v]) {
+                    let mut p = Vec3::ZERO;
+                    p[axis] = f64::from(s[axis]);
+                    p[u] = a;
+                    p[v] = b;
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
+    /// RND-15 Done-when 1: over sampled cursor positions, from the 26 view directions, each of
+    /// the 26 regions is reported as hovered under a pointing-hand cursor, and the cube then
+    /// drawn tints that region's patches (one per visible face) and nothing else.
+    #[test]
+    fn view_cube_hover_highlights_exactly_the_region_under_the_cursor() {
+        use nav::CubeRegion;
+        // The hover tint is far bluer than the grey of the faces and the rim.
+        let tinted = |fill: [f32; 4]| fill[2] - fill[0] > 0.2;
+        let signs = |p: Vec3| [p.x, p.y, p.z].map(|c| i8::from(c > 0.6) - i8::from(c < -0.6));
+        let mut h = Harness::new();
+        let mut covered = std::collections::HashSet::new();
+        let mut positions = 0;
+        for view in CubeRegion::all() {
+            let cam = standard_camera(nav::view_for_region(view));
+            let toward_eye = -nav::view_cube_camera(&cam).forward().get();
+            for region in CubeRegion::all() {
+                let s = region.signs().unwrap();
+                let samples = region_samples(&cam, s);
+                if samples.is_empty() {
+                    continue;
+                }
+                let mut cube = nav::ViewCube::for_scale(PPP);
+                cube.hover = Some(region);
+                let inset = cube.inset(&cam, VIEWPORT_PX);
+                let patches: Vec<Vec<Vec3>> = inset
+                    .overlays
+                    .polygons()
+                    .filter(|(_, fill)| tinted(*fill))
+                    .map(|(pts, _)| pts.to_vec())
+                    .collect();
+                let visible_faces = (0..3)
+                    .filter(|&i| f64::from(s[i]) * toward_eye[i] > 1e-9)
+                    .count();
+                assert_eq!(patches.len(), visible_faces, "{region:?} from {view:?}");
+                for quad in &patches {
+                    let centre = (quad[0] + quad[2]) * 0.5;
+                    assert_eq!(signs(centre), s, "a tinted patch outside {region:?}");
+                }
+                for p in samples {
+                    // The sample is inside one of the tinted quads …
+                    assert!(
+                        patches.iter().any(|quad| (0..3).all(|i| {
+                            let lo = quad.iter().map(|q| q[i]).fold(f64::INFINITY, f64::min);
+                            let hi = quad.iter().map(|q| q[i]).fold(f64::NEG_INFINITY, f64::max);
+                            (lo..=hi).contains(&p[i])
+                        })),
+                        "{p} is outside the patches of {region:?}"
+                    );
+                    // … and the cursor over it picks that region.
+                    let pos = cube_point(&cam, p);
+                    let want = ViewCubeResponse {
+                        action: None,
+                        hover: Some(region),
+                    };
+                    assert_eq!(
+                        hover(&mut h, &cam, pos),
+                        want,
+                        "{p} from {view:?} at {pos:?}"
+                    );
+                    assert_eq!(h.cursor, egui::CursorIcon::PointingHand, "{region:?}");
+                    positions += 1;
+                }
+                covered.insert(region);
+            }
+        }
+        assert_eq!(covered.len(), 26);
+        println!("{positions} cursor positions");
+        // Without a hovered region nothing is tinted.
+        let home = standard_camera(nav::StandardView::Home);
+        let inset = nav::ViewCube::for_scale(PPP).inset(&home, VIEWPORT_PX);
+        assert!(inset.overlays.polygons().all(|(_, fill)| !tinted(fill)));
+    }
+
+    /// RND-15 Done-when 2: a click on the highlighted region goes to that region's view.
+    #[test]
+    fn view_cube_click_goes_to_the_highlighted_region() {
+        use nav::CubeRegion;
+        let mut h = Harness::new();
+        let bounds = Aabb3::new(amg_core::Point3::splat(-5.0), amg_core::Point3::splat(5.0));
+        for region in CubeRegion::all() {
+            let view = nav::view_for_region(region);
+            let s = region.signs().unwrap();
+            // Seen from Home where it shows there, else along its own direction.
+            let mut cam = standard_camera(nav::StandardView::Home);
+            if region_samples(&cam, s).is_empty() {
+                cam = standard_camera(view);
+            }
+            let samples = region_samples(&cam, s);
+            let pos = cube_point(&cam, samples[samples.len() / 2]);
+            assert_eq!(hover(&mut h, &cam, pos).hover, Some(region));
+            let actions = h.click(pos, &mut |ui, resp| view_cube(ui, resp, &cam));
+            assert_eq!(actions, vec![CameraAction::Region(region)]);
+            let mut ctl = nav::NavController::new();
+            apply_camera_action(&mut ctl, &mut cam, actions[0], bounds, VIEWPORT_PX);
+            while ctl.tick(&mut cam, std::time::Duration::from_millis(50)) {}
+            let dir = (cam.eye - cam.target).normalize();
+            assert!(
+                dir.distance(view.eye_direction()) < 1e-9,
+                "{region:?}: looking from {dir}"
+            );
+        }
+    }
+
+    /// No highlight off the cube, off the window, over the home button or during a drag.
+    #[test]
+    fn view_cube_hover_is_off_away_from_the_cube() {
+        let mut h = Harness::new();
+        let cam = standard_camera(nav::StandardView::Home);
+        let on = cube_point(&cam, Vec3::new(0.0, -1.0, 0.0));
+        let mut rect = egui::Rect::NOTHING;
+        h.frame(Vec::new(), &mut |_, resp| rect = view_cube_rect(resp));
+        assert!(hover(&mut h, &cam, on).hover.is_some());
+        for (what, pos) in [
+            ("the empty inset corner", rect.max - egui::vec2(3.0, 3.0)),
+            ("the viewport", Harness::viewport().center()),
+        ] {
+            assert_eq!(hover(&mut h, &cam, pos).hover, None, "{what}");
+            assert_eq!(h.cursor, egui::CursorIcon::Default, "{what}");
+        }
+        let home = hover(&mut h, &cam, rect.min + egui::vec2(8.0, 8.0));
+        assert_eq!(home.hover, None, "the home button is not a cube region");
+        // The pointer left the window.
+        assert!(hover(&mut h, &cam, on).hover.is_some());
+        let mut last = ViewCubeResponse::default();
+        let mut f = |ui: &mut egui::Ui, resp: &ViewportResponse| {
+            last = view_cube_with_hover(ui, resp, &cam);
+        };
+        h.frame(vec![egui::Event::PointerGone], &mut f);
+        h.frame(Vec::new(), &mut f);
+        assert_eq!(last.hover, None);
+        // Dragging the cube orbits; nothing is highlighted while it does.
+        hover(&mut h, &cam, on);
+        let mut last = ViewCubeResponse::default();
+        let mut f = |ui: &mut egui::Ui, resp: &ViewportResponse| {
+            last = view_cube_with_hover(ui, resp, &cam);
+        };
+        h.frame(vec![Harness::button(on, true)], &mut f);
+        let to = on + egui::vec2(-12.0, 6.0);
+        h.frame(vec![egui::Event::PointerMoved(to)], &mut f);
+        let further = to + egui::vec2(-2.0, 0.0);
+        h.frame(vec![egui::Event::PointerMoved(further)], &mut f);
+        assert!(matches!(last.action, Some(CameraAction::Orbit { .. })));
+        assert_eq!(last.hover, None);
     }
 
     /// A drag on the cube orbits by the cursor movement in physical pixels.

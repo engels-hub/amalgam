@@ -336,7 +336,8 @@ impl Default for ViewCube {
 /// Linear RGB of a face centre, an edge or corner, the hovered region and the cube edges.
 const CUBE_FACE_RGB: [f32; 3] = [0.62, 0.64, 0.68];
 const CUBE_RIM_RGB: [f32; 3] = [0.48, 0.50, 0.54];
-const CUBE_HOVER_RGB: [f32; 3] = [0.10, 0.36, 0.85];
+/// A light blue tint: the dark face letters stay readable on it (RND-15).
+const CUBE_HOVER_RGB: [f32; 3] = [0.22, 0.52, 0.95];
 const CUBE_EDGE_RGBA: [f32; 4] = [0.05, 0.06, 0.07, 1.0];
 const CUBE_LABEL_RGBA: [f32; 4] = [0.02, 0.02, 0.03, 1.0];
 
