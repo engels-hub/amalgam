@@ -563,8 +563,13 @@ pub mod doc {
         pub hatch: HatchStyle,
         pub cap_color: CapColor,
         pub scope: SectionScope,
+        /// INS-14. The newest plane a `Ref` base resolved to, when it differs from `last`; replaces
+        /// `last` as the fallback. Written into saved files, cleared by a new pick.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub last_resolved: Option<Plane>,
     }
     impl SectionAnalysis {
+        pub fn keep_resolved(&mut self, plane: Plane) -> bool;                  // INS-14
         pub fn to_record(&self) -> ExtRecord;                                   // kind/version as above
         pub fn from_record(r: &ExtRecord) -> Result<Self, serde_json::Error>;
         /// World plane. `resolve` maps a Ref base to its current plane (Phase 2); bool = fallback used.
@@ -794,7 +799,7 @@ pub mod display {
 | INS-06 | B-rep curvature: exact curvature map at tessellation vertices, curvature comb on edges and sketch curves (RND-07 polylines, auto scale), minimum radius analysis with threshold | INS-05, INS-07, BREP-09 | P1 | Todo | Torus R = 10, r = 2: min radius 2 ± 1e-6, curvature map k1 = 1/2 ± 1e-9. Fillet r = 1 on a box is flagged with threshold 1.5 mm. Comb on a circle r = 5 has constant tooth length within 1e-9 relative. Comb on a B-spline matches finite-difference curvature within 1e-6. |
 | INS-12 | Zebra stripes (RND-08) and B-rep isocurves (S02 `iso_curves`) as overlays, with stripe direction / density controls | INS-05, BREP-08, RND-08 | P1 | Todo | Zebra toggles per body with controls applied; a G1 vs G2 blend test pair shows the expected stripe kink (screenshot test via RND-09). Isocurves of a cylinder face give n_u straight lines and n_v circles within the tessellation deflection. |
 | INS-13 | Section capping leftovers from INS-02: pinch vertices (shared by several boundary loops), crossing loops after snapping capped with splits instead of the fallback, the 1 extra non-manifold edge at snap 0 (thingi10k-130974), and the 10-model `SectionStats` goldens; the same fixes go into MESH-09's capped `plane_cut` | INS-02 | P1 | Todo | 1. All 620 INS-02 corpus cuts are closed and manifold (Done-when 1 of INS-02 at 100 %), and MESH-09's capped cut passes the same set. 2. The `SectionStats` goldens for 10 corpus models are in `tests/golden/`. |
-| INS-14 | Section on a deleted face base: persist the last resolved plane of a face-based section in the `.amg` file (follow-up to INS-11, owner 2026-11-28), so after reopening the section keeps that plane with the same "base face missing" warning | INS-11, DOC-14 | P1 | Todo | 1. A section on a planar face whose face is then deleted keeps its plane after save → load, with the warning. 2. Re-picking a face clears the stored fallback. 3. Older files without the field load unchanged (format version rule of S01). |
+| INS-14 | Section on a deleted face base: persist the last resolved plane of a face-based section in the `.amg` file (follow-up to INS-11, owner 2026-11-28), so after reopening the section keeps that plane with the same "base face missing" warning | INS-11, DOC-14 | P1 | Review | 1. A section on a planar face whose face is then deleted keeps its plane after save → load, with the warning. 2. Re-picking a face clears the stored fallback. 3. Older files without the field load unchanged (format version rule of S01). |
 
 ## Testing
 - **Unit and analytic tests** for every `measure`, `section`, `props`, `fields` and
@@ -1863,6 +1868,50 @@ both; fmt clean. Existing tests and shell snapshots are unchanged.
 ### 2026-11-28 - Owner decisions (INS-11 face-based sections)
 - The session-only fallback plane of a section whose base face was deleted is not enough: the owner wants it saved. New WP **INS-14** (persist the last resolved plane in the `.amg`), P1, Phase 2.
 
+### 2026-11-29 - INS-14 saved fallback plane of face-based sections (lane A)
+
+*Landed* in `amg-features::inspect::doc` and `amg-ui::inspect` (no new dependency; one additive
+`amg-ui` framework hook, see Interface changes; no change in `amg-doc`).
+- **Record:** optional `SectionAnalysis::last_resolved`, the newest plane the reference base
+  resolved to, stored only when it differs from the base's `last`. It replaces `last` as the
+  fallback (`base_plane`). Format rule of S01: additive and defaulted, so `SECTION_VERSION` stays
+  1 and `FORMAT_VERSION` is unchanged; unset, it is not written, so older records load and re-save
+  byte-identically. It sits on `SectionAnalysis` (which denies unknown fields), not inside
+  `SectionBase::Ref`, so an older build reports a record that has it as unreadable instead of
+  silently dropping it. `SectionAnalysis::keep_resolved` sets or clears it.
+- **Saving:** `SectionLayer::prepare_save` writes the plane into the snapshot that goes to the
+  file. No undo step, and the open record is not edited. The layer now keeps the resolved planes
+  for the whole session, also when a section is deleted, so undoing the delete keeps the plane.
+- **Re-pick / OK:** the dialog starts at the fallback plane, puts the current plane into `last`
+  and clears `last_resolved`.
+- Construction-plane bases are unchanged (stored plane, CON-04).
+
+*Done-when evidence:*
+1. Save -> load keeps plane and warning:
+   `amg-ui/tests/section_solids.rs::solid::a_deleted_base_face_keeps_its_plane_after_save_and_reopen`
+   (OCCT; face 16 -> 22.5 mm, boss deleted, saved, reopened twice: cut at 22.5 - 2 mm with the
+   "base face is gone" warning); without OCCT,
+   `a_lost_base_is_cut_at_the_plane_saved_in_the_file`.
+2. Re-picking clears it: the same OCCT test (slab top picked: no `last_resolved` in the draft or
+   the saved file, `last` = 10 mm).
+3. Older files load unchanged:
+   `amg-features/tests/inspect_section_doc.rs::a_record_without_a_last_resolved_plane_loads_unchanged`
+   (literal INS-11 record: same data and version, byte-identical re-save) and the `old` case of
+   `a_lost_base_is_cut_at_the_plane_saved_in_the_file`.
+
+`cargo nextest run -p amg-features -p amg-ui` with `--features amg-features/occt,amg-ui/occt`:
+1085 pass, 3 skipped. Default features: 824 pass, 3 skipped (an earlier run had one failure in
+`shell::job_notifier_wakes_the_ui_within_one_frame`, a repaint-timing test, on a loaded
+machine; it did not recur). fmt and clippy `-D warnings` clean (workspace all targets; both
+crates with `occt`).
+
+*Leftovers:*
+- The crash-recovery journal snapshots the open design, so a recovered document falls back to the
+  record's stored plane.
+- A save made before the "Section reference" job of the newest recompute finished stores the
+  previously resolved plane.
+- Only the app writes the plane; headless saves keep whatever the file already had.
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -1939,3 +1988,11 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
 - **To lane E (`amg-doc`), request, not changed here:** a way to update a record's cached values
   (the `last` plane of `SectionBase::Ref`) with the recompute that changes them, without an undo
   step.
+
+### 2026-11-29: INS-14 additions
+- **`amg-features::inspect::doc`** (additive): `SectionAnalysis::{last_resolved, keep_resolved}`.
+- **To lane D (S11, `amg-ui` framework), changed here:** `DocLayer::prepare_save` (defaulted,
+  does nothing), called by `AmalgamApp::start_save` (`file.rs`) on the snapshot to be written, for
+  every layer of that document.
+- **Lane E (`amg-doc`):** no change. The INS-11 request (updating a record's cached values without
+  an undo step) is no longer needed for sections.

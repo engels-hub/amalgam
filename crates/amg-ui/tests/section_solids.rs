@@ -8,6 +8,8 @@
 //! - With the `occt` feature: caps of solid bodies, a picked solid face as the base (also in a
 //!   placed component), which follows its face and, once the face is deleted, keeps the last
 //!   plane with a warning.
+//! - INS-14: that plane is saved in the `.amg` file, survives reopening, and a new pick clears
+//!   it.
 
 #![allow(
     clippy::unwrap_used,
@@ -17,9 +19,10 @@
     reason = "test code"
 )]
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use amg_core::{Dir3, Point3};
+use amg_core::{Dir3, Plane, Point3};
 use amg_doc::{
     BodyChange, BodyChangeKind, BodyGeom, Command, ComponentId, ConstructionId, CreatedId,
     Dependency, Document, EntityRef, Expr, ExprSrc, Feature, FeatureBox, FeatureError, FeatureId,
@@ -462,6 +465,90 @@ fn a_construction_base_follows_a_parameter_edit_and_warns_when_deleted() {
     assert!(has_label_containing(&mut h, "construction plane is gone"));
 }
 
+// ---- saved fallback planes (INS-14) --------------------------------------------------------------
+
+/// A fresh directory for the files of one test.
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("amg-ins14-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Saves the active document to `path` through the app (File ▸ Save).
+fn save_to(h: &mut AppHarness, path: &Path) {
+    let doc = h.app_mut().active_document_mut();
+    doc.path = Some(path.to_path_buf());
+    let id = doc.id;
+    h.app_mut().save_document(id, false, false);
+    h.drive_until_idle();
+    assert!(!h.document().is_dirty(), "saved");
+}
+
+/// The only section record in the file at `path`.
+fn file_record(path: &Path) -> SectionAnalysis {
+    let loaded = amg_doc::load(path).unwrap();
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    analyses(&loaded.design)
+        .into_iter()
+        .next()
+        .expect("one record")
+        .1
+        .unwrap()
+}
+
+/// A new app that opened `path` (File ▸ Open).
+fn reopen(path: &Path) -> AppHarness {
+    let mut h = harness(Document::new("empty"));
+    h.app_mut().open_path(path.to_path_buf());
+    h.drive_until_idle();
+    assert_eq!(h.app().active_document().path.as_deref(), Some(path));
+    h
+}
+
+fn plane_at(z: f64) -> Plane {
+    Plane::from_normal(Point3::new(0.0, 0.0, z), Dir3::Z)
+}
+
+/// A lost reference base loaded from a file cuts at the saved plane (without one, at `last`),
+/// with the warning, and saving again keeps the record. No kernel needed: a whole body is not a
+/// planar reference.
+#[test]
+fn a_lost_base_is_cut_at_the_plane_saved_in_the_file() {
+    let dir = temp_dir("lost");
+    for (tag, saved, z) in [("old", None, 5.0), ("new", Some(plane_at(12.0)), 12.0)] {
+        let mut doc = Document::new(tag);
+        let cube = add(&mut doc, FeatureBox::new(Cube { size: 20 }));
+        let mut a = SectionAnalysis::new(
+            "Section 1",
+            SectionBase::Ref {
+                entity: EntityRef::Body(amg_doc::BodyId {
+                    origin: cube,
+                    slot: 0,
+                }),
+                last: plane_at(5.0),
+            },
+        );
+        a.last_resolved = saved;
+        doc.apply(a.add_command()).unwrap();
+        let path = dir.join(format!("{tag}.amg"));
+        amg_doc::save(&path, &doc.snapshot(), &amg_doc::SaveOptions::default()).unwrap();
+
+        let mut h = reopen(&path);
+        let s = caps_current(&mut h);
+        assert_eq!(plane_z(&h), z, "{tag}");
+        assert!((s.stats[0].area - 400.0).abs() < 1e-9, "{s:?}");
+        assert_eq!(s.warnings.len(), 1, "{s:?}");
+        assert!(s.warnings[0].fallback);
+        assert!(s.warnings[0].message.contains("base face is gone"));
+        assert_eq!(record(&h), a, "opening edits no record");
+        let again = dir.join(format!("{tag}-again.amg"));
+        save_to(&mut h, &again);
+        assert_eq!(file_record(&again), a, "{tag}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---- solids ---------------------------------------------------------------------------------
 
 #[cfg(feature = "occt")]
@@ -668,6 +755,136 @@ mod solid {
         let s = caps_current(&mut h);
         assert!(s.warnings.is_empty(), "{s:?}");
         assert!((plane_z(&h) - 20.5).abs() < 1e-9);
+    }
+
+    /// Waits for the caps and checks the warned fallback cut at `z`.
+    #[track_caller]
+    fn cut_with_a_lost_face(h: &mut AppHarness, z: f64) {
+        let s = caps_current(h);
+        assert!((plane_z(h) - z).abs() < 1e-9, "{}", plane_z(h));
+        assert_eq!(s.warnings.len(), 1, "{s:?}");
+        assert!(s.warnings[0].fallback);
+        assert!(s.warnings[0].message.contains("base face is gone"));
+    }
+
+    #[track_caller]
+    fn last_z(a: &SectionAnalysis) -> f64 {
+        let SectionBase::Ref { last, .. } = &a.base else {
+            panic!("a reference base: {:?}", a.base);
+        };
+        last.origin.z
+    }
+
+    fn edit_first(h: &mut AppHarness) {
+        let key = analyses(h.document().design())[0].0.clone();
+        h.app_mut()
+            .with_cx(|cx| amg_ui::inspect::section::edit(cx, key));
+        h.drive_until_idle();
+        // The new dialog window settles its layout over its first frames (as in `start`).
+        h.kittest().run_steps(2);
+    }
+
+    /// INS-14: the plane of a deleted base face survives save → reopen with its warning; picking
+    /// a face again clears the saved plane.
+    #[test]
+    fn a_deleted_base_face_keeps_its_plane_after_save_and_reopen() {
+        let dir = temp_dir("face");
+        let mut doc = Document::new("saved");
+        amg_features::sketch::link();
+        let (sketch, boss) = slab_with_boss(&mut doc);
+        let slab = BodyId {
+            origin: doc.design().timeline().nodes().nth(1).unwrap().id,
+            slot: 0,
+        };
+        let mut h = harness(doc);
+        look_down(&mut h, 20.0, 15.0, 120.0);
+        start(&mut h);
+        pick_base(&mut h, Point3::new(11.0, 13.0, 16.0));
+        type_offset(&mut h, "-2 mm");
+        click_button(&mut h, "OK");
+        let stored = record(&h);
+        assert_eq!(stored.last_resolved, None);
+
+        // A face that has not moved since OK adds nothing to the file.
+        let unmoved = dir.join("unmoved.amg");
+        save_to(&mut h, &unmoved);
+        assert_eq!(file_record(&unmoved), stored);
+
+        // The face moves, then is deleted with its boss.
+        let higher = extrude_of(h.document(), sketch, "22.5 mm", Some(slab));
+        submit(
+            &mut h,
+            Command::EditFeature {
+                id: boss,
+                feature: higher,
+            },
+        );
+        caps_current(&mut h);
+        submit(&mut h, Command::DeleteFeatures { ids: vec![boss] });
+        cut_with_a_lost_face(&mut h, 20.5);
+        // Deleting the section and undoing that keeps the plane.
+        let key = analyses(h.document().design())[0].0.clone();
+        submit(&mut h, amg_features::inspect::doc::delete_command(key));
+        assert!(layer(&h).planes.is_empty());
+        let id = h.app().active_document().id;
+        h.app_mut().request_undo(id);
+        h.drive_until_idle();
+        cut_with_a_lost_face(&mut h, 20.5);
+
+        let steps = applied(&h);
+        let path = dir.join("deleted.amg");
+        save_to(&mut h, &path);
+        assert_eq!(applied(&h), steps, "saving adds no undo step");
+        assert_eq!(record(&h), stored, "the open record is not edited");
+        let saved = file_record(&path);
+        assert!((last_z(&saved) - 16.0).abs() < 1e-9);
+        let kept = saved.last_resolved.expect("the last resolved plane");
+        assert!((kept.origin.z - 22.5).abs() < 1e-9, "{kept:?}");
+
+        // Reopened: the same plane and warning, also after another save and reopen.
+        let mut h = reopen(&path);
+        cut_with_a_lost_face(&mut h, 20.5);
+        h.run_command(SECTION_STATS_CMD);
+        assert!(has_label_containing(&mut h, "base face is gone"));
+        let again = dir.join("again.amg");
+        save_to(&mut h, &again);
+        assert_eq!(file_record(&again), saved);
+        let mut h = reopen(&again);
+        cut_with_a_lost_face(&mut h, 20.5);
+
+        // OK without a new pick keeps the plane, now as the record's `last`.
+        edit_first(&mut h);
+        assert!((tool(&mut h).gizmo.expect("an arrow").0.z - 20.5).abs() < 1e-9);
+        click_button(&mut h, "OK");
+        let ok = record(&h);
+        assert_eq!(ok.last_resolved, None);
+        assert!((last_z(&ok) - 22.5).abs() < 1e-9);
+        cut_with_a_lost_face(&mut h, 20.5);
+
+        // Picking another face (the slab top) clears the saved plane.
+        let mut h = reopen_copy(&path, &dir.join("repick.amg"));
+        look_down(&mut h, 20.0, 15.0, 120.0);
+        cut_with_a_lost_face(&mut h, 20.5);
+        edit_first(&mut h);
+        let t = pick_base(&mut h, Point3::new(30.0, 20.0, 10.0));
+        assert_eq!(t.draft.last_resolved, None);
+        assert!((last_z(&t.draft) - 10.0).abs() < 1e-9, "{t:?}");
+        click_button(&mut h, "OK");
+        let s = caps_current(&mut h);
+        assert!(s.warnings.is_empty(), "{s:?}");
+        assert!((plane_z(&h) - 8.0).abs() < 1e-9, "{}", plane_z(&h));
+        let repicked = dir.join("repicked.amg");
+        save_to(&mut h, &repicked);
+        let file = file_record(&repicked);
+        assert_eq!(file.last_resolved, None);
+        assert!((last_z(&file) - 10.0).abs() < 1e-9);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A new app on a copy of `path` (so the original stays as saved).
+    fn reopen_copy(path: &Path, copy: &Path) -> AppHarness {
+        std::fs::copy(path, copy).unwrap();
+        reopen(copy)
     }
 
     #[test]

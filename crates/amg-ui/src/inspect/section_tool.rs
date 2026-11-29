@@ -329,8 +329,9 @@ impl SectionTool {
         };
         self.base = match &a.base {
             SectionBase::Origin(o) => BaseChoice::Origin(*o),
-            SectionBase::Free(p) | SectionBase::Ref { last: p, .. } => {
-                self.picked = Some(*p);
+            SectionBase::Free(_) | SectionBase::Ref { .. } => {
+                // A reference starts at its fallback plane (INS-14); `update` then follows it.
+                self.picked = Some(a.base_plane(&|_| None).0);
                 BaseChoice::Picked
             }
         };
@@ -412,6 +413,8 @@ impl SectionTool {
             },
             (BaseChoice::Picked, None) => self.draft.base.clone(),
         };
+        // The draft's base holds the current plane, so a new pick or OK drops the saved one.
+        self.draft.last_resolved = None;
         self.draft.cap_color = match self.color {
             ColorChoice::Body => CapColor::BodyColor,
             ColorChoice::Uniform => CapColor::Uniform(self.uniform),
