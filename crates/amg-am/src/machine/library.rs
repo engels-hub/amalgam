@@ -212,14 +212,14 @@ const MAX_STEM: usize = 100;
 /// Most numbered copies [`MachineLibrary::save_user_new`] tries.
 const MAX_COPIES: u32 = 1000;
 
-fn profile_error(file: &Path, reason: impl std::fmt::Display) -> AmError {
+pub(super) fn profile_error(file: &Path, reason: impl std::fmt::Display) -> AmError {
     AmError::Profile {
         file: file.to_owned(),
         reason: reason.to_string(),
     }
 }
 
-fn user_copy_toml(m: &Machine, stem: &str, path: &Path) -> String {
+pub(super) fn user_copy_toml(m: &Machine, stem: &str, path: &Path) -> String {
     let mut copy = m.clone();
     copy.key = MachineKey(format!("user:{stem}"));
     copy.source = MachineSource::User {

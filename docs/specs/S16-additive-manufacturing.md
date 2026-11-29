@@ -253,7 +253,7 @@ Orca and Prusa get 3MF. Chitubox gets 3MF or STL, decided by the AM-06 check. "E
 The Manufacture workspace (Fusion's "Manufacture → Additive"):
 - **Setup browser:** setups → plates → items, with the machine shown.
 - **Toolbar:**
-  - New Setup (machine picker), Add Bodies, Remove;
+  - New Setup (machine picker), Edit Machine (AM-16), Add Bodies, Remove;
   - Place on Plate (face pick), Drop, Rotate / Move dialog (numeric x, y, rotZ, tilt), Centre;
   - Overhang Analysis (toggle);
   - Auto-Orient (P1), Arrange (P1);
@@ -377,6 +377,16 @@ impl MachineLibrary {
 }
 pub fn machine_from_toml(s: &str) -> Result<Machine, AmError>;
 pub fn machine_to_toml(m: &Machine) -> String;
+// Added in AM-16 (additive): editing a machine and saving it as a user profile.
+pub const MAX_EDIT_MM: f64 = 10_000.0;       // bed size, height, |slicer origin|
+#[derive(Clone, Debug, PartialEq)]
+pub struct MachineEdit { pub bed: BedShape, pub height: f64, pub slicer_origin: DVec2, pub filament_slots: Option<u8> /* FFF */ }
+impl MachineEdit { pub fn of(m: &Machine) -> MachineEdit; }
+impl Machine { pub fn edited(&self, edit: &MachineEdit) -> Result<Machine, AmError>; } // validated copy, same key and source
+/// The user file a save would rewrite: `base` is a profile of `dir` and its file still holds it.
+pub fn profile_to_update(base: &Machine, dir: &Path) -> Option<PathBuf>;
+/// Rewrites that file (atomically), else writes a new copy via `save_user_new`.
+pub fn save_edited_profile(base: &Machine, edited: &Machine, dir: &Path) -> Result<(Machine, PathBuf), AmError>;
 
 // ───────────────────────── amg_am::import (AM-10) ─────────────────────────
 #[derive(Clone, Debug, Default)]
@@ -659,8 +669,8 @@ fn migrate_print_setup(from: u32, v: serde_json::Value) -> Result<serde_json::Va
 
 `amg-ui::am` exposes no API to other crates. It registers commands `am.new_setup`,
 `am.add_bodies`, `am.place_face_down`, `am.drop`, `am.move_rotate`, `am.centre`,
-`am.overhang_toggle`, `am.auto_orient`, `am.arrange`, `am.send_to_slicer` and `am.export_3mf`
-with the UI-02 registry.
+`am.overhang_toggle`, `am.auto_orient`, `am.arrange`, `am.send_to_slicer`, `am.export_3mf`
+and `am.edit_machine` (AM-16) with the UI-02 registry.
 
 **Expected from other specs** (requests, not edits; listed in the refinement report):
 - **S01:** `Design::exts_of_kind(&self, kind: &str) -> impl Iterator<Item = (&ExtKey, &ExtRecord)>`
@@ -721,7 +731,7 @@ Testing).
 | AM-08 | Support preview (tree): support points from AM-02 (overhang sampling + islands), downward merging within the α cone, resin tips + raft, preview mesh + volume/contact count, optional "export with supports" for resin | AM-02, AM-15 | P1 | Todo | On the test set every support point is connected to the plate or part, no branch exceeds α from vertical, and preview supports do not intersect the part (MESH-19 check). Support volume is within 2× of the AM-02 estimate. 100 k-tri model < 3 s. |
 | AM-14 | 3D packing for SLS (voxel height-field first-fit decreasing) | AM-05 | P3 | Todo | 30 random corpus parts in a 150³ volume: no voxel overlap at a 1 mm grid plus spacing, packing density ≥ 15 %, deterministic. |
 | AM-09 | Metal PBF distortion simulation (inherent strain): layer activation on voxel FE, strain calibration per material, distortion field overlay, recoater collision warning | FEM-04, CMP-05, AM-02 | P3 | Todo | Cantilever benchmark (NIST AM-Bench-style geometry) distortion within 15 % of the published value; 1 M voxels < 5 min (vision topopt budget class). |
-| AM-16 | Editable machine settings (owner 2026-11-28): in the machine picker, edit a machine's build volume (x, y, z), bed origin and slot count, saved as a user profile (built-ins stay read-only; editing one saves a copy), so values such as the KCM bed (built-in 220 × 220 vs the owner's Orca preset 200 × 220) can be tweaked | AM-10, AM-11 | P1 | Todo | 1. Editing a built-in machine's bed size saves a user profile copy and the setup uses it; the built-in file is unchanged. 2. Invalid values (≤ 0, non-numeric) are refused in the dialog with a message. 3. The edited profile round-trips through TOML and reloads after restart. 4. The plate scene and out-of-volume check use the edited size. |
+| AM-16 | Editable machine settings (owner 2026-11-28): in the machine picker, edit a machine's build volume (x, y, z), bed origin and slot count, saved as a user profile (built-ins stay read-only; editing one saves a copy), so values such as the KCM bed (built-in 220 × 220 vs the owner's Orca preset 200 × 220) can be tweaked | AM-10, AM-11 | P1 | Review | 1. Editing a built-in machine's bed size saves a user profile copy and the setup uses it; the built-in file is unchanged. 2. Invalid values (≤ 0, non-numeric) are refused in the dialog with a message. 3. The edited profile round-trips through TOML and reloads after restart. 4. The plate scene and out-of-volume check use the edited size. |
 
 Phase placement for the new and re-scoped WPs is proposed in the Refinement log. The roadmap
 is not edited here.
@@ -1264,6 +1274,39 @@ Status `Review`. Done-when 1-5 are met; evidence in `D:/coding/amalgam-handoff/A
 ### 2026-11-28 - Owner decisions (machine settings)
 - The KCM bed size differs between the built-in profile (220 x 220) and the owner's Orca preset (200 x 220). The owner wants it to be a setting that can be tweaked rather than a fixed choice: new WP **AM-16** (editable build volume, bed origin and slots in the machine picker, saved as a user profile), P1, Phase 2. The built-in stays 220 x 220 until then.
 
+### 2026-11-28 - AM-16 editable machine settings
+Status `Review`. Done-when 1-4 each have an `egui_kittest` test in
+`crates/amg-ui/tests/am_machine_edit.rs`; validation and round trip also have unit tests in
+`crates/amg-am/tests/machine_edit.rs`. Evidence in `D:/coding/amalgam-handoff/AM-16.md`.
+- **Landed:** `amg-am::machine` (`edit.rs`: `MachineEdit`, `Machine::edited`, `MAX_EDIT_MM`,
+  `profile_to_update`, `save_edited_profile`); `amg-ui::am` (`machine_edit.rs`: `MachineEditor`,
+  `EditMachineDialog`, command `am.edit_machine` in the Setup group; "Edit Machine Settings…" in
+  the New Setup picker; `AmLayer::drawn_volume`). No framework change, no new dependency.
+- **Behaviour:**
+  - Fields: bed X and Y (a round bed: diameter), height, bed origin X and Y
+    (`BuildVolume::slicer_origin`), filament slots (FFF only). They are text fields; while one is
+    invalid, OK is disabled and the reason is shown. Sizes must be > 0 and at most 10 000 mm (the
+    plate grid is drawn every 10 mm), the origin within ±10 000 mm (zero and negative are valid),
+    slots at least the nozzle count and at most 255.
+  - Built-in and imported machines are saved as a new copy through AM-10's `save_user_new`
+    (never replaces a file). A user profile is rewritten in place if its file still holds the
+    machine being edited; if it changed, is gone or is outside the machine folder, a new copy is
+    written. OK without a change writes nothing.
+  - From the picker, the saved copy becomes the selected machine. From `am.edit_machine`, the
+    active setup's machine snapshot is replaced in one undo entry, so the plate scene and fit
+    check follow at once. Undo restores the snapshot; the profile file stays.
+- **Deviations / choices:**
+  1. `am.edit_machine` (active setup) goes beyond the picker in the WP row: setups hold a machine
+     snapshot (Decision 3), so without it an existing setup could not use the edited size.
+  2. Item placements are not moved when the bed changes; items that no longer fit turn red.
+  3. In `am.edit_machine` the slot count cannot go below a slot a plate item uses.
+  4. A shaped (polygon) bed outline cannot be edited; its height, origin and slots can. Keep-out
+     areas are kept unchanged.
+  5. Rewriting a user profile writes the normal TOML form, so hand-written comments are lost.
+  6. The copy keeps the machine's name; the picker tells them apart by "(built-in)" / "(user)".
+- **Leftovers (no new WPs):** renaming a profile, editing keep-out areas and "Update machine from
+  library" for existing setups.
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -1323,3 +1366,9 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
 - No `amg-render` change. The per-face class buffer is requested under S10 Interface changes
   (2026-11-23, AM-12).
 - New command `am.overhang_settings` (Overhang Settings…) next to the Interfaces list.
+
+### 2026-11-28: from AM-16 (editable machine settings)
+- Additive in `amg-am::machine`: `MachineEdit`, `Machine::edited`, `MAX_EDIT_MM`,
+  `profile_to_update`, `save_edited_profile` (see Interfaces).
+- No change to `amg-features::am`, no `amg-ui` framework change and no new dependency.
+- New command `am.edit_machine` (Edit Machine…).

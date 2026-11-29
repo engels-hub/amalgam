@@ -22,6 +22,10 @@
 //!   folder, with "Save as User Profile" (AM-10) for the selected machine), Add Bodies, Move/Rotate (numeric x, y, elevation, rotate Z, tilt X/Y with a live
 //!   preview) and Manufacture Settings ([`settings::SettingsDialog`]: slicer path, hand-off
 //!   folder, user machine folder).
+//! - **Edit Machine** (AM-16, [`machine_edit`]): build volume, bed origin and filament slots,
+//!   saved as a user profile (built-ins stay read-only). From the New Setup picker ("Edit
+//!   Machine Settings…") or, for the active setup, the `am.edit_machine` command, which also
+//!   replaces the setup's machine snapshot so the plate scene and fit check follow.
 //! - **Place on Plate** ([`tools::PlaceOnPlateTool`]) picks a face; the face-down rotation runs
 //!   as a job. **Send to Slicer** and **Export 3MF** run AM-06's export (and launch) as
 //!   `amg-jobs` jobs ([`output`]).
@@ -36,6 +40,7 @@
 pub mod browser;
 pub mod dialogs;
 pub mod layer;
+pub mod machine_edit;
 pub mod output;
 pub mod overhang;
 pub mod settings;
@@ -64,9 +69,11 @@ use amg_doc::EntityRef;
 
 pub use browser::SetupBrowser;
 pub use dialogs::{
-    AddBodiesDialog, MoveRotateDialog, NewSetupDialog, OverhangSettingsDialog, SAVE_AS_USER_PROFILE,
+    AddBodiesDialog, EDIT_MACHINE_SETTINGS, MoveRotateDialog, NewSetupDialog,
+    OverhangSettingsDialog, SAVE_AS_USER_PROFILE,
 };
 pub use layer::{AmLayer, ItemStatus, fit_message};
+pub use machine_edit::{EDIT_MACHINE_TITLE, EditMachineDialog, MachineEditor, MachineFields};
 pub use settings::{AmSettings, SettingsDialog};
 pub use tools::PlaceOnPlateTool;
 
@@ -90,6 +97,8 @@ pub const GROUP_OUTPUT: GroupId = GroupId("am.additive.output");
 
 /// New Setup (machine picker).
 pub const NEW_SETUP: CmdId = CmdId("am.new_setup");
+/// Edit Machine: build volume, bed origin and slots of the active setup's machine (AM-16).
+pub const EDIT_MACHINE: CmdId = CmdId("am.edit_machine");
 /// Add Bodies to the active plate.
 pub const ADD_BODIES: CmdId = CmdId("am.add_bodies");
 /// Remove the selected items from the active plate.
@@ -329,6 +338,13 @@ fn run_new_setup(cx: &mut AppCx<'_>) {
     cx.open_dialog(Box::new(d));
 }
 
+fn run_edit_machine(cx: &mut AppCx<'_>) {
+    match EditMachineDialog::new(cx) {
+        Ok(d) => cx.open_dialog(Box::new(d)),
+        Err(why) => cx.notify(Notification::info("Edit Machine", why)),
+    }
+}
+
 fn run_add_bodies(cx: &mut AppCx<'_>) {
     let Some((key, s)) = current_setup(cx) else {
         cx.notify(Notification::info(
@@ -487,6 +503,23 @@ fn commands() -> Vec<Cmd> {
             pinned: true,
             action: CmdAction::Run(run_new_setup),
             enabler: Enabler::Always,
+        },
+        Cmd {
+            id: EDIT_MACHINE,
+            icon: crate::icons::ids::PRINTER,
+            label: "Edit Machine…",
+            tooltip: "Change the build volume, bed origin and filament slots of the setup's machine (saved as a user profile)",
+            keywords: &[
+                "bed size",
+                "build volume",
+                "bed origin",
+                "filament slots",
+                "machine profile",
+            ],
+            group: GROUP_SETUP,
+            pinned: false,
+            action: CmdAction::Run(run_edit_machine),
+            enabler: Enabler::When(has_setup),
         },
         Cmd {
             id: ADD_BODIES,

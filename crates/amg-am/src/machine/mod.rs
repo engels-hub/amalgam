@@ -6,6 +6,7 @@
 //! paths). TOML goes through the `toml` crate with serde: machine files are tiny, so the
 //! custom fast-path reader of `amg-materials` is not needed here.
 
+mod edit;
 mod library;
 mod volume;
 
@@ -13,6 +14,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+pub use edit::{MAX_EDIT_MM, MachineEdit, profile_to_update, save_edited_profile};
 pub use library::{LoadWarning, MachineLibrary, machine_from_toml, machine_to_toml};
 pub use volume::{BedShape, BuildVolume};
 

@@ -232,6 +232,11 @@ impl AmLayer {
         self.settings_preview.as_ref()
     }
 
+    /// The build volume of the plate geometry drawn last (`None` before the first drawing).
+    pub fn drawn_volume(&self) -> Option<&BuildVolume> {
+        self.geometry.as_ref().map(|(v, _)| v)
+    }
+
     /// Fit-check jobs finished so far.
     pub fn checks(&self) -> u64 {
         self.checks
