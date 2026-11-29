@@ -1040,9 +1040,20 @@ cases in `amg-features/tests/tnp.rs`. Both are CI-gated, and DOC-13 must finish 
     "entity":  { "kind": "Edge", "class": "Line", "centroid": [x,y,z], "measure": m },
     "body":    { "origin": "$e1", "slot": 0 },       // optional
     "intended": null                                 // Error cases: the entity the user meant, or null
-  }
+  },
+  "expect_doc13": { /* same shape as "expect" */ }   // optional: DOC-13 checks this instead
 }
 ```
+**Per-phase expectation.** `expect` is what the DOC-06 harness checks, always. A case may add
+`expect_doc13` (one object or an array, as `expect`) where the S04 feature is specified to behave
+differently from the lane-E test feature; the DOC-13 harness then checks it **instead of**
+`expect`. Without it DOC-13 checks `expect`. An `expect_doc13` object may list
+`"entities": [ {kind, class, centroid, measure}, … ]` instead of `entity`: the record must resolve
+to exactly these entities (the pieces of an expanded set member), in any order, each passing the
+entity check below. Only the DOC-13 harness reads `entities`; a quiet `Ok` that fails it is a
+silent wrong, and it doesn't enter the naive baseline (which needs `expect.entity`). Only TNP-04
+uses either field (DOC-16).
+
 **Commands** are serialized S01 `Command`s (externally tagged serde), wrapped as
 `{ "bind": "name", "cmd": { … } }`. The harness expands these placeholders and macros:
 - `"$root"` is the root `ComponentId`. `"$name"` is the id created by the command bound to
@@ -1141,7 +1152,7 @@ The fillet command template used below (radius `R`, pick `P`):
 | TNP-01 | DOC-06 | no | dimension edit | Ok Exact |
 | TNP-02 | DOC-06 | no (lane-E: **yes**) | profile gains a vertex | Ok Exact |
 | TNP-03 | DOC-06 | **yes** | profile loses a vertex | Ok Exact |
-| TNP-04 | DOC-06 | — | inserted split, symmetric | Error Ambiguous |
+| TNP-04 | DOC-06 | — | inserted split, symmetric | Error Ambiguous (DOC-13: Warning NewSplit, both pieces) |
 | TNP-05 | DOC-06 | **yes** | inserted split, asymmetric | Warning NewSplit |
 | TNP-06 | DOC-06 | no | seen split, dimension edit | Ok Exact |
 | TNP-07 | DOC-06 | no | seen split, pieces swap order | Warning IndexDrift |
@@ -1212,12 +1223,15 @@ After the edit the polygon is the triangle 1 (0,0), 3 (100,60), 4 (0,60).
 
 **TNP-04: a centred notch inserted upstream splits the filleted edge symmetrically.**
 The notch removes x 45..55, y 0..10, z 30..40, leaving two 45 mm pieces equidistant from the
-picked centroid. Ratio 1.0 → Ambiguous.
+picked centroid. Ratio 1.0 → Ambiguous under `AllOrError` (the test fillet). The S04 fillet uses
+`DropMissing`, which expands the member to both pieces with `NewSplit` (QUESTIONS #44), recorded
+as `expect_doc13`.
 ```json
 {"id":"TNP-04","phase":"DOC-06","naive_index_breaks":false,"base":"B1",
  "script":[{"bind":"fil","cmd":{"AddFeature":{"at":null,"feature":{"kind":"test.brep_fillet","v":1,"data":{"body":{"origin":"$box","slot":0},"edges":[{"$pick":{"kind":"Edge","near":[50,0,40],"class":"Line"}}],"radius":3}},"context":"$root","name":null}}}],
  "edit":[{"bind":"notch","cmd":{"AddFeature":{"at":"$index_of:fil","feature":{"kind":"test.brep_prism","v":1,"data":{"points":[[41,45,-10],[42,55,-10],[43,55,10],[44,45,10]],"z0":30,"height":20,"op":"Cut","target":{"origin":"$box","slot":0}}},"context":"$root","name":null}}}],
- "expect":{"subject":{"feature":"$fil","ref":0},"outcome":"Error","error":"Ambiguous","intended":null}}
+ "expect":{"subject":{"feature":"$fil","ref":0},"outcome":"Error","error":"Ambiguous","intended":null},
+ "expect_doc13":{"subject":{"feature":"$fil","ref":0},"health":"Warning","outcome":"Warning","quality":"Disambiguated","warning":"NewSplit","entities":[{"kind":"Edge","class":"Line","centroid":[22.5,0,40],"measure":45},{"kind":"Edge","class":"Line","centroid":[77.5,0,40],"measure":45}]}}
 ```
 
 **TNP-05: an off-centre notch (x 20..30) leaves pieces of 20 mm and 70 mm.**

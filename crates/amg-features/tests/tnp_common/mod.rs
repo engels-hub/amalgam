@@ -1183,6 +1183,48 @@ mod run {
                     (Some(w), None) => failures.push(format!("no warning, expected {w}")),
                     _ => {}
                 }
+                if let Some(list) = exp.get("entities").and_then(Value::as_array) {
+                    // A set member expanded to several split pieces: exactly these, any order.
+                    let mut left: Vec<GeomFingerprint> = rec
+                        .current
+                        .iter()
+                        .filter_map(|r| match r {
+                            EntityRef::Topo(t) => t.fingerprint.clone(),
+                            _ => None,
+                        })
+                        .collect();
+                    for fp in &left {
+                        let c = fp.centroid;
+                        summary = format!(
+                            "{summary} @ {} ({:.4}, {:.4}, {:.4}) m {:.4}",
+                            class_name(fp),
+                            c.x,
+                            c.y,
+                            c.z,
+                            fp.measure
+                        );
+                    }
+                    if v.len() != list.len() || left.len() != list.len() {
+                        entity_wrong = true;
+                        failures.push(format!(
+                            "{} entities ({} fingerprints), expected {}",
+                            v.len(),
+                            left.len(),
+                            list.len()
+                        ));
+                    }
+                    for e in list {
+                        match left.iter().position(|fp| entity_ok(e, fp).is_ok()) {
+                            Some(i) => {
+                                left.remove(i);
+                            }
+                            None => {
+                                entity_wrong = true;
+                                failures.push(format!("no chosen entity matches {e}"));
+                            }
+                        }
+                    }
+                }
                 if let Some(e) = exp.get("entity") {
                     let fp = match rec.current.first() {
                         Some(EntityRef::Topo(t)) => t.fingerprint.clone(),
@@ -1367,7 +1409,8 @@ mod run {
         }
         let eval = run.eval_at(None);
         run.assert_s04_only();
-        let exps: Vec<Value> = match &case["expect"] {
+        // `expect_doc13` replaces `expect` where S04 behaves differently (note §11.2).
+        let exps: Vec<Value> = match case.get("expect_doc13").unwrap_or(&case["expect"]) {
             Value::Array(a) => a.clone(),
             e => vec![e.clone()],
         };

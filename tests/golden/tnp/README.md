@@ -56,6 +56,16 @@ measurement differs keeps that in `naive_index_breaks_doc06` (TNP-02: the test p
 every index when a vertex is inserted at the start of its point list; the sketch region's
 edge order does not change).
 
+## Per-phase expectation (`expect_doc13`)
+
+A case may carry `expect_doc13` (same shape as `expect`, note §11.2). The DOC-13 harness checks
+it instead of `expect`; the DOC-06 harness always checks `expect`. Only TNP-04 has one: the S04
+fillet resolves its edges with `DropMissing`, so the symmetric split ends in Warning `NewSplit`
+with both 45 mm pieces (QUESTIONS #44), while the test fillet's `AllOrError` gives Error
+`Ambiguous`. Its `entities` list means "exactly these resolved entities, in any order"; only
+the DOC-13 harness reads `entities`, and such an expectation is not counted in the naive
+baseline.
+
 ## Macros (note §11.2)
 
 `$root`, `$name`, `$index_of:name`, `$pick`, `accept`, `saveload`, `patch` as in the note, and the
