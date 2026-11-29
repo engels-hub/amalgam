@@ -109,7 +109,7 @@ impl ThemeTokens {
             dof_full: Color32::from_rgb(20, 20, 20),
             dof_over: Color32::from_rgb(210, 30, 30),
             construction: Color32::from_rgb(220, 120, 20),
-            grid: Color32::from_rgb(196, 200, 206),
+            grid: Color32::from_rgb(166, 172, 182),
             background_top: Color32::from_rgb(255, 255, 255),
             background_bottom: Color32::from_rgb(196, 204, 214),
         }

@@ -680,7 +680,7 @@ pub mod egui_glue {
 | RND-14 | Large-mesh scaling: meshopt clusters (≤ 128 tris) built in the upload job, GPU cluster frustum/back-face-cone culling + multi-draw-indirect (fallback: per-cluster CPU culling), buffer chunking beyond `max_buffer_size`, optional LOD (meshopt simplify) for distant instances | RND-02, RND-03 | P2 | Todo | 1. A 20 M-tri mesh orbits at GPU p99 ≤ 12 ms (2560×1440, 4× MSAA, owner GPU). 2. No regression > 5 % on the 5 M bench. 3. Picking is still exact (RND-04 tests pass on clustered meshes). |
 | RND-15 | View cube hover feedback (owner 2026-11-29, Fusion-style): the face, edge or corner of the view cube under the cursor is highlighted before clicking, and the cursor shows it is clickable | RND-11 | P1 | Todo | 1. Hovering each of the 26 regions (6 faces, 12 edges, 8 corners) highlights exactly that region (pick test over sampled cursor positions). 2. Clicking a highlighted region goes to that view, as today. |
 | RND-16 | Navigation tool state (owner 2026-11-29): the Orbit, Pan and Zoom buttons in the nav bar show whether their mode is active (selected style while the mode is on, plain when off), and toggling a mode from the keyboard or mouse updates them | RND-11 | P1 | Todo | 1. Each button is drawn selected exactly while its mode is active (test over the three modes and Esc). 2. The state is visible in both themes. |
-| RND-17 | Ground grid (owner 2026-11-29, Fusion-style): an adaptive grid on the ground plane (XY, or the up-axis plane) in every workspace, fading with distance, with major/minor lines from the view scale, behind geometry; toggled in the nav bar and remembered per user | RND-07 | P1 | Todo | 1. The grid shows by default in an empty design and with bodies, is drawn behind geometry and does not take picks. 2. Line spacing adapts with zoom (test over 3 zoom levels: 1, 10, 100 mm majors). 3. The toggle hides and shows it; the setting survives a restart. 4. The viewport frame budget (S10) is still met with the grid on. |
+| RND-17 | Ground grid (owner 2026-11-29, Fusion-style): an adaptive grid on the ground plane (XY, or the up-axis plane) in every workspace, fading with distance, with major/minor lines from the view scale, behind geometry; toggled in the nav bar and remembered per user | RND-07 | P1 | Review | 1. The grid shows by default in an empty design and with bodies, is drawn behind geometry and does not take picks. 2. Line spacing adapts with zoom (test over 3 zoom levels: 1, 10, 100 mm majors). 3. The toggle hides and shows it; the setting survives a restart. 4. The viewport frame budget (S10) is still met with the grid on. |
 
 **Notes on the table:**
 - RND-01's dependency is **FND-09**, the shared `Gpu` (repointed from FND-04, as agreed in the
@@ -1965,7 +1965,70 @@ repaints; the toggle is a viewport button, not a command or preference.
 ### 2026-11-29 - Owner UI feedback (first hands-on test)
 - New WPs: **RND-15** view cube hover highlight (Fusion-style), **RND-16** Orbit/Pan/Zoom buttons show their active state, **RND-17** ground grid in every workspace (today the grid is drawn only in sketch mode). See S11 log of the same date.
 
+### 2026-11-29 - RND-17 ground grid
+
+*Landed (status `Review`):*
+- **`amg-render`.** New module `ground_grid.rs` and `shaders/ground_grid.wgsl`: one full-screen
+  pass per view into the final image, after the final copy and **before** the overlays, so overlay
+  axes (CON-05), sketch curves and gizmos lie over its lines. `ViewStyle::{ground_grid,
+  ground_grid_color}` (off by default, so headless renders and existing tests are unchanged). Each
+  pixel's ray is intersected with the plane z = 0 and compared with the scene depth (sample 0):
+  geometry in front **or coplanar** (within one pixel of depth slope) hides the grid; geometry
+  below the plane is crossed by its lines. Nothing is tessellated, so the orthographic clip range
+  fitted to the scene does not cut the grid. No pick pipeline. Timed as `ground grid`.
+- **Spacing.** `ground_grid_spacing(mm_per_px)` (view scale = pixel size at the camera target):
+  powers of ten, minor lines 5-50 px apart, every tenth major (0.01 / 0.1 / 1 mm per px give 1 /
+  10 / 100 mm majors). Over the lowest 30 % of a level the minor lines fade out and the next ones
+  turn from major into minor, so a level change is continuous. Lines denser than 2-5 px fade out
+  per pixel. Fading with distance from the middle of the view (full up to 1.5 half diagonals, gone
+  at 6) and at grazing angles (cosine 0.02-0.25). Plane coordinates are relative to a snapped
+  offset for f32 precision far from the origin.
+- **Nav bar and prefs.** `egui_glue::nav_bar` has a "Grid" toggle (selected while on) emitting
+  `CameraAction::SetGroundGrid`. `amg-ui::viewport::RenderViewport` draws the grid in the theme's
+  grid colour, handles the toggle and remembers it through the new `amg-ui::view_prefs`
+  (`view-prefs.json` in the user's config folder, default on; `amg-app` passes the path). The
+  viewport is shared by all workspaces, so the grid shows in each. The light theme's `grid` token
+  is darker (166, 172, 182; it had no other user), as the old value was barely visible.
+- **Bench** `benches/ground_grid.rs` (new, `harness = false`).
+
+*Evidence (RTX 5060 Ti, DX12):*
+1. Default, depth, picks: `gpu_ground_grid_shows_and_lies_behind_geometry` (1x and 4x,
+   perspective and orthographic: grid in an empty scene; 0 pixels changed inside a floor above or
+   on the plane, lines over one below it), `gpu_ground_grid_is_never_picked` (20 grid pixels, all
+   pick filters: no hit; the body still picks), `amg-ui` `tests/viewport_grid.rs`
+   `gpu_ground_grid_is_on_by_default_empty_and_with_a_body` (dark and light, empty and with a
+   body), `gpu_overlays_are_drawn_over_the_ground_grid`.
+2. Spacing: `spacing_follows_the_view_scale_in_powers_of_ten` and
+   `gpu_ground_grid_spacing_adapts_at_three_zoom_levels` (top views at 0.01 / 0.1 / 1 mm per px:
+   majors every 100 px, lines every 10 px, 1x and 4x).
+3. Toggle and restart: `gpu_grid_toggle_hides_and_shows_and_survives_a_restart`,
+   `view_prefs::tests::the_grid_setting_round_trips_and_defaults_to_on`.
+4. Budget (`AMG_STRICT_TIMING=1 cargo bench -p amg-render --bench ground_grid`: 2560x1440, 4x
+   MSAA, 5 M tris + 100 k edge segments, 600-frame orbit): grid pass GPU p50 0.062 ms, p99
+   0.237 ms; frame GPU p99 2.049 -> 2.186 ms without / with the grid (budget 12 ms), wall p99
+   3.650 -> 3.900 ms (budget 16.6 ms), `encode` CPU p50 0.107 -> 0.126 ms.
+
+*Deviations and limits:*
+- The grid is always the XY plane: `Camera` has no up-axis (its `up` is the view's up).
+- Not the RND-07 overlay grid (`OverlayList::grid`, still used by sketch mode): it has no
+  distance or angle fade and is cut by the orthographic clip range.
+- The scene depth test uses MSAA sample 0, so the grid's edge against geometry is not
+  antialiased (as for overlays).
+- The grid adds a sampleable depth target to the view (as overlays and silhouettes do).
+- No existing snapshot or golden image changed.
+
+*Leftovers:* in sketch mode on the XY plane both the sketch grid and the ground grid are drawn
+(S11 / lane A may hide one); the toggle is a nav-bar button, not a command or shortcut.
+
 ## Interface changes
+
+### 2026-11-29: RND-17 (additive, lane D only)
+No other lane's code changes. `amg-render`: `ViewStyle::{ground_grid, ground_grid_color}`,
+`CameraAction::SetGroundGrid(bool)` (returned by `apply_camera_action` for the shell, like
+`SetVisualStyle`), `ground_grid_spacing`, `GroundGridSpacing`, `GROUND_GRID_MIN_PX`; GPU pass name
+`ground grid`. `amg-ui`: module `view_prefs` (`ViewPrefs`, `default_view_prefs_path`),
+`RenderViewport::{with_prefs_path, ground_grid_shown, show_ground_grid}`, light `ThemeTokens::grid`
+darker. `amg-app`: passes the preferences path to the viewport.
 
 ### 2026-11-28: RND-13 (additive, lane D only)
 No other lane's code changes. `amg-render`: `Renderer::{capture_errors, error_log, vram_usage,

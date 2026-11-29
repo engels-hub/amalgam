@@ -75,6 +75,7 @@ mod colormap_data;
 mod cull;
 mod diagnostics;
 mod error;
+mod ground_grid;
 mod highlight;
 mod lines;
 pub mod nav;
@@ -103,6 +104,7 @@ pub use analysis::{
 pub use camera::{Camera, CameraUniform, DepthRange, Projection};
 pub use diagnostics::{Diagnostics, GpuErrorLog, SceneVram, VramUsage};
 pub use error::RenderError;
+pub use ground_grid::{GROUND_GRID_MIN_PX, GroundGridSpacing, ground_grid_spacing};
 pub use highlight::{HighlightItem, HighlightLayer, Range32};
 pub use lines::{
     DepthMode, EdgeData, GpuEdges, GpuPoints, HIDDEN_ALPHA, HIDDEN_DASH_PX, LineStyle, PointData,

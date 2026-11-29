@@ -7,16 +7,25 @@
 //! view; it also draws the view cube and the nav bar and hands their [`CameraAction`]s to the
 //! router, and supplies a [`GpuPickService`] for its view.
 //!
+//! RND-17: [`RenderViewport`] draws the ground grid (on unless the user turned it off) in the
+//! theme's grid colour; the nav bar's "Grid" toggle is remembered in the user's view
+//! preferences ([`crate::view_prefs`]).
+//!
 //! RND-13: after a device loss only the renderer's placeholder is drawn (no view widgets), and a
 //! "Stats" toggle in the top-left corner shows the diagnostics overlay (off by default).
 
 use amg_render::egui_glue::{self, CameraAction, Viewport};
 use amg_render::{Background, Camera, ViewId};
 use egui_wgpu::RenderState;
+use std::path::PathBuf;
 
 use crate::app::DocTabId;
 use crate::pick::{GpuPickService, PickService};
 use crate::theme::ThemeTokens;
+use crate::view_prefs::ViewPrefs;
+
+/// Nominal width of the nav bar, points.
+const NAV_BAR_PT: f32 = 410.0;
 
 /// What the shell hands the viewport backend each frame.
 #[derive(Debug)]
@@ -107,6 +116,10 @@ pub struct RenderViewport {
     lost: bool,
     /// The diagnostics overlay is shown (RND-13).
     diagnostics: bool,
+    /// The user's view preferences (RND-17: the ground grid).
+    prefs: ViewPrefs,
+    /// Where `prefs` is saved (`None`: not remembered).
+    prefs_path: Option<PathBuf>,
     actions: Vec<CameraAction>,
     exclusions: Vec<egui::Rect>,
 }
@@ -130,8 +143,38 @@ impl RenderViewport {
             background: None,
             lost: false,
             diagnostics: false,
+            prefs: ViewPrefs::default(),
+            prefs_path: None,
             actions: Vec::new(),
             exclusions: Vec::new(),
+        }
+    }
+
+    /// Remembers the view preferences in `path` (RND-17): loads them now (a missing or damaged
+    /// file gives the defaults) and saves every change. `None` keeps them in memory only.
+    #[must_use]
+    pub fn with_prefs_path(mut self, path: Option<PathBuf>) -> RenderViewport {
+        self.prefs = path.as_deref().map(ViewPrefs::load).unwrap_or_default();
+        self.prefs_path = path;
+        self
+    }
+
+    /// Whether the ground grid is drawn.
+    pub fn ground_grid_shown(&self) -> bool {
+        self.prefs.ground_grid
+    }
+
+    /// Shows or hides the ground grid and remembers the choice (the nav bar's "Grid" toggle
+    /// does the same).
+    pub fn show_ground_grid(&mut self, shown: bool) {
+        if self.prefs.ground_grid == shown {
+            return;
+        }
+        self.prefs.ground_grid = shown;
+        if let Some(path) = &self.prefs_path
+            && let Err(e) = self.prefs.save(path)
+        {
+            tracing::warn!("cannot save {}: {e}", path.display());
         }
     }
 
@@ -206,6 +249,8 @@ impl ViewportBackend for RenderViewport {
         let view = self.view;
         let camera = *frame.camera;
         let ppp = ui.ctx().pixels_per_point();
+        let grid = self.prefs.ground_grid;
+        let grid_color = egui::Rgba::from(frame.tokens.grid);
         // A short write lock on egui's renderer: the camera of this frame, the cube layout and
         // (on theme change) the background.
         let style = egui_glue::with_renderer(&self.rs, |r| {
@@ -216,6 +261,8 @@ impl ViewportBackend for RenderViewport {
             if set_bg {
                 v.style.background = Background::Solid(bg);
             }
+            v.style.ground_grid = grid;
+            v.style.ground_grid_color = [grid_color.r(), grid_color.g(), grid_color.b()];
             let style = v.style;
             // The tool's immediate-mode overlays (INS-08): replaced every frame.
             r.scene_mut().begin_overlays().clone_from(frame.overlays);
@@ -250,11 +297,13 @@ impl ViewportBackend for RenderViewport {
         if let Some(style) = style {
             let bar = egui::Rect::from_center_size(
                 egui::pos2(out.rect.center().x, out.rect.bottom() - 18.0),
-                egui::vec2(360.0, 28.0),
+                egui::vec2(NAV_BAR_PT, 28.0),
             );
-            self.exclusions.push(bar);
             let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar));
-            match egui_glue::nav_bar(&mut bar_ui, &style, &camera) {
+            let action = egui_glue::nav_bar(&mut bar_ui, &style, &camera);
+            // The bar can be wider than its nominal rectangle (long style names).
+            self.exclusions.push(bar.union(bar_ui.min_rect()));
+            match action {
                 // The visual style belongs to the view, not the camera: applied here.
                 Some(CameraAction::SetVisualStyle(vs)) => {
                     egui_glue::with_renderer(&self.rs, |r| {
@@ -262,6 +311,11 @@ impl ViewportBackend for RenderViewport {
                             v.style.visual = vs;
                         }
                     });
+                }
+                // So does the ground grid, which the user's preferences remember.
+                Some(CameraAction::SetGroundGrid(shown)) => {
+                    self.show_ground_grid(shown);
+                    ui.ctx().request_repaint();
                 }
                 Some(a) => self.actions.push(a),
                 None => {}
