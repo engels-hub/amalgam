@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol18_spline_center (S04 SOL-18). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000000001
+
+[metrics]
+volume = 451.34757272632316
+area = 1012.9646599839302
+faces = 8
+edges = 18
+vertices = 12
+bbox_min = [-0.0000001, -4.714266824513427, -0.0000001]
+bbox_max = [40.28959212030746, 4.500000672041173, 10.0000001]

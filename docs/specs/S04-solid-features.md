@@ -2018,3 +2018,13 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
 
 ### 2026-11-28 - Owner: SOL-29 budget miss accepted (lane C)
 - The owner accepted the SOL-29 miss (`budget/sol-recompute-50` median 666 ms vs < 500 ms, measured on a shared, never-idle machine; booleans after blends dominate) and marked SOL-29 Done. Follow-up for later: **SOL-30** (idle re-measure, faster booleans after blends; depends on KH-21), P2.
+
+### 2026-11-28 - Note from S02 BREP-19 (lane A): thin-wall volumes
+- `mass_props` now integrates the ellipse and spline thin walls exactly (S02 log, BREP-19): the
+  linear extrusions of B-spline offset curves were integrated as one span by OCCT (the 15 × 9
+  ellipse wall read 740.13 for 765.81). Plain extrusions of sketch splines were 1.9 % low for the
+  same reason and are fixed too.
+- `tests/solid_thin/occt.rs` `dw4_spline_and_ellipse_walls_keep_their_names` (lane C's test,
+  minimal additive change) now checks the centred walls' volume against L·t·h within 1e-6
+  (ellipse 3.8e-11, spline 2.9e-11). It also compares them with the new goldens
+  `tests/golden/solid/sol18_{ellipse,spline}_center.toml` (rel 1e-9). The cap-area check stays.

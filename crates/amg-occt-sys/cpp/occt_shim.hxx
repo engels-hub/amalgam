@@ -483,7 +483,9 @@ std::unique_ptr<OcOp> split_faces_op(const OcShape &shape, const OcIndex &index,
 
 // -- measurement queries (BREP-09), implemented in occt_query.cpp --
 
-// CATEGORY: R (BRepGProp with an adaptive relative error bound; the shape is only read)
+// CATEGORY: R (BRepGProp with an adaptive relative error bound; the shape is only read. Faces
+// on knotted non-B-spline surfaces are integrated on a BRepBuilderAPI_NurbsConvert of a copy of
+// the face, BREP-19)
 OcMassProps mass_props(const OcShape &shape, const OcIndex &index, double eps);
 
 // CATEGORY: R (BRepClass3d_SolidClassifier per solid of the index; only reads the solids)

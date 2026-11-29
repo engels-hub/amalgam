@@ -935,7 +935,9 @@ pub mod ffi {
         // -- measurement queries (BREP-09), implemented in occt_query.cpp --
 
         /// Volume (over the closed shells), area, centroid and inertia about the centroid by
-        /// adaptive `BRepGProp` integration to the relative error bound `eps`.
+        /// adaptive `BRepGProp` integration to the relative error bound `eps`. Shapes with a
+        /// face on a non-B-spline surface that has knots (a linear extrusion of a B-spline
+        /// curve) are integrated face by face, those faces on a B-spline copy (BREP-19).
         fn mass_props(shape: &OcShape, index: &OcIndex, eps: f64) -> Result<OcMassProps>;
         /// 0 inside some solid of the index, 1 outside all, 2 on a boundary within `tol`.
         /// Raises for a shape without solids.

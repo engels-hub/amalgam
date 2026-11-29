@@ -756,10 +756,18 @@ fn dw4_spline_and_ellipse_walls_keep_their_names() {
             FeatureBox::new(thin_extrude(refs.clone(), 1.0, ThinSide::Center)),
         );
         let shape = solid(&doc, f);
-        // The centred wall of a smooth chain has its thickness times the chain's length.
-        // Checked on the caps' area: `mass_props` integrates the volume of solids with
-        // free-form faces only roughly (3 % off on the closed ellipse wall).
+        // The centred wall of a smooth chain has its thickness times the chain's length, on
+        // the volume (S02 BREP-19 fixed `mass_props` here: the ellipse wall read 3.4 % low)
+        // and on the caps' area.
         let length = chain_length(&doc, &refs);
+        let volume = kernel().mass_props(&shape).unwrap().volume;
+        println!(
+            "{what}: volume {volume:.9}, L·t·h {:.9}, rel {:.2e}",
+            length * H,
+            (volume - length * H).abs() / (length * H)
+        );
+        assert_rel(volume, length * H, 1e-6);
+        golden(&format!("{what}_center"), &shape);
         let caps: Vec<f64> = (0..faces(&shape))
             .filter(|i| {
                 let g = kernel()
