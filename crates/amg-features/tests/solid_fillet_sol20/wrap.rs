@@ -136,6 +136,18 @@ impl BrepKernel for Wrap {
         opts: &BoolOpts,
         ctx: &JobCtx,
     ) -> KResult<OpResult> {
+        // S20 KH-04: the analytic fast path builds fillets from booleans, so an injected slow
+        // strategy slows them too (otherwise the fast path would bypass it).
+        if let Mode::Slow { delay, forward } = self.mode {
+            self.wait(delay, ctx)?;
+            if !forward {
+                return Err(KernelError::OpFailed {
+                    op: "boolean",
+                    message: "injected slow failure".into(),
+                    offending: Vec::new(),
+                });
+            }
+        }
         self.inner.boolean(op, objects, tools, opts, ctx)
     }
 
@@ -368,6 +380,18 @@ pub struct Wrap {
 }
 
 impl Wrap {
+    /// Sleeps `delay`, returning `Cancelled` as soon as the job is cancelled.
+    fn wait(&self, delay: Duration, ctx: &JobCtx) -> KResult<()> {
+        let start = Instant::now();
+        while start.elapsed() < delay {
+            if ctx.is_cancelled() {
+                return Err(KernelError::Cancelled);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+
     fn wrapped_fillet(
         &self,
         s: &Shape,
@@ -393,13 +417,7 @@ impl Wrap {
                 }
             }
             Mode::Slow { delay, forward } => {
-                let start = Instant::now();
-                while start.elapsed() < delay {
-                    if ctx.is_cancelled() {
-                        return Err(KernelError::Cancelled);
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                self.wait(delay, ctx)?;
                 if forward {
                     self.inner.fillet(s, edges, opts, ctx)
                 } else {
