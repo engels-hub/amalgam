@@ -819,7 +819,8 @@ impl AmalgamApp {
         let Some(doc) = self.docs.iter().find(|d| d.id == id) else {
             return;
         };
-        let snap = doc.document.snapshot();
+        let mut snap = doc.document.snapshot();
+        doc.layers.prepare_save(&mut snap);
         let revision = doc.document.design().revision();
         let opts = SaveOptions {
             cache: (!compact).then(|| doc.document.cache_export()),

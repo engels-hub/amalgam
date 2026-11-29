@@ -12,6 +12,12 @@
 //! check and the migration hook ([`section_migrate`]) run in [`SectionAnalysis::from_record`],
 //! the same way as `am.print_setup` (AM-01).
 //!
+//! **Last resolved plane** (INS-14). A reference base can move after the record was written.
+//! The newest plane it resolved to goes into [`SectionAnalysis::last_resolved`] of the saved
+//! file ([`SectionAnalysis::keep_resolved`]), so a deleted base keeps its plane after reopening.
+//! The field is optional and left out when unset, so the record version stays 1 (S01: additive,
+//! defaulted fields don't bump a version); an older build rejects a record that has it.
+//!
 //! **Combining.** Every visible analysis contributes one plane; the kept region is the
 //! intersection of their kept half-spaces (each plane removes the side its normal points into),
 //! at most [`MAX_SECTION_PLANES`] planes ([`combine`]).
@@ -76,7 +82,8 @@ pub enum SectionBase {
     Ref {
         /// The referenced planar entity.
         entity: EntityRef,
-        /// The last resolved plane.
+        /// The plane when the record was last edited (dialog OK); see also
+        /// [`SectionAnalysis::last_resolved`].
         last: Plane,
     },
 }
@@ -169,6 +176,10 @@ pub struct SectionAnalysis {
     pub cap_color: CapColor,
     /// Which bodies it cuts.
     pub scope: SectionScope,
+    /// The newest plane a [`SectionBase::Ref`] base resolved to, when it differs from the
+    /// base's `last` (INS-14). It replaces `last` as the fallback; a new pick clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_resolved: Option<Plane>,
 }
 
 impl SectionAnalysis {
@@ -185,6 +196,7 @@ impl SectionAnalysis {
             hatch: HatchStyle::default(),
             cap_color: CapColor::BodyColor,
             scope: SectionScope::AllVisible,
+            last_resolved: None,
         }
     }
 
@@ -229,7 +241,7 @@ impl SectionAnalysis {
         Ok(s)
     }
 
-    /// Checks that every number is finite and the base plane is a unit frame.
+    /// Checks that every number is finite and the base planes are unit frames.
     ///
     /// # Errors
     /// What is wrong, in words.
@@ -246,31 +258,42 @@ impl SectionAnalysis {
         if !self.hatch.angle.is_finite() {
             return Err("hatch angle is not finite".into());
         }
-        let p = match &self.base {
-            SectionBase::Origin(_) => return Ok(()),
-            SectionBase::Free(p) | SectionBase::Ref { last: p, .. } => p,
-        };
-        let unit = |v: amg_core::Vec3| v.is_finite() && (v.length() - 1.0).abs() < 1e-9;
-        if !(p.origin.is_finite() && unit(p.x.get()) && unit(p.y.get()) && unit(p.normal.get())) {
-            return Err("base plane is not a finite unit frame".into());
+        match &self.base {
+            SectionBase::Origin(_) => {}
+            SectionBase::Free(p) | SectionBase::Ref { last: p, .. } => check_frame(p)?,
         }
-        if (p.x.get().cross(p.y.get()) - p.normal.get()).length() > 1e-9 {
-            return Err("base plane frame is not right-handed (normal != x × y)".into());
-        }
-        Ok(())
+        self.last_resolved.as_ref().map_or(Ok(()), check_frame)
     }
 
-    /// The base plane: origin planes are exact, `Ref` asks `resolve` and falls back to its last
-    /// plane. The bool is true when that fallback was used.
+    /// The base plane: origin planes are exact, `Ref` asks `resolve` and falls back to
+    /// [`SectionAnalysis::last_resolved`], else to its `last` plane. The bool is true when a
+    /// fallback was used.
     pub fn base_plane(&self, resolve: &dyn Fn(&EntityRef) -> Option<Plane>) -> (Plane, bool) {
         match &self.base {
             SectionBase::Origin(o) => (o.plane(), false),
             SectionBase::Free(p) => (*p, false),
             SectionBase::Ref { entity, last } => match resolve(entity) {
                 Some(p) => (p, false),
-                None => (*last, true),
+                None => (self.last_resolved.unwrap_or(*last), true),
             },
         }
+    }
+
+    /// Records `plane` as the newest one the reference base resolved to: stored in
+    /// [`SectionAnalysis::last_resolved`], or cleared there when it equals `last`. Returns
+    /// whether the analysis changed. Nothing happens for other bases or for a plane that is not
+    /// a finite unit frame.
+    pub fn keep_resolved(&mut self, plane: Plane) -> bool {
+        let SectionBase::Ref { last, .. } = &self.base else {
+            return false;
+        };
+        if check_frame(&plane).is_err() {
+            return false;
+        }
+        let kept = (plane != *last).then_some(plane);
+        let changed = self.last_resolved != kept;
+        self.last_resolved = kept;
+        changed
     }
 
     /// The world section plane ([`section_plane`] of the base with offset, tilt and flip). The
@@ -297,6 +320,18 @@ impl SectionAnalysis {
             record: Some(self.to_record()),
         }
     }
+}
+
+/// Checks that a stored base plane is a finite right-handed unit frame.
+fn check_frame(p: &Plane) -> Result<(), String> {
+    let unit = |v: amg_core::Vec3| v.is_finite() && (v.length() - 1.0).abs() < 1e-9;
+    if !(p.origin.is_finite() && unit(p.x.get()) && unit(p.y.get()) && unit(p.normal.get())) {
+        return Err("base plane is not a finite unit frame".into());
+    }
+    if (p.x.get().cross(p.y.get()) - p.normal.get()).length() > 1e-9 {
+        return Err("base plane frame is not right-handed (normal != x × y)".into());
+    }
+    Ok(())
 }
 
 /// Deletes the analysis under `key`.
@@ -474,6 +509,41 @@ mod tests {
         );
         assert_eq!(r.plane(&|_| None), (Plane::YZ, true));
         assert_eq!(r.plane(&|_| Some(Plane::XY)), (Plane::XY, false));
+    }
+
+    #[test]
+    fn the_last_resolved_plane_is_stored_and_replaces_last() {
+        let moved = Plane::from_normal(Point3::new(0.0, 0.0, 22.5), Dir3::Z);
+        let mut a = SectionAnalysis::new(
+            "r",
+            SectionBase::Ref {
+                entity: EntityRef::Body(BodyId {
+                    origin: amg_doc::FeatureId(3),
+                    slot: 0,
+                }),
+                last: Plane::XY,
+            },
+        );
+        assert!(a.keep_resolved(moved));
+        assert!(!a.keep_resolved(moved), "unchanged");
+        let r = a.to_record();
+        assert_eq!(r.version, 1);
+        let back = SectionAnalysis::from_record(&r).unwrap();
+        assert_eq!(back, a);
+        assert_eq!(back.base_plane(&|_| None), (moved, true));
+        assert_eq!(back.plane(&|_| Some(Plane::YZ)), (Plane::YZ, false));
+        // Back at `last`: nothing to store.
+        assert!(a.keep_resolved(Plane::XY));
+        assert_eq!(a.last_resolved, None);
+        assert!(a.to_record().data.get("last_resolved").is_none());
+        // Only reference bases keep one, and only a valid frame.
+        let mut free = SectionAnalysis::new("f", SectionBase::Free(Plane::XY));
+        assert!(!free.keep_resolved(moved));
+        let mut bad = moved;
+        bad.origin.x = f64::NAN;
+        assert!(!a.keep_resolved(bad));
+        a.last_resolved = Some(bad);
+        assert!(SectionAnalysis::from_record(&a.to_record()).is_err());
     }
 
     #[test]

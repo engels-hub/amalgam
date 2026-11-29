@@ -160,6 +160,73 @@ fn save_load_save_is_byte_identical() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A reference-base record as INS-11 wrote it, before the `last_resolved` field (INS-14).
+const RECORD_WITHOUT_LAST_RESOLVED: &str = r#"{
+    "name": "Section 1",
+    "visible": true,
+    "base": {"Ref": {
+        "entity": {"Body": {"origin": 3, "slot": 0}},
+        "last": {"origin": [0.0, 0.0, 16.0], "x": [1.0, 0.0, 0.0],
+                 "y": [0.0, 1.0, 0.0], "normal": [0.0, 0.0, 1.0]}
+    }},
+    "offset": -2.0,
+    "tilt": [0.0, 0.0],
+    "flip": false,
+    "hatch": {"pattern": "None", "spacing_px": 8.0, "angle": 0.7853981633974483},
+    "cap_color": "BodyColor",
+    "scope": "AllVisible"
+}"#;
+
+/// INS-14: a file without the field loads unchanged (same record data, same version, falls back
+/// to `last`) and saves back byte-identically; a record with the field survives save → load.
+#[test]
+fn a_record_without_a_last_resolved_plane_loads_unchanged() {
+    let dir = temp_dir("legacy");
+    let data: serde_json::Value = serde_json::from_str(RECORD_WITHOUT_LAST_RESOLVED).unwrap();
+    let mut doc = Document::new("s");
+    let record = amg_doc::ExtRecord {
+        kind: SECTION_KIND.to_owned(),
+        version: 1,
+        data: data.clone(),
+        blobs: Vec::new(),
+    };
+    let out = doc.apply(amg_doc::Command::AddExt { record }).unwrap();
+    let CreatedId::Ext(key) = out.created[0].clone() else {
+        panic!("AddExt creates an ext key")
+    };
+    let (p1, p2) = (dir.join("a.amg"), dir.join("b.amg"));
+    save(&p1, &doc.snapshot(), &SaveOptions::default()).unwrap();
+    let loaded = load(&p1).unwrap();
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    let stored = loaded.design.ext(&key).unwrap().clone();
+    assert_eq!((stored.version, &stored.data), (1, &data));
+    let a = SectionAnalysis::from_record(&stored).unwrap();
+    assert_eq!(a.last_resolved, None);
+    let (base, fallback) = a.base_plane(&|_| None);
+    assert!(fallback);
+    assert_eq!(base.origin, Point3::new(0.0, 0.0, 16.0));
+    assert_eq!(a.to_record(), stored, "re-encoding adds no field");
+    save(
+        &p2,
+        &Arc::new(loaded.design.clone()),
+        &SaveOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&p1).unwrap(), std::fs::read(&p2).unwrap());
+
+    // With the field set, it round-trips and wins over `last`.
+    let mut b = a.clone();
+    let moved = Plane::from_normal(Point3::new(0.0, 0.0, 22.5), amg_core::Dir3::Z);
+    assert!(b.keep_resolved(moved));
+    doc.apply(b.command(key.clone())).unwrap();
+    save(&p2, &doc.snapshot(), &SaveOptions::default()).unwrap();
+    let back = load(&p2).unwrap();
+    let back = SectionAnalysis::from_record(back.design.ext(&key).unwrap()).unwrap();
+    assert_eq!(back, b);
+    assert_eq!(back.base_plane(&|_| None), (moved, true));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn cube() -> MeshBody {
     let c = amg_testkit::shapes::cube(Point3::ZERO, 10.0);
     MeshBody::new(IndexedMesh::new(c.positions, c.triangles).unwrap())

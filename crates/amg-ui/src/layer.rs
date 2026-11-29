@@ -62,6 +62,11 @@ pub struct ViewSections {
 pub trait DocLayer: Any {
     /// Once per frame while the document is active.
     fn update(&mut self, cx: &mut AppCx<'_>, out: &mut LayerOut<'_>);
+
+    /// When the document is saved (additive, INS-14): may edit the snapshot that goes into the
+    /// file, to store state the layer derived from the document. The open document and its undo
+    /// history don't change. Runs on the UI thread, so it must be cheap.
+    fn prepare_save(&self, _design: &mut amg_doc::DesignSnapshot) {}
 }
 
 /// A layer registration.
@@ -96,6 +101,13 @@ impl DocLayers {
         }
         self.created = true;
         self.list = defs.iter().map(|d| (d.id, Some((d.create)()))).collect();
+    }
+
+    /// Runs every layer's [`DocLayer::prepare_save`] in registration order.
+    pub(crate) fn prepare_save(&self, design: &mut amg_doc::DesignSnapshot) {
+        for layer in self.list.iter().filter_map(|(_, l)| l.as_deref()) {
+            layer.prepare_save(design);
+        }
     }
 
     /// The layer of type `T`, if it exists and is not running.

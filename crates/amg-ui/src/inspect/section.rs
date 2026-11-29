@@ -25,9 +25,12 @@
 //!   the evaluated state changes. While a face resolves, its last resolved plane (else the
 //!   stored one) is used.
 //! - **Fallback.** A base that no longer resolves keeps cutting and raises a [`BaseWarning`]
-//!   (toast, panel, dialog). A face keeps the last plane it resolved to while the document was
-//!   open (the stored plane after reopening); a construction plane falls back to the stored
-//!   plane (CON-04). The record is only changed by the dialog's OK.
+//!   (toast, panel, dialog). A face keeps the last plane it resolved to; a construction plane
+//!   falls back to the stored plane (CON-04). The open document's record is only changed by the
+//!   dialog's OK.
+//! - **Saving** (INS-14). A save writes each face base's last resolved plane into the file's
+//!   record (`SectionAnalysis::last_resolved`, through [`DocLayer::prepare_save`]), without an
+//!   undo step, so the plane survives reopening.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -35,7 +38,7 @@ use std::time::{Duration, Instant};
 
 use amg_brep::Shape;
 use amg_core::{Aabb2, Plane, Transform};
-use amg_doc::{BodyGeom, BodyId, DocEvent, EntityRef, Evaluated, ExtKey, Revision};
+use amg_doc::{BodyGeom, BodyId, DesignSnapshot, DocEvent, EntityRef, Evaluated, ExtKey, Revision};
 use amg_features::inspect::InspectError;
 use amg_features::inspect::doc::base::{BaseError, ResolvedBase, is_construction, resolve_base};
 use amg_features::inspect::doc::{
@@ -221,8 +224,6 @@ enum FaceStatus {
 #[derive(Clone, Debug)]
 struct FaceBase {
     entity: EntityRef,
-    /// The newest plane it resolved to.
-    plane: Option<Plane>,
     status: FaceStatus,
 }
 
@@ -309,6 +310,9 @@ pub struct SectionLayer {
     error: Option<String>,
     outlines_drawn: usize,
     faces: Vec<FaceBase>,
+    /// The newest plane of every face base that resolved in this session. Kept when its
+    /// analysis is deleted, so undo brings the plane back too.
+    kept: Vec<(EntityRef, Plane)>,
     /// The evaluated state the face bases were (or are being) resolved against.
     faces_eval: Option<Arc<Evaluated>>,
     resolving: Option<Resolving>,
@@ -348,6 +352,7 @@ impl Default for SectionLayer {
             error: None,
             outlines_drawn: 0,
             faces: Vec::new(),
+            kept: Vec::new(),
             faces_eval: None,
             resolving: None,
             solids: BTreeMap::new(),
@@ -390,10 +395,18 @@ impl SectionLayer {
         &self.records
     }
 
-    /// The newest plane the face base `entity` resolved to (`None`: not resolved yet, or not a
-    /// face base of any analysis).
+    /// The newest plane the face base `entity` resolved to while the document was open
+    /// (`None`: it never resolved).
     pub fn face_plane(&self, entity: &EntityRef) -> Option<Plane> {
-        self.faces.iter().find(|f| &f.entity == entity)?.plane
+        let (_, plane) = self.kept.iter().find(|(e, _)| e == entity)?;
+        Some(*plane)
+    }
+
+    fn keep_plane(&mut self, entity: &EntityRef, plane: Plane) {
+        match self.kept.iter_mut().find(|(e, _)| e == entity) {
+            Some((_, p)) => *p = plane,
+            None => self.kept.push((entity.clone(), plane)),
+        }
     }
 
     /// The state as of the last frame.
@@ -573,28 +586,20 @@ impl SectionLayer {
             if !wanted.contains(&entity) {
                 continue;
             }
-            let i = match self.faces.iter().position(|f| f.entity == entity) {
-                Some(i) => i,
-                None => {
-                    self.faces.push(FaceBase {
-                        entity,
-                        plane: None,
-                        status: FaceStatus::Found,
-                    });
-                    self.faces.len() - 1
-                }
-            };
-            let face = &mut self.faces[i];
-            match result {
+            let status = match result {
                 Ok(b) => {
-                    face.plane = Some(b.plane);
-                    face.status = if b.uncertain {
+                    self.keep_plane(&entity, b.plane);
+                    if b.uncertain {
                         FaceStatus::Uncertain
                     } else {
                         FaceStatus::Found
-                    };
+                    }
                 }
-                Err(why) => face.status = FaceStatus::Lost(why),
+                Err(why) => FaceStatus::Lost(why),
+            };
+            match self.faces.iter_mut().find(|f| f.entity == entity) {
+                Some(face) => face.status = status,
+                None => self.faces.push(FaceBase { entity, status }),
             }
         }
     }
@@ -739,6 +744,7 @@ impl SectionLayer {
                         && let Some(p) = self.face_plane(entity)
                     {
                         *last = p;
+                        a.last_resolved = None;
                     }
                     (k, a)
                 })
@@ -764,7 +770,7 @@ impl SectionLayer {
                 let face = self.faces.iter().find(|f| &f.entity == e)?;
                 match face.status {
                     FaceStatus::Lost(_) => None,
-                    FaceStatus::Found | FaceStatus::Uncertain => face.plane,
+                    FaceStatus::Found | FaceStatus::Uncertain => self.face_plane(e),
                 }
             });
             let planes: Vec<PlaneEntry> = c
@@ -997,6 +1003,21 @@ fn draw_outlines(out: &mut OverlayList, r: &CapResult) -> usize {
 impl DocLayer for SectionLayer {
     fn update(&mut self, cx: &mut AppCx<'_>, out: &mut LayerOut<'_>) {
         self.update_inner(cx, out);
+    }
+
+    fn prepare_save(&self, design: &mut DesignSnapshot) {
+        for (key, record) in analyses(design) {
+            let Ok(mut a) = record else { continue };
+            let Some(plane) = face_ref(&a).and_then(|e| self.face_plane(e)) else {
+                continue;
+            };
+            // The key comes from this design, so the replace cannot fail.
+            if a.keep_resolved(plane)
+                && let Err(e) = Arc::make_mut(design).set_ext(key, Some(a.to_record()))
+            {
+                tracing::error!("section base plane not saved: {e}");
+            }
+        }
     }
 }
 
