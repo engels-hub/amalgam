@@ -1927,3 +1927,26 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
 - Request, additive: an optional whole-op deadline in `RetryPolicy` (for example
   `op_deadline: Option<Duration>`, `#[serde(default)]`), so a preview can be bounded without a
   caller-side watchdog. SOL-20 cancels a child token itself in the meantime.
+
+### 2026-11-29: S18 SCR-08 -> S20 (requests, lane A; `amg-brep` not changed)
+`amg-cli kernel replay|promote|harness` now exist over the published `capture` and
+`robust::corpus` APIs, which answers the KH-01 and KH-02 requests above (except
+`FailureRecorder::recover_pending`, which SCR-08 does not ask for).
+- **Removal of the examples.** The `amg-brep` examples `kernel-replay` and `kernel-harness` were
+  to ship until the CLI existed. They are **kept** for now (coordinator, 2026-11-29). Request:
+  lane A removes them (files, `[[example]]` entries, the mentions in `harness.rs`'s baseline
+  header and `kernel-metrics.md`) once `kernel` covers what only they offer: replay `list` and
+  `recover`; harness `list` and `show`. Removal also means dropping `amg-cli`'s
+  `kernel-harness-reference` example target (it builds `examples/kernel-harness.rs`) and
+  replacing the report comparison in `amg-cli/tests/kernel.rs`.
+- Request, additive: `run_isolated` with a progress callback and a cancel flag. Today the CLI
+  reports only the start and end of a run, and on Ctrl+C it abandons the run and exits.
+- Request, additive: a way to promote from a `ReplayReport` (for example one of
+  `replay_in_child`). `promote` replays in the calling process, so promoting a dump that still
+  crashes the kernel ends `amg-cli kernel promote` with the crash.
+- Request, additive: a timeout for `replay_in_child`. A dump that hangs blocks
+  `kernel replay` until Ctrl+C.
+- Test sharing: `amg-cli/tests/kh01/dumps.rs` copies the 19 failing calls of KH-01's
+  `fail_every_op` (private in `amg-brep/tests/capture.rs`) and includes
+  `tests/common/fault.rs` by path. Moving the calls into `tests/common/` would remove the copy.
+

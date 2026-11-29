@@ -36,23 +36,22 @@ enum Command {
 
 fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
-    // The harness worker serves a pipe protocol on stdout: no diagnostics set-up there.
-    if let Command::Kernel {
-        command: kernel::KernelCommand::HarnessWorker,
-    } = cli.command
+    // The kernel workers answer another `amg-cli` on stdout: no diagnostics set-up there.
+    if let Command::Kernel { command } = &cli.command
+        && command.is_worker()
     {
-        return kernel::worker();
+        return kernel::worker(command);
     }
-    // Before anything slow, so that an early Ctrl+C also ends with exit code 130. The other
-    // commands keep the default behaviour.
-    let cancel = matches!(cli.command, Command::Doc(_)).then(commands::cancel_on_ctrl_c);
+    // Before anything slow, so that an early Ctrl+C also ends with exit code 130. `info` keeps
+    // the default behaviour.
+    let cancel = (!matches!(cli.command, Command::Info)).then(commands::cancel_on_ctrl_c);
     let diag = init_diagnostics();
     match cli.command {
         Command::Info => {
             info(diag.as_ref());
             std::process::ExitCode::SUCCESS
         }
-        Command::Kernel { command } => kernel::run(command),
+        Command::Kernel { command } => kernel::run(command, &cancel.unwrap_or_default(), diag),
         Command::Doc(command) => commands::run(command, &cancel.unwrap_or_default(), diag),
     }
 }

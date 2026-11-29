@@ -349,7 +349,7 @@ All lane E. SCR-01..06 keep their original meaning; SCR-05 lost `study run` (now
 |---|---|---|---|---|---|
 | SCR-07 | `amg_script::ops` + `host::ScriptDoc` (no mirror): `link`, `ScriptError`, `open`/`new`/`save`, `evaluated()` auto-recompute, `RecomputeReport`, `export` (via `scene_from_document` + `amg_io::export`), `convert`, `properties` (mesh bodies), JSON reports with `schema: 1` | DOC-14, IO-14, IO-02, IO-11, INS-03 | P1 | Done | 1. Integration tests on 3 fixture designs (mesh-only, mixed with a test feature, one with a failing feature): `recompute` reports the right computed/cached counts and the failing feature as `error` with its message; `has_errors()` is true only for the third. 2. `export` to STL and 3MF re-imports with the same triangle count and volume within 1e-9 relative; `BodyFilter::Names` with an unknown name gives `NotFound`. 3. `convert` STL→3MF→STL keeps triangle count and bbox exactly. 4. `properties` on a 10 mm mesh cube gives volume 1000 ± 1e-9 mm³ and area 600. 5. Report JSON validated against checked-in `tests/schema/*.json` snapshots. 6. Cancelling a slow (sleeping) test feature returns `Cancelled` within 100 ms. |
 | SCR-05 | CLI: `recompute`, `export`, `convert`, `props` (S05 request) with `--json`, exit codes 0/1/2/3/130, progress on stderr | SCR-07, FND-07 | P1 | Done | 1. `assert_cmd` tests per subcommand on the SCR-07 fixtures: stdout JSON parses and matches the schema snapshot; nothing but JSON on stdout with `--json`. 2. Exit code 3 for the failing-feature design, 1 for a missing file and a corrupt `.amg` (message names the `FormatError`), 2 for bad usage. 3. `recompute --save` writes a file that loads with 0 feature computes (DOC-14 cache). 4. Ctrl+C (a test sends `CTRL_BREAK` to a child running a slow export) exits 130 within 500 ms and leaves no partial output file (atomic sink). 5. `amg-cli convert` of a 1 GB / 20 M-triangle binary STL to 3MF finishes in < 15 s on the reference machine (import budget 5 s + write), measured in the log. |
-| SCR-08 | CLI `kernel replay`, `kernel promote`, `kernel harness` (S20 request) over `amg_brep::capture::{replay, promote}` and the KH-02 harness entry point; harness worker processes are `amg-cli kernel harness-worker` (hidden) | KH-01, KH-02, SCR-05 | P1 | Todo | 1. `kernel replay` on the KH-01 test dumps prints one line per dump and `--json` matches KH-01's `ReplayReport` serialisation; exit 0 if all `Reproduced`/`NowSucceeds`, 1 otherwise. 2. `kernel promote` produces the same corpus case as KH-01's `promote` test. 3. `kernel harness` on the KH-02 smoke subset writes the same report as the `kernel-harness` example (diff of the JSON ignoring timings is empty), and an injected access violation counts as `Crash` without ending the run. 4. S20's examples are kept or deleted per S20's choice; the spec log says which. |
+| SCR-08 | CLI `kernel replay`, `kernel promote`, `kernel harness` (S20 request) over `amg_brep::capture::{replay, promote}` and the KH-02 harness entry point; harness worker processes are `amg-cli kernel harness-worker` (hidden) | KH-01, KH-02, SCR-05 | P1 | Review | 1. `kernel replay` on the KH-01 test dumps prints one line per dump and `--json` matches KH-01's `ReplayReport` serialisation; exit 0 if all `Reproduced`/`NowSucceeds`, 1 otherwise. 2. `kernel promote` produces the same corpus case as KH-01's `promote` test. 3. `kernel harness` on the KH-02 smoke subset writes the same report as the `kernel-harness` example (diff of the JSON ignoring timings is empty), and an injected access violation counts as `Crash` without ending the run. 4. S20's examples are kept or deleted per S20's choice; the spec log says which. |
 | SCR-01 | pyo3 module: `python` feature (`abi3-py312`), `amalgam._native` + pure-Python `amalgam` package, maturin `pyproject.toml`, wheel with OCCT/vcpkg DLLs (delvewheel); `Document` (open/new/save/undo/redo/transaction), `params` (get/set/add/rename/delete, values with units), timeline (features list, suppress, rename, delete, move, marker), raw `apply(dict)` (externally tagged `Command` JSON), `bodies` (name, kind, visible, volume/area/bbox), `export`/`properties` via `ops`, exception hierarchy, GIL released in Rust work, Ctrl+C polling | SCR-07, DOC-05 | P1 | Todo | 1. In a clean venv on Windows, `pip install <wheel>` then `python -c "import amalgam; print(amalgam.__version__)"` works with no other env vars; the same with CPython 3.12 and the newest 3.x (CI). 2. pytest suite (`tests/py/test_doc.py`, ≥ 40 tests) covers every class/method listed, including: set a parameter → recompute → body volume changes as expected; `with doc.transaction()` makes one undo entry; an invalid expression raises `CommandError` with the `ParamError` text. 3. `doc.apply({"AddParam": {...}})` round-trips: the same JSON from `Command` serde. 4. Ctrl+C during a slow recompute raises `KeyboardInterrupt` within 200 ms and the document stays usable. 5. `import amalgam` cold < 500 ms on the reference machine (measured with `-X importtime`). 6. Wheel licence check: `THIRD_PARTY.md` lists pyo3, maturin, delvewheel. |
 | SCR-09 | Selectors: `amg_script::select` (`entities`, `filter`, `order`, `children`, `to_entity_ref`) and the Python `Selection`/`Face`/`Edge`/`Vertex` handles, `StaleEntityError`; mesh face groups; `feature.resolutions` and `doc.accept_matches(feature)` (naming note §7) | SCR-01, DOC-06, BREP-02, BREP-09 | P1 | Todo | 1. On a box with a through-hole and filleted top edges: `faces().normal("+z").largest()` is the top face; `faces().kind("cylinder").radius(2.5)` has exactly the hole face; `edges().created_by(fillet)` count equals the fillet's face count; `nearest(p)` is checked against brute force on 1 000 random points. 2. A handle turned into a feature input via `to_entity_ref` survives the DOC-11 corpus edits used by SOL-05 (same entity resolved, `MatchQuality::Exact`). 3. Using a handle after an edit raises `StaleEntityError`. 4. Ordering ties are broken by index (determinism test over 2 runs and 1 vs 16 threads). 5. Selector on a 10 k-face body < 20 ms (criterion). |
 | SCR-10 | Sketch scripting: `doc.sketches.add(plane)`, `with sketch.edit() as e:` (`point`, `line`, `circle`, `arc_3pt`, `rectangle`, `center_rectangle`, `polygon`, `constraint(kind, ...)`, `dimension(entity, expr)`, `construction`), `sketch.profiles`, `sketch.dimensions`; one `EditFeature` per `edit()` block via `SketchFeature::apply` | SCR-01, SK-19 | P1 | Todo | 1. A script draws a fully constrained 40×20 rectangle with a centred Ø8 circle dimensioned by the parameter `d`; `sketch.profiles` has 2 regions with areas 800 − 16π and 16π (1e-9 relative); changing `d` re-solves. 2. A failing edit (conflicting constraint) raises with the solver diagnosis and leaves the sketch unchanged (undo stack unchanged). 3. One `edit()` block is one undo entry. 4. 1 000-line sketch built in one block in < 200 ms (excluding solve). |
@@ -517,7 +517,54 @@ All lane E. SCR-01..06 keep their original meaning; SCR-05 lost `study run` (now
   properties still need INS-10 wired into `ops::properties` (not part of this WP); peak memory of the
   1 GB conversion was not measured.
 
+### 2026-11-29 - SCR-08 (`amg-cli kernel replay | promote | harness`, lane E)
+- **Landed** in `amg-cli/src/kernel.rs`, thin wrappers over `amg_brep::capture` and
+  `amg_brep::robust::corpus::harness`; `amg-brep` is unchanged. Needs `--features occt`
+  (`replay` and `promote` refuse to run without it, exit 1; `harness` still reports setup errors).
+  - `kernel replay <dir>... [--json] [--validate] [--robust] [--in-process]`: each path is a dump
+    or a capture directory. One line per dump; exit 0 if all are `Reproduced` or `NowSucceeds`,
+    1 for a `DifferentFailure`, an unreadable dump or a path that is no directory. Every dump runs
+    in a child (hidden `kernel replay-worker`), so a crashing dump is a `Crash` outcome and the
+    run goes on.
+  - `kernel promote <dump> --corpus <dir> --id <name> [--json]`: prints the case directory
+    (`--json`: `{"schema": 1, "id", "case"}`).
+  - `kernel harness`: KH-02's command, extended with `--json` (the report, schema 1), `--id`,
+    comma-separated `--corpus`, the example's summary tags, usage errors for a bad `--strategy`
+    or `--timeout-s` (exit 2), I/O and schema errors now exit 1 (was 2), the baseline is read
+    before the run, and Ctrl+C exits 130 writing nothing. Hidden self-test flags
+    `--inject-access-violation <id>` and `--inject-hang <id>`.
+  - `kernel harness-worker` serves `harness::serve` on stdin/stdout as before, and now ends at
+    most 2 s after its input closes, even inside a hanging case (no orphans after Ctrl+C).
+- **Deviation:** `replay --json` prints JSON Lines, one `ReplayReport` serialisation per dump
+  exactly (Done-when 1), not one document with `"schema": 1` (note §10); a `ReplayReport` has no
+  schema field.
+- **S20's examples are kept** (Done-when 4). S20 only says they ship until the CLI exists;
+  the coordinator decided on 2026-11-29 to keep them (lane A code; Done-when 3 compares with
+  `kernel-harness`; they alone offer `list`, `recover` and `show`). Removal is requested under
+  S20 Interface changes.
+- **Tests:** `tests/kernel.rs` (and one in `tests/interrupt.rs`); `amg-cli` builds the example
+  `kernel-harness` as the target `kernel-harness-reference` to compare against it.
+  `cargo nextest run -p amg-cli`: 29 passed, 1 ignored; with `--features occt` (OCCT 8.0.1):
+  35 passed, 1 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets` and
+  `cargo clippy -p amg-cli --all-targets --features occt` clean with `-D warnings`.
+  1. 19 KH-01-shaped dumps (one per `KernelOp` variant of that set): 19 lines, 17 `Reproduced`,
+     2 `NowSucceeds` (the injected faults on the real kernel); every `--json` line re-serialises
+     to itself and equals the library's report apart from `millis`.
+  2. `promote` of all 19 dumps, including the two ids of KH-01's test: case directories byte for
+     byte equal to `capture::promote`'s.
+  3. Smoke subset, both strategies, 88 records: the report equals the example's once
+     `created_utc`, `millis`, `p50_ms` and `p95_ms` are removed. An injected access violation is
+     a `Crash` for its two records, all other records are unchanged, the run exits 0; against a
+     baseline it exits 1.
+- **Measured:** Ctrl+Break during `harness` to exit 130: 137 ms (budget 500 ms).
+- **Leftovers:** no per-case progress from `harness` and no cooperative cancel; `replay` has no
+  timeout for a hanging dump; `promote` of a dump that still crashes the kernel crashes the CLI
+  (all three need `amg-brep` additions, see S20 Interface changes). No `kernel list`/`recover`.
+
 ## Interface changes
+Requested with SCR-08 (2026-11-29), lane A: removal of the `amg-brep` examples, `run_isolated`
+progress and cancel, `promote` from a report, a `replay_in_child` timeout and shared KH-01 test
+calls. Recorded in S20 Interface changes; no code outside `amg-cli` changed.
 Landed with SCR-05 (2026-11-28), additive, lane E (`amg-script`, consumer `amg-cli`):
 - `ops::export_in(doc, req, ctx: &JobCtx)` and `ops::convert_in(req, jobs, ctx: &JobCtx)`: `export` /
   `convert` under a caller's job context (cancel and progress). The old functions call them with

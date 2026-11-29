@@ -244,3 +244,44 @@ fn interrupting_a_slow_recompute_exits_130_and_keeps_the_file() {
     assert!(!temporary(&design).exists());
     assert_eq!(std::fs::read(&design).unwrap(), before);
 }
+
+/// SCR-08: Ctrl+C during `kernel harness` (here: a case that never answers) exits 130 and
+/// writes no report.
+#[test]
+fn interrupting_the_kernel_harness_exits_130_and_writes_no_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = dir.path().join("report.json");
+    let case = "fillet/synthetic/prism_vertical_edges-0000";
+    let args = [
+        "kernel",
+        "harness",
+        "--json",
+        "--id",
+        case,
+        "--inject-hang",
+        case,
+        "--report",
+    ];
+    let mut args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+    args.push(report.as_os_str());
+    let mut child = spawn(dir.path(), &args);
+    let lines = stderr_lines(&mut child);
+    let mut seen = Vec::new();
+    wait_for(&mut child, "progress of the harness", || {
+        seen.extend(lines.try_iter());
+        seen.iter()
+            .any(|l: &String| l.starts_with("progress: kernel harness: running 1 cases"))
+    });
+    // Long enough for the worker to be inside the case.
+    thread::sleep(Duration::from_millis(500));
+    let end = interrupt_and_wait(child);
+    eprintln!(
+        "[interrupt] kernel harness: exit {:?} after {:?}",
+        end.status.code(),
+        end.latency
+    );
+    assert_eq!(end.status.code(), Some(130));
+    assert!(end.latency < BUDGET, "{:?}", end.latency);
+    assert_eq!(end.stdout, "");
+    assert!(!report.exists());
+}

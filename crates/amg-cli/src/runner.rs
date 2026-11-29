@@ -1,4 +1,4 @@
-//! Runs one document command on the job system: progress on stderr, Ctrl+C.
+//! Runs one command (or one step of it) on the job system: progress on stderr, Ctrl+C.
 //!
 //! The command is a job; the calling thread watches it. Cancelling is cooperative: the job's
 //! token is cancelled and the writers remove their temporary files. A step that cannot be
