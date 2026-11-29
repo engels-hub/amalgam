@@ -4,7 +4,7 @@
 
 #![allow(clippy::print_stdout)]
 
-use amg_jobs::diag::{self, DiagConfig, DiagGuard, LOG_ENV};
+use amg_jobs::diag::{self, DiagConfig, DiagGuard, LOG_ENV, NativeCrashGuard};
 use clap::{Parser, Subcommand};
 
 mod commands;
@@ -35,6 +35,10 @@ enum Command {
 }
 
 fn main() -> std::process::ExitCode {
+    // FND-12: this process may be the minidump writer of another `amg-cli`. Before all else.
+    if let Some(code) = diag::run_crash_server_if_requested() {
+        return code;
+    }
     let cli = Cli::parse();
     // The kernel workers answer another `amg-cli` on stdout: no diagnostics set-up there.
     if let Command::Kernel { command } = &cli.command
@@ -46,6 +50,7 @@ fn main() -> std::process::ExitCode {
     // the default behaviour.
     let cancel = (!matches!(cli.command, Command::Info)).then(commands::cancel_on_ctrl_c);
     let diag = init_diagnostics();
+    let _native = capture_native_crashes();
     match cli.command {
         Command::Info => {
             info(diag.as_ref());
@@ -75,6 +80,18 @@ fn init_diagnostics() -> Option<DiagGuard> {
             None
         }
     }
+}
+
+/// Minidumps of native crashes (FND-12). Like [`init_diagnostics`], never fatal.
+fn capture_native_crashes() -> Option<NativeCrashGuard> {
+    diag::install_native_crash_capture()
+        .inspect_err(|e| {
+            tracing::warn!(
+                "no native crash capture: {}",
+                amg_core::report_diagnostic(e)
+            );
+        })
+        .ok()
 }
 
 fn info(diag: Option<&DiagGuard>) {

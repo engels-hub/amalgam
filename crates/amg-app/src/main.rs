@@ -2,7 +2,8 @@
 //!
 //! Spec: S11 §2 (start-up and frame loop). Lane: D.
 //!
-//! Start-up: diagnostics and the panic hook (FND-07), the UI-thread mark, the shared `Gpu`
+//! Start-up: diagnostics and the panic hook (FND-07), native crash capture (FND-12), the
+//! UI-thread mark, the shared `Gpu`
 //! (FND-09) handed to eframe as `WgpuSetup::Existing`, the `JobSystem` whose notifier repaints
 //! egui, the feature and UI registries, the recovery check (UI-19), then the first frame. The
 //! whole start-up is the tracing span `startup`; its event `first interactive frame` carries
@@ -94,7 +95,11 @@ fn parse_args() -> anyhow::Result<Args> {
     Ok(out)
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<std::process::ExitCode> {
+    // FND-12: this process may be the minidump writer of another `amg-app`. Before all else.
+    if let Some(code) = diag::run_crash_server_if_requested() {
+        return Ok(code);
+    }
     let start = Instant::now();
     let args = parse_args()?;
     let diag_guard = diag::init(&DiagConfig {
@@ -104,6 +109,15 @@ fn main() -> anyhow::Result<()> {
         ..DiagConfig::default()
     })?;
     diag::install_panic_hook();
+    // FND-12: minidumps of native crashes (OCCT, Manifold, drivers); never fatal.
+    let native_crashes = diag::install_native_crash_capture()
+        .inspect_err(|e| {
+            tracing::warn!(
+                "no native crash capture: {}",
+                amg_core::report_diagnostic(e)
+            );
+        })
+        .ok();
     amg_jobs::mark_ui_thread();
     let log_dir = diag_guard.log_dir().to_path_buf();
 
@@ -216,8 +230,10 @@ fn main() -> anyhow::Result<()> {
             "jobs still running at exit"
         );
     }
+    drop(native_crashes);
     drop(diag_guard);
-    run.map_err(|e| anyhow!("the window failed: {e}"))
+    run.map_err(|e| anyhow!("the window failed: {e}"))?;
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
 /// Generates and uploads the demo mesh on a job (never on the UI thread).

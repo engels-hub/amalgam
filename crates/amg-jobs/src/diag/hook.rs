@@ -149,11 +149,9 @@ fn on_panic(info: &PanicHookInfo<'_>, prev: &PrevHook) {
     }
 
     let recovery = run_recovery_hooks();
-    for (_, outcome) in &recovery {
-        if let Outcome::Done(Some(path)) = outcome {
-            eprintln!("Recovery file: {}", path.display());
-            tracing::warn!(target: "amg::panic", "Recovery file: {}", path.display());
-        }
+    for path in saved_paths(&recovery) {
+        eprintln!("Recovery file: {}", path.display());
+        tracing::warn!(target: "amg::panic", "Recovery file: {}", path.display());
     }
 
     let now = Utc::now();
@@ -197,7 +195,7 @@ fn payload_message(info: &PanicHookInfo<'_>) -> String {
 
 /// Result of one recovery hook or crash-info provider.
 #[derive(Debug)]
-enum Outcome<T> {
+pub(super) enum Outcome<T> {
     Done(T),
     Panicked,
     TimedOut,
@@ -223,7 +221,7 @@ fn run_isolated<T: Send + 'static>(name: &str, f: Arc<dyn Fn() -> T + Send + Syn
     }
 }
 
-fn run_recovery_hooks() -> Vec<(&'static str, Outcome<Option<PathBuf>>)> {
+pub(super) fn run_recovery_hooks() -> Vec<(&'static str, Outcome<Option<PathBuf>>)> {
     let hooks = RECOVERY
         .try_lock_for(Duration::from_secs(1))
         .map(|v| v.clone())
@@ -234,7 +232,7 @@ fn run_recovery_hooks() -> Vec<(&'static str, Outcome<Option<PathBuf>>)> {
         .collect()
 }
 
-fn collect_crash_info() -> Vec<(&'static str, String)> {
+pub(super) fn collect_crash_info() -> Vec<(&'static str, String)> {
     let providers = CRASH_INFO
         .try_lock_for(Duration::from_secs(1))
         .map(|v| v.clone())
@@ -290,47 +288,87 @@ impl Report<'_> {
         let _ = writeln!(s, "thread:     {}", self.thread);
         let _ = writeln!(s, "location:   {}", self.location);
         let _ = writeln!(s, "message:    {}", self.message);
-        let _ = writeln!(s, "\n[crash info]");
-        for (name, text) in &self.info {
-            let _ = writeln!(s, "{name}: {text}");
-        }
-        let _ = writeln!(s, "\n[recovery]");
-        if self.recovery.is_empty() {
-            let _ = writeln!(s, "(no recovery hooks registered)");
-        }
-        for (name, outcome) in self.recovery {
-            let _ = match outcome {
-                Outcome::Done(Some(p)) => writeln!(s, "{name}: saved {}", p.display()),
-                Outcome::Done(None) => writeln!(s, "{name}: nothing to save"),
-                Outcome::Panicked => writeln!(s, "{name}: panicked"),
-                Outcome::TimedOut => writeln!(s, "{name}: timed out"),
-            };
-        }
+        write_info_section(&mut s, &self.info);
+        write_recovery_section(&mut s, self.recovery);
         let _ = writeln!(s, "\n[backtrace]\n{}", self.backtrace.trim_end());
-        match self.last_lines {
-            Some(lines) => {
-                let _ = writeln!(s, "\n[last {} log lines]", lines.len());
-                for l in lines {
-                    let _ = writeln!(s, "{l}");
-                }
-            }
-            None => {
-                let _ = writeln!(s, "\n[last log lines]\n(log buffer was locked)");
-            }
-        }
+        write_log_section(&mut s, self.last_lines);
         s
     }
 }
 
+/// The files the recovery hooks saved.
+pub(super) fn saved_paths<'a>(
+    recovery: &'a [(&'static str, Outcome<Option<PathBuf>>)],
+) -> impl Iterator<Item = &'a Path> {
+    recovery.iter().filter_map(|(_, outcome)| match outcome {
+        Outcome::Done(Some(path)) => Some(path.as_path()),
+        _ => None,
+    })
+}
+
+/// The `[crash info]` section of a crash report.
+pub(super) fn write_info_section(s: &mut String, info: &[(&'static str, String)]) {
+    let _ = writeln!(s, "\n[crash info]");
+    for (name, text) in info {
+        let _ = writeln!(s, "{name}: {text}");
+    }
+}
+
+/// The `[recovery]` section of a crash report.
+pub(super) fn write_recovery_section(
+    s: &mut String,
+    recovery: &[(&'static str, Outcome<Option<PathBuf>>)],
+) {
+    let _ = writeln!(s, "\n[recovery]");
+    if recovery.is_empty() {
+        let _ = writeln!(s, "(no recovery hooks registered)");
+    }
+    for (name, outcome) in recovery {
+        let _ = match outcome {
+            Outcome::Done(Some(p)) => writeln!(s, "{name}: saved {}", p.display()),
+            Outcome::Done(None) => writeln!(s, "{name}: nothing to save"),
+            Outcome::Panicked => writeln!(s, "{name}: panicked"),
+            Outcome::TimedOut => writeln!(s, "{name}: timed out"),
+        };
+    }
+}
+
+/// The `[last N log lines]` section of a crash report.
+pub(super) fn write_log_section(s: &mut String, last_lines: Option<&[String]>) {
+    match last_lines {
+        Some(lines) => {
+            let _ = writeln!(s, "\n[last {} log lines]", lines.len());
+            for l in lines {
+                let _ = writeln!(s, "{l}");
+            }
+        }
+        None => {
+            let _ = writeln!(s, "\n[last log lines]\n(log buffer was locked)");
+        }
+    }
+}
+
 /// Writes `crash-<utc>.txt` (or `crash-<utc>-<n>.txt` if taken) into `dir`.
-fn write_crash_file(dir: &Path, now: &Utc, report: &str) -> std::io::Result<PathBuf> {
+pub(super) fn write_crash_file(dir: &Path, now: &Utc, report: &str) -> std::io::Result<PathBuf> {
+    let (mut f, path) = create_crash_file(dir, now, "txt")?;
+    f.write_all(report.as_bytes())?;
+    f.sync_all()?;
+    Ok(path)
+}
+
+/// Creates a new `crash-<utc>.<ext>` (or `crash-<utc>-<n>.<ext>` if taken) in `dir`.
+pub(super) fn create_crash_file(
+    dir: &Path,
+    now: &Utc,
+    ext: &str,
+) -> std::io::Result<(std::fs::File, PathBuf)> {
     std::fs::create_dir_all(dir)?;
     let stamp = now.compact();
     for n in 0..100u32 {
         let name = if n == 0 {
-            format!("crash-{stamp}.txt")
+            format!("crash-{stamp}.{ext}")
         } else {
-            format!("crash-{stamp}-{n}.txt")
+            format!("crash-{stamp}-{n}.{ext}")
         };
         let path = dir.join(name);
         match std::fs::OpenOptions::new()
@@ -338,11 +376,7 @@ fn write_crash_file(dir: &Path, now: &Utc, report: &str) -> std::io::Result<Path
             .create_new(true)
             .open(&path)
         {
-            Ok(mut f) => {
-                f.write_all(report.as_bytes())?;
-                f.sync_all()?;
-                return Ok(path);
-            }
+            Ok(f) => return Ok((f, path)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }

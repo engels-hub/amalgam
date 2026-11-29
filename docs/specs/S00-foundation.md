@@ -301,7 +301,9 @@ patterns.
     and returns its path. The hook prints `Recovery file: <path>`.
   - Native crashes (an access violation inside OCCT) are not panics. Catching them needs an
     out-of-process minidump writer (`crash-handler` + `minidumper`, MIT/Apache). That is a
-    separate P2 WP (FND-12) and is not needed for Phase 1.
+    separate P2 WP (FND-12) and is not needed for Phase 1. As built (2026-11-29): the binary
+    re-executes itself as the dump server; the recovery hooks run in the crashed process, on a
+    thread created at install time, after the dump is written.
 
 ### 5. `amg-testkit` (FND-06, FND-08)
 A dev-only crate (`publish = false`, used under `[dev-dependencies]`). It **does not depend on
@@ -929,6 +931,21 @@ pub mod diag {
     pub fn register_recovery_hook(name: &'static str, hook: RecoveryHook);
     /// Installs the panic hook (logs + crash-<utc>.txt + recovery hooks). Idempotent.
     pub fn install_panic_hook();
+
+    // FND-12, cargo feature `native-crash` (default on; Windows, else `Unsupported`).
+    /// First thing in a binary's `main`: runs the crash server if this process was started as one.
+    pub fn run_crash_server_if_requested() -> Option<std::process::ExitCode>;
+    /// After `init`: unhandled native crashes write crash-<utc>.dmp (out of process), run the
+    /// recovery hooks and write crash-<utc>.txt.
+    pub fn install_native_crash_capture() -> Result<NativeCrashGuard, NativeCrashError>;
+    #[must_use]
+    pub struct NativeCrashGuard { /* handler, crash-server process */ }
+    #[derive(Debug, thiserror::Error)]
+    pub enum NativeCrashError {
+        Unsupported, AlreadyInstalled, Spawn(#[source] std::io::Error), Server(String), Attach(String),
+    }
+    pub const CRASH_SERVER_ARG: &str = "--amg-crash-server";
+    pub const DUMP_TIMEOUT: std::time::Duration; // 30 s
 }
 ```
 
@@ -990,7 +1007,7 @@ pub mod budget {
 | FND-09 | `amg-jobs::gpu`: `GpuConfig` (+ `AMG_WGPU_BACKEND`), `Gpu` (instance/adapter/device/queue, optional features, device-lost flag), `upload`/`storage`/`Readback`, compute-pipeline cache; `amg-cli info` prints adapter. **Gate: ADR-004 (wgpu) accepted.** | FND-04 | P0 | Done | The smoke test (add two 1M-element f32 buffers in WGSL) matches the CPU result bit-exactly on the owner's RTX 5060 Ti (DX12) and on WARP in CI. `Readback::try_get` returns `None` at least once before `Some` in a polled test, and never blocks for more than 1 ms per call. Pipeline-cache tests: the same desc gives `Arc::ptr_eq`, and an invalid WGSL gives `GpuError::Shader` with a message. Without an adapter the GPU tests skip (and fail if `AMG_REQUIRE_GPU=1`). `Gpu::new` takes < 500 ms on the owner's machine (relaxed from 300 ms, owner, 2026-10-21). A doc example shows building `egui_wgpu::WgpuSetup::Existing` from a `Gpu`, compiled as a doctest only if egui-wgpu is already a workspace dep, otherwise as a `text` block. |
 | FND-10 | `amg-core::units` (part 2 of core): `Dimension`, `Quantity`, typed quantities, `Unit` table, `LengthUnit`, `parse_quantity` (grammar in units note §7), `format_quantity` (Decimal/Fraction/FeetInch/Exact), `ParseQuantityError` with spans | FND-03 | P0 | Done | Tests pass. Every `Unit` symbol and alias parses (table-driven test generated from `Unit::all()`). Examples: `1/4 in` = 6.35 mm, `1 1/4"` = 31.75 mm, `5' 3 1/2"` = 1612.9 mm, `30 deg` = π/6, `20 degC` = 293.15 K, `7.85 g/cm^3` = 7.85e-9 t/mm³, `-.5e1 mm` = −5 mm. Errors carry correct spans for `12,5 mm`, `3 foo`, `1/0 in` and `1 m 20 cm`. Proptest round-trip: `Exact` style round-trips bit-for-bit, and `Decimal` stays within ½ ulp of the printed precision. `Fraction` prints `1 1/4 in` for 31.75 mm. Parsing a typical literal takes < 1 µs median (criterion). |
 | FND-13 | Bump vcpkg baseline to a tag shipping opencascade 8.0.1 (dev-setup §9 procedure: vcpkg.json builtin-baseline, CI clone tag, check-env pin, dev-setup table) | FND-05 | P0 | Done | CI green with the new baseline, and `vcpkg x-history opencascade` / the port file shows 8.0.1. |
-| FND-12 | Native crash capture: out-of-process minidumps via `crash-handler` + `minidumper` (access violations inside C++ deps), wired into `amg-app` and `amg-cli` | FND-07, BREP-01 | P2 | Todo | A test binary that dereferences null through FFI produces a `.dmp` in the crash dir, and the recovery hooks ran. The dump opens in WinDbg/`minidump-stackwalk` with symbolised Rust frames. |
+| FND-12 | Native crash capture: out-of-process minidumps via `crash-handler` + `minidumper` (access violations inside C++ deps), wired into `amg-app` and `amg-cli` | FND-07, BREP-01 | P2 | Review | A test binary that dereferences null through FFI produces a `.dmp` in the crash dir, and the recovery hooks ran. The dump opens in WinDbg/`minidump-stackwalk` with symbolised Rust frames. |
 
 FND-11 is reserved for analytic curve primitives in `amg-core`. Create it when S02/S03
 refinement specifies them (open question 3). The number is held so later IDs stay stable.
@@ -1666,3 +1683,67 @@ Strictly additive: no existing unit, symbol, type or test changed behaviour (S17
   took about 13 s each to compile with it on. Only a shader that writes every workgroup word
   before reading it may turn it off. Struct literals must now name the field (all in-tree uses
   updated; prefer `..ComputePipelineDesc::new(..)`).
+
+### 2026-11-29 - FND-12 (`amg-jobs::diag::native`, lane E; flagged interface change)
+Files: `crates/amg-jobs/src/diag/{native.rs,mod.rs,hook.rs}`,
+`crates/amg-jobs/tests/native_crash.rs`, `main.rs` of `amg-cli` and `amg-app`,
+`crates/amg-cli/tests/cli.rs`, manifests, `THIRD_PARTY.md`.
+
+Interface changes (all additive):
+- **`amg-jobs`:** feature `native-crash` (default on; `crash-handler` 0.8.1 and `minidumper`
+  0.11.0 are Windows-only dependencies). New in `diag`: `run_crash_server_if_requested`,
+  `install_native_crash_capture`, `NativeCrashGuard`, `NativeCrashError` (with `Diagnostic`),
+  `CRASH_SERVER_ARG`, `DUMP_TIMEOUT`. Outside Windows the install returns `Unsupported`.
+- **`amg-app` (lane D):** wiring only, in `main.rs`: the server check first, install after
+  `diag::init`; `main` now returns `anyhow::Result<ExitCode>`.
+- **`amg-cli`:** the same two calls. Kernel worker processes return before the install, as they
+  do before `diag::init`.
+
+How it works:
+- **Server: the same executable, re-run** with the hidden first argument `--amg-crash-server
+  <socket> <dir>`, not a separate helper: there is nothing extra to build, ship or locate, the
+  server always matches the client's version, and a test binary can serve itself. The price is
+  that every binary must call `run_crash_server_if_requested` first; one that does not gets
+  `NativeCrashError::Server` (an environment variable stops servers starting servers). The
+  server is a detached process (no console, so Ctrl+C / Ctrl+Break do not reach it) and ends on
+  disconnect or when its stdin closes.
+- **Split of work:** the faulting thread only requests the dump and waits. A thread created at
+  install time writes `crash-<utc>.txt` (same stem as the `.dmp`, both in the log directory),
+  runs the recovery hooks through the panic path's runner (own thread, 10 s each), appends
+  `[crash info]` and `[recovery]`, and prints `Crash dump:`, `Recovery file:` and
+  `Crash report:`. Hooks run in the crashed process because they are closures over its state;
+  the dump is written first, so a hook cannot spoil it.
+- Structured exceptions end the process with the exception code as exit status (`0xC0000005`),
+  without the Windows Error Reporting step. Invalid-parameter and pure-call failures are
+  reported and then left to the CRT.
+- A failed or unanswered dump (server gone, unwritable directory, no answer in 30 s) still runs
+  the hooks; the report says `minidump: not written (...)`.
+- Panic path: unchanged behaviour. `hook.rs` only exposes its hook runner, report sections and
+  file creation to `native.rs`.
+
+Verification (Windows 11, dev profile, 2026-11-29):
+- `tests/native_crash.rs` (own `main`, re-runs itself): `strlen(null)` through FFI on a job
+  thread, C `abort()`, Rust stack overflow, a dead server, a panic with capture installed (exit
+  101, no `.dmp`), and a clean exit (no files, server gone).
+- The null-dereference dump (about 200 KB) parses with the `minidump` crate 0.27 (exception
+  0xC0000005, read of address 0, crashing thread, modules). Unwound with `dbghelp`
+  `StackWalk64` (function tables read from each image's `.pdata`) and symbolised from the PDBs:
+  `ucrtbase!strlen`, `amg_fnd12_crash_through_ffi` (file:line), `amg_fnd12_rust_caller`, then
+  the `amg_jobs` and rayon frames down to the thread start.
+- WinDbg, cdb and `minidump-stackwalk` are not installed here: **the dump was not opened in
+  those tools.** Frames from crates built without debug info (`debug = false` for packages in
+  the dev profile) show mangled public names.
+- By hand on the built binaries (`amg-cli convert` blocked on a pipe, `amg-app` with its
+  window open), a thread started at address 0 gave a dump and report, exit `0xC0000005`, and no
+  server left behind; in `amg-app` the `amg-ui.recovery` hook ran. Install took 25 ms in both.
+
+Leftovers / limits:
+- Not caught: `__fastfail` (`std::process::abort`, `/GS` failures), outside kills, stack
+  overflow on a foreign thread without a stack guarantee.
+- `crash-handler` restores the previous filter while it handles a crash, so a second thread
+  faulting in that window takes the OS default and can end the process before the hooks finish.
+- A library that later calls `SetUnhandledExceptionFilter` (some drivers do) would replace the
+  handler; not checked for.
+- Dumps are `MiniDumpNormal` (stacks and modules, no heap) and are never pruned. Release
+  builds need their PDBs kept to symbolise a user's dump.
+- No crash inside OCCT or Manifold was provoked; the native fault used is in the C runtime.

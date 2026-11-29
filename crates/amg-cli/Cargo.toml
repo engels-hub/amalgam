@@ -14,7 +14,8 @@ path = "src/main.rs"
 [dependencies]
 amg-brep.workspace = true
 amg-core.workspace = true
-amg-jobs.workspace = true
+# FND-12: minidumps of native crashes (OCCT, Manifold).
+amg-jobs = { workspace = true, features = ["native-crash"] }
 # SCR-05: the document commands are a thin layer over `amg_script::ops`; the other three
 # only name types of its API.
 amg-script.workspace = true
