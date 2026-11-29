@@ -221,6 +221,64 @@ pub fn fillet(
     cx: &RobustCtx<'_>,
 ) -> Result<RobustOutput, FilletFailure> {
     let gate = gate(k, s, edges, p);
+    // KH-04: the analytic fast path first, for edge sets fully in its scope.
+    let fast = match fast_path(k, s, edges, base, &gate, p, cx) {
+        Fast::OutOfScope => None,
+        Fast::Accepted(out) => return Ok(out),
+        Fast::Failed(attempt) => Some(attempt),
+        Fast::Stopped(e) => {
+            record_failure(cx, &dump_op(s, edges, base), &[s], &e);
+            return Err(isolate(k, s, edges, base, p, cx, e));
+        }
+    };
+    let out = fillet_chain(k, s, edges, base, &gate, p, cx);
+    match (out, fast) {
+        (Ok(mut out), Some(a)) => {
+            out.report.attempts.insert(0, a);
+            Ok(out)
+        }
+        (Err(mut f), Some(a)) => {
+            f.diagnosis.report.attempts.insert(0, a);
+            Err(f)
+        }
+        (out, None) => out,
+    }
+}
+
+/// [`fillet`] without the analytic fast path: the KH-03 strategy chain alone. [`fillet`] runs
+/// exactly this for edge sets outside the fast path's scope ([`analytic_scope`]).
+///
+/// # Errors
+/// As [`fillet`].
+#[allow(
+    clippy::result_large_err,
+    reason = "the S20 Interfaces signature; a failure carries its diagnosis by value"
+)]
+pub fn chain_only(
+    k: &dyn BrepKernel,
+    s: &Shape,
+    edges: &[(EdgeId, FilletSpec)],
+    base: &FilletOpts,
+    p: &RetryPolicy,
+    cx: &RobustCtx<'_>,
+) -> Result<RobustOutput, FilletFailure> {
+    let gate = gate(k, s, edges, p);
+    fillet_chain(k, s, edges, base, &gate, p, cx)
+}
+
+#[allow(
+    clippy::result_large_err,
+    reason = "the S20 Interfaces signature; a failure carries its diagnosis by value"
+)]
+fn fillet_chain(
+    k: &dyn BrepKernel,
+    s: &Shape,
+    edges: &[(EdgeId, FilletSpec)],
+    base: &FilletOpts,
+    gate: &Validation,
+    p: &RetryPolicy,
+    cx: &RobustCtx<'_>,
+) -> Result<RobustOutput, FilletFailure> {
     let chain = Chain::new(k, "fillet", p, cx);
     let direct = Strategy::new(
         StrategyId::Direct,
@@ -228,13 +286,152 @@ pub fn fillet(
         "the direct fillet",
         move |ctx| k.fillet(s, edges, base, ctx),
     );
-    let rest = std::iter::once_with(|| later_strategies(k, s, edges, base, &gate, cx)).flatten();
+    let rest = std::iter::once_with(|| later_strategies(k, s, edges, base, gate, cx)).flatten();
     match chain.run(std::iter::once(direct).chain(rest)) {
         Ok(out) => Ok(out),
         Err(e) => {
             record_failure(cx, &dump_op(s, edges, base), &[s], &e);
             Err(isolate(k, s, edges, base, p, cx, e))
         }
+    }
+}
+
+/// True if the edge set is fully inside the analytic fast path's scope (KH-04): constant radii,
+/// straight edges between planes or circular edges between planes, cylinders and cones on the
+/// circle's axis, contact strips inside their faces, and end vertices the booleans resolve
+/// exactly (at most two filleted edges meet at a vertex). The set is first extended by the
+/// edges `MakeFillet` would propagate to. [`fillet`] tries the fast path for such sets under
+/// every policy but `exact_only`.
+pub fn analytic_scope(k: &dyn BrepKernel, s: &Shape, edges: &[(EdgeId, FilletSpec)]) -> bool {
+    edges_in_range(s, edges)
+        && super::analytic::plan(k, s, &propagated(k, s, edges), &FilletOpts::default(), None)
+            .is_some()
+}
+
+fn edges_in_range(s: &Shape, edges: &[(EdgeId, FilletSpec)]) -> bool {
+    edges.iter().all(|(e, _)| e.0 < s.count(SubKind::Edge))
+}
+
+/// What the fast path did.
+enum Fast {
+    /// Not in scope: nothing was run.
+    OutOfScope,
+    /// A result that passed the gate.
+    Accepted(RobustOutput),
+    /// It failed or was refused: go on with the chain, logging this attempt first.
+    Failed(super::Attempt),
+    /// Cancelled or out of time: the chain is not run (a deadline never falls through).
+    Stopped(RobustError),
+}
+
+/// The analytic fast path (module `analytic`) under the attempt deadline, its result through
+/// `gate` with the tolerance cap lowered to `max(1e-5 mm, input tolerance)`.
+fn fast_path(
+    k: &dyn BrepKernel,
+    s: &Shape,
+    edges: &[(EdgeId, FilletSpec)],
+    base: &FilletOpts,
+    gate: &Validation,
+    p: &RetryPolicy,
+    cx: &RobustCtx<'_>,
+) -> Fast {
+    use super::analytic::{self, FAST_FUZZY_CAP};
+    use super::{Attempt, AttemptOutcome};
+    use crate::capture::FailureInfo;
+
+    if p.max_attempts < 2 || !edges_in_range(s, edges) {
+        return Fast::OutOfScope;
+    }
+    // The chain's volume bounds are centred on the input volume.
+    let volume = gate.volume_bounds.map(|(lo, hi)| 0.5 * (lo + hi));
+    let Some(plan) = analytic::plan(k, s, &propagated(k, s, edges), base, volume) else {
+        return Fast::OutOfScope;
+    };
+    let mut fast_gate = gate.clone();
+    fast_gate.max_tolerance = FAST_FUZZY_CAP.max(s.max_tolerance());
+    if let Some(bounds) = plan.volume_bounds() {
+        fast_gate.volume_bounds = Some(bounds);
+    }
+    let mut ladder = vec![0.0];
+    ladder.extend(
+        p.fuzzy_ladder
+            .iter()
+            .copied()
+            .filter(|f| *f > 0.0 && *f <= FAST_FUZZY_CAP),
+    );
+    let accept = |shape: &Shape| {
+        validate(k, shape, &fast_gate)
+            .map(|_| ())
+            .map_err(|r| format!("result rejected: {r}"))
+    };
+    let start = std::time::Instant::now();
+    let (r, late) = with_deadline(cx.job, p.attempt_deadline, |ctx| {
+        analytic::build(k, s, &plan, &ladder, &accept, ctx)
+    });
+    let millis = u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX);
+    let attempt = |outcome| Attempt {
+        strategy: StrategyId::AnalyticFastPath,
+        outcome,
+        millis,
+    };
+    let stopped = |class: FailureClass, message: String, error: Option<KernelError>| {
+        let info = FailureInfo::new(class, message.clone());
+        Fast::Stopped(RobustError {
+            class,
+            message,
+            report: RobustReport {
+                attempts: vec![attempt(AttemptOutcome::Failed(info))],
+                ..RobustReport::default()
+            },
+            error: error.map(Box::new),
+        })
+    };
+    if cx.job.is_cancelled() {
+        return stopped(
+            FailureClass::Cancelled,
+            "cancelled".into(),
+            Some(KernelError::Cancelled),
+        );
+    }
+    if late {
+        return stopped(
+            FailureClass::Timeout,
+            format!(
+                "fillet attempt {} exceeded its {} ms deadline",
+                StrategyId::AnalyticFastPath,
+                p.attempt_deadline.as_millis()
+            ),
+            None,
+        );
+    }
+    match r {
+        Ok(built) => {
+            let max_tolerance = built.result.shape.max_tolerance();
+            let mut warnings = Vec::new();
+            if built.fuzzy > 0.0 {
+                warnings.push(format!(
+                    "fillet built with the analytic fast path (fuzzy {:e} mm)",
+                    built.fuzzy
+                ));
+            }
+            Fast::Accepted(RobustOutput {
+                result: built.result,
+                report: RobustReport {
+                    attempts: vec![attempt(AttemptOutcome::Accepted)],
+                    accepted: Some(StrategyId::AnalyticFastPath),
+                    max_tolerance,
+                    warnings,
+                },
+            })
+        }
+        Err(KernelError::Cancelled) => stopped(
+            FailureClass::Cancelled,
+            "cancelled".into(),
+            Some(KernelError::Cancelled),
+        ),
+        Err(e) => Fast::Failed(attempt(AttemptOutcome::Failed(
+            FailureInfo::from_kernel_error(&e, None),
+        ))),
     }
 }
 

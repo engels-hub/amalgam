@@ -98,10 +98,12 @@ fn bench(c: &mut Criterion) {
     }
 }
 
-/// KH-03: the same target for the fillet chain (`robust::fillet::fillet`, direct accepted) on a
-/// 10 mm cube with 4 vertical edges at r = 2 and with all 12 edges at r = 1 (8 corner patches).
+/// KH-03: the same target for the fillet chain (`robust::fillet::chain_only`, direct accepted)
+/// on a 10 mm cube with 4 vertical edges at r = 2 and with all 12 edges at r = 1 (8 corner
+/// patches). KH-04: `fast-path`, `robust::fillet::fillet` taking the analytic fast path (S20
+/// target "p50 ≤ raw `MakeFillet`"), on the edge sets in its scope (the 4 vertical edges).
 fn bench_fillet(c: &mut Criterion) {
-    use amg_brep::robust::fillet::fillet;
+    use amg_brep::robust::fillet::{analytic_scope, chain_only, fillet};
     use amg_brep::{EdgeId, FilletOpts, FilletSpec};
     let k = kernel();
     let p = RetryPolicy::recompute();
@@ -143,11 +145,21 @@ fn bench_fillet(c: &mut Criterion) {
         g.bench_function("robust-direct", |x| {
             x.iter(|| {
                 let job = JobCtx::detached();
-                let out = fillet(&k, &cube, edges, &opts, &p, &RobustCtx::new(&job)).unwrap();
+                let out = chain_only(&k, &cube, edges, &opts, &p, &RobustCtx::new(&job)).unwrap();
                 assert_eq!(out.report.accepted, Some(StrategyId::Direct));
                 black_box(out.result.shape)
             });
         });
+        if analytic_scope(&k, &cube, edges) {
+            g.bench_function("fast-path", |x| {
+                x.iter(|| {
+                    let job = JobCtx::detached();
+                    let out = fillet(&k, &cube, edges, &opts, &p, &RobustCtx::new(&job)).unwrap();
+                    assert_eq!(out.report.accepted, Some(StrategyId::AnalyticFastPath));
+                    black_box(out.result.shape)
+                });
+            });
+        }
         g.finish();
     }
 }

@@ -5,7 +5,7 @@
 # (or the ignored test `kernel_corpus::full_fillet_corpus` with AMG_HARNESS_WRITE_BASELINE=1).
 # Never drop an id to make a regression pass.
 schema = 1
-kernel_version = "occt-8.0.1;amg-brep-1;policy-3"
+kernel_version = "occt-8.0.1;amg-brep-1;policy-4"
 
 [strategy.hardened]
 cases = 216
@@ -25,6 +25,7 @@ passing = [
     "fillet/handmade/cube-corner3-r2",
     "fillet/handmade/cube-corner3-r4",
     "fillet/handmade/cube-edge-r1",
+    "fillet/handmade/cube-edge-r10-full",
     "fillet/handmade/cube-edge-r10p5-too-large",
     "fillet/handmade/cube-edge-r1e-2",
     "fillet/handmade/cube-edge-r1e-3",
@@ -52,6 +53,8 @@ passing = [
     "fillet/handmade/l-block-concave-corner",
     "fillet/handmade/l-block-concave-r1",
     "fillet/handmade/l-block-concave-r3",
+    "fillet/handmade/near-flat-vertex-r5",
+    "fillet/handmade/near-flat-vertex-r50",
     "fillet/handmade/plate-both-loops-r0p9",
     "fillet/handmade/plate-edge-r2p5-too-large",
     "fillet/handmade/plate-hole-rim-r0p5",

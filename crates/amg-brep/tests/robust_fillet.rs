@@ -9,7 +9,8 @@
 //!   seed) through `HardenedKernel` in worker processes.
 //! - `chain::*`: a shape variant and a sequential strategy accepted with warnings and composed
 //!   history (injected faults), isolation by OCCT report, probe and ddmin, `exact_only`, argument
-//!   errors, determinism over runs and 1 vs 8 threads.
+//!   errors, determinism over runs and 1 vs 8 threads. Since KH-04 they run `chain_only` (the
+//!   chain without the analytic fast path in front of it).
 //! - `print_reports` (ignored): the attempts and diagnosis of `AMG_KH03_IDS` cases.
 
 #![allow(
@@ -395,7 +396,7 @@ mod fault;
 #[cfg(feature = "occt")]
 mod chain {
     use amg_brep::capture::FailureClass;
-    use amg_brep::robust::fillet::{FilletFailure, fillet};
+    use amg_brep::robust::fillet::FilletFailure;
     use amg_brep::robust::{HardenedKernel, RetryPolicy, RobustCtx, RobustOutput, StrategyId};
     use amg_brep::{
         BrepKernel, EdgeId, FilletOpts, FilletSpec, InputSub, JobCtx, KernelError, KernelWarning,
@@ -458,6 +459,8 @@ mod chain {
                 .sum::<f64>()
     }
 
+    /// The KH-03 chain alone (`chain_only`): the injected faults hit `BrepKernel::fillet`, which
+    /// the KH-04 fast path in front of `fillet` never calls for these in-scope cube edges.
     fn run(
         k: &dyn BrepKernel,
         s: &Shape,
@@ -466,7 +469,7 @@ mod chain {
     ) -> Result<RobustOutput, FilletFailure> {
         let job = JobCtx::detached();
         let cx = RobustCtx::new(&job);
-        fillet(k, s, edges, &FilletOpts::default(), p, &cx)
+        amg_brep::robust::fillet::chain_only(k, s, edges, &FilletOpts::default(), p, &cx)
     }
 
     #[test]
@@ -480,14 +483,19 @@ mod chain {
         assert_eq!(out.report.warnings.len(), 1, "{:?}", out.report.warnings);
         let v = out.result.shape.volume().unwrap();
         assert!((v - expected(&[2.0])).abs() < 1e-6 * v, "{v}");
-        // Through the decorator the warning becomes a KernelWarning::Strategy.
+        // Through the decorator the warning becomes a KernelWarning::Strategy. A chord spec (the
+        // same r = 2 at 90°) keeps the edge out of the fast path's scope, so the chain runs.
         let h = HardenedKernel::new(
             faulty(FilletFault::DefaultOpts),
             RetryPolicy::recompute(),
             None,
         );
+        let chord = [(
+            e,
+            FilletSpec::Chord(4.0 * std::f64::consts::FRAC_PI_4.sin()),
+        )];
         let r = h
-            .fillet(&s, &edges, &FilletOpts::default(), &JobCtx::detached())
+            .fillet(&s, &chord, &FilletOpts::default(), &JobCtx::detached())
             .unwrap();
         assert!(r.warnings.iter().any(|w| matches!(
             w,

@@ -464,3 +464,72 @@ valid Ok + 57 classified Err (each naming edges), 0 invalid Ok, 0 crashes; raw o
 A first version computed the gate's volume bound from `sub_geom` lengths and projected normals
 (+12.6 % / +6.7 %); lines and circles now take their length from the parameter range and planes
 their normal from the surface.
+
+## 2026-11-29 — KH-04: analytic fast-path fillet, before/after
+
+Source: `kernel_corpus::full_fillet_corpus` (both strategies in worker processes, 4 slots, test
+profile, shared machine with another worker building), plus the in-process tests of
+`tests/robust_fillet_analytic.rs`. `hardened` = `HardenedKernel` with `RetryPolicy::recompute()`,
+whose `fillet` now runs the analytic fast path (`robust::fillet::fillet` → `robust::analytic`)
+before the KH-03 chain. Before = the KH-03 numbers above (same corpus, same baseline). Reports:
+`D:/coding/amalgam-handoff/kh04/{after.json,after.txt,scope.txt}` (not committed).
+
+**Scope as built.** Constant radius, the default `Rational` blend shape, one input solid, and
+every edge (after `MakeFillet`-style tangent propagation) either straight between two planes or a
+circle between planes, cylinders and cones on its axis. Each contact strip must lie inside its
+face (boundary edges and other strips sampled at a quarter of the contact distance), and each end
+vertex must be one the booleans resolve exactly: a perpendicular planar end face, a tangent
+junction with the same section, or a vertex of three planes and three edges of the same
+convexity, where the tool runs on past the end face (two filleted edges there make a miter). Three
+filleted edges at a vertex are out of scope (KH-19).
+
+| set | before (KH-03, hardened) | after (KH-04, hardened) | raw `MakeFillet` (same run) |
+|---|---|---|---|
+| **`analytic & !corner3`: valid Ok / expecting success** (Done-when 1) | 161 / 165 (97.6 %) | **164 / 165 (99.4 %)** | 161 / 165 (97.6 %) |
+| all: valid Ok / expecting success | 183 / 191 (95.8 %) | 186 / 191 (97.4 %) | 183 / 191 |
+| all: clean failures / expecting one | 25 / 25 | 25 / 25 | 25 / 25 |
+| all: invalid Ok | 0 | 0 | 3 |
+| all: crashes | 1 | 1 (`boolean_stack-0005`, out of scope: two filleted edges meet at a vertex of mixed convexity) | 1 |
+| regressions against `fillet-baseline.toml` | – | **0** (Done-when 5) | – |
+| cases the fast path accepts | – | 147 of 215 run in process (68 out of scope, 0 refused) | – |
+| p50 / p95 ms, all | 7.65–11.29 / 59–83 | 22.20 / 74.50 | 3.43 / 16.56 |
+| p50 / p95 ms, `analytic & !corner3` | 9.95 | 23.39 / 69.54 | 2.96 / 12.78 |
+| **p50 / p95 ms, the 147 fast-path cases** (Done-when 3) | – | **17.93 / 60.06** | **3.20 / 8.95** |
+
+The three cases KH-04 gains (all `handmade`, now in the hardened baseline):
+
+| case | raw / KH-03 | KH-04 |
+|---|---|---|
+| `cube-edge-r10-full` | `NotDone` (r = the face width) | valid, both faces consumed, volume exact |
+| `near-flat-vertex-r5` | `InvalidInput` (`MakeFillet::Add` refuses a 178° crease) | valid, 2° cylinder blend, volume exact |
+| `near-flat-vertex-r50` | `InvalidInput` | valid, volume exact |
+
+The one remaining failure of the subset is the OCCT access violation `boolean_stack-0005`
+(KH-09): two of its five edges meet at a vertex of mixed convexity, which the fast path leaves to the chain, so `MakeFillet` still
+runs and crashes.
+
+**Exactness** (Done-when 2, `robust_fillet_analytic::fast_path_results_are_exact_and_tight`):
+all 147 fast-path results are one BRepCheck-valid solid; 99 have an exact volume oracle, worst
+deviation **1.4e-11** relative (target 1e-6; the harness median is 0). Every result's
+`max_tolerance` is ≤ 1e-5 mm except `fillet-after-chamfer-r1`, whose input already has 1e-4 mm
+(the fast path caps at `max(1e-5, input tolerance)`). All fast-path acceptances used the exact
+boolean; no fuzzy rung was needed. Where every tool ends exactly the gate's volume bounds shrink to
+the analytic volume ± 1e-7 relative, so a wrong boolean result cannot pass.
+
+**Out of scope = unchanged** (Done-when 4, `robust_fillet_analytic::other_cases_equal_the_chain_alone`):
+for all 68 corpus cases the fast path does not accept, `fillet` returns the same `.brep` text,
+history and report (timings aside) as `chain_only`, the KH-03 chain alone.
+
+**Time** (Done-when 3, **not met**): on the cases it takes, the fast path is about 6× slower than
+raw `MakeFillet` (p50 17.9 vs 3.2 ms; per-case median ratio 6.3). Its time is the General Fuse
+cut (and fuse for concave edges) plus the gate: `AMG_OCCT_PROFILE=1` on a 6-edge prism shows
+about 25 ms in BOPAlgo's intersection phases and 1–2 ms in tools, scope and history. One cube
+edge costs about 5 ms in the boolean against about 1.5 ms for `MakeFillet`. Tried without effect:
+`check_inverted: false`, `use_obb`, serial booleans (2× slower). Running tools past
+perpendicular end faces instead of stopping in them (no coplanar caps) brought the fast-path
+p50 from about 25 to 18–20 ms. With OCCT 8.0.1's booleans the fast path cannot beat `MakeFillet`
+on cases `MakeFillet` already does; it pays where `MakeFillet` fails.
+
+Criterion (`cargo bench -p amg-brep --features occt --bench robust -- robust-fillet`): the group
+`robust-fillet/cube-4-vertical` gains `fast-path` (`fillet`, fast path accepted) next to `raw`,
+`raw+gate` and `robust-direct` (now `chain_only`).
