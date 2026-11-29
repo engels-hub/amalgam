@@ -44,24 +44,10 @@ pub use point::{ConstructPoint, PointDef};
 /// Forces this module's feature registrations to be linked (registry `link()` convention).
 pub fn link() {}
 
-/// An origin entity of the context component. These need no feature.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum OriginEntity {
-    /// The origin point.
-    Point,
-    /// The X axis.
-    XAxis,
-    /// The Y axis.
-    YAxis,
-    /// The Z axis.
-    ZAxis,
-    /// The XY plane (normal +Z).
-    XYPlane,
-    /// The YZ plane (normal +X).
-    YZPlane,
-    /// The XZ plane (normal −Y, `Plane::XZ`).
-    XZPlane,
-}
+/// An origin entity of the context component. These need no feature. The same type as S01's
+/// [`amg_doc::OriginItem`] (CON-05), so a picked [`EntityRef::Origin`] and a stored
+/// [`RefInput::Origin`] name the same thing (and serialize the same way).
+pub use amg_doc::OriginItem as OriginEntity;
 
 /// One input of a construction feature.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

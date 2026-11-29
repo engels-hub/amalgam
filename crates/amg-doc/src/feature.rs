@@ -359,11 +359,11 @@ pub enum Dependency {
 }
 
 impl Dependency {
-    /// The feature whose output this reads (`None` for an occurrence).
+    /// The feature whose output this reads (`None` for an occurrence or an origin entity).
     pub fn producer(&self) -> Option<FeatureId> {
         match self {
             Dependency::Body(b) => Some(b.origin),
-            Dependency::Entity(e) => Some(entity_producer(e)),
+            Dependency::Entity(e) => entity_producer(e),
             Dependency::Sketch(s) => Some(s.0),
             Dependency::Construction(c) => Some(c.0),
             Dependency::Occurrence(_) => None,
@@ -401,15 +401,16 @@ pub enum ContextBodies {
     All,
 }
 
-/// The feature that produced the entity an `EntityRef` points at.
-fn entity_producer(e: &EntityRef) -> FeatureId {
+/// The feature that produced the entity an `EntityRef` points at (`None` for the origin).
+fn entity_producer(e: &EntityRef) -> Option<FeatureId> {
     match e {
-        EntityRef::Body(b) => b.origin,
-        EntityRef::Topo(t) => t.body.origin,
+        EntityRef::Body(b) => Some(b.origin),
+        EntityRef::Topo(t) => Some(t.body.origin),
         EntityRef::SketchCurve { sketch, .. }
         | EntityRef::SketchPoint { sketch, .. }
-        | EntityRef::Profile { sketch, .. } => sketch.0,
-        EntityRef::Construction(c) => c.0,
+        | EntityRef::Profile { sketch, .. } => Some(sketch.0),
+        EntityRef::Construction(c) => Some(c.0),
+        EntityRef::Origin(_) => None,
         EntityRef::InContext { target, .. } => entity_producer(target),
     }
 }

@@ -85,6 +85,9 @@ pub enum EntityRef {
     },
     /// A construction plane, axis or point.
     Construction(ConstructionId),
+    /// An origin point, axis or plane of the context component (CON-05). Needs no feature
+    /// and always resolves.
+    Origin(OriginItem),
     /// Entity seen through an occurrence path (assemblies, S06 joint origins).
     InContext {
         /// Occurrences from the context component down to the target's component.
@@ -92,6 +95,77 @@ pub enum EntityRef {
         /// The referenced entity inside that component.
         target: Box<EntityRef>,
     },
+}
+
+/// An origin entity of a component (CON-05): the point, the three axes and the three planes
+/// of its coordinate system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum OriginItem {
+    /// The origin point.
+    Point,
+    /// The X axis.
+    XAxis,
+    /// The Y axis.
+    YAxis,
+    /// The Z axis.
+    ZAxis,
+    /// The XY plane (normal +Z).
+    XYPlane,
+    /// The YZ plane (normal +X).
+    YZPlane,
+    /// The XZ plane (normal −Y, `Plane::XZ`).
+    XZPlane,
+}
+
+impl OriginItem {
+    /// All seven, in browser order: point, planes, axes.
+    pub const ALL: [OriginItem; 7] = [
+        OriginItem::Point,
+        OriginItem::XYPlane,
+        OriginItem::XZPlane,
+        OriginItem::YZPlane,
+        OriginItem::XAxis,
+        OriginItem::YAxis,
+        OriginItem::ZAxis,
+    ];
+
+    /// True for the three planes.
+    pub fn is_plane(self) -> bool {
+        matches!(
+            self,
+            OriginItem::XYPlane | OriginItem::YZPlane | OriginItem::XZPlane
+        )
+    }
+
+    /// True for the three axes.
+    pub fn is_axis(self) -> bool {
+        matches!(
+            self,
+            OriginItem::XAxis | OriginItem::YAxis | OriginItem::ZAxis
+        )
+    }
+
+    /// The item's geometry in its component's space (the point is at zero, the axes and
+    /// planes go through it; `Plane::XY` / `YZ` / `XZ` frames).
+    pub fn geom(self) -> crate::eval::ConstructionGeom {
+        use crate::eval::ConstructionGeom as G;
+        use amg_core::{Dir3, Line3, Plane};
+        let axis = |dir: Dir3| {
+            G::Axis(Line3 {
+                point: Point3::ZERO,
+                dir,
+            })
+        };
+        match self {
+            OriginItem::Point => G::Point(Point3::ZERO),
+            OriginItem::XAxis => axis(Dir3::X),
+            OriginItem::YAxis => axis(Dir3::Y),
+            OriginItem::ZAxis => axis(Dir3::Z),
+            OriginItem::XYPlane => G::Plane(Plane::XY),
+            OriginItem::YZPlane => G::Plane(Plane::YZ),
+            OriginItem::XZPlane => G::Plane(Plane::XZ),
+        }
+    }
 }
 
 /// S03 [`amg_sketch::ProfileFingerprint`] with `Eq`/`Hash` quantised like

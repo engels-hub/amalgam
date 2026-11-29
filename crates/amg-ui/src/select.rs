@@ -125,7 +125,9 @@ impl EntityFilter {
                     .union(EntityFilter::SKETCH_POINT)
                     .union(EntityFilter::PROFILE),
             ),
-            PickTarget::Construction(_) => self.contains(EntityFilter::CONSTRUCTION),
+            PickTarget::Construction(_) | PickTarget::Origin(_) => {
+                self.contains(EntityFilter::CONSTRUCTION)
+            }
             PickTarget::Occurrence(_) => self.contains(EntityFilter::OCCURRENCE),
         }
     }
@@ -371,6 +373,7 @@ pub fn target_for_entity(
             eval.construction(*c)?;
             Some(PickTarget::Construction(*c))
         }
+        EntityRef::Origin(o) => Some(PickTarget::Origin(*o)),
         EntityRef::InContext { path, target } => match (path.as_slice(), target.as_ref()) {
             ([occ], EntityRef::Body(b)) => {
                 design.occurrence(*occ)?;
@@ -391,6 +394,8 @@ fn alive(e: &EntityRef, design: &Design, eval: &Evaluated) -> bool {
         EntityRef::Body(b) => eval.body(*b).is_some(),
         EntityRef::Topo(r) => naming::resolve_topo(eval, r).is_some(),
         EntityRef::Construction(c) => eval.construction(*c).is_some(),
+        // CON-05: the origin always resolves.
+        EntityRef::Origin(_) => true,
         EntityRef::SketchCurve { sketch, .. }
         | EntityRef::SketchPoint { sketch, .. }
         | EntityRef::Profile { sketch, .. } => eval.sketch(*sketch).is_some(),
@@ -441,6 +446,7 @@ impl SelItem {
                 body, sub: None, ..
             } => EntityRef::Body(body),
             PickTarget::Construction(c) => EntityRef::Construction(c),
+            PickTarget::Origin(o) => EntityRef::Origin(o),
             PickTarget::Body { sub: Some(_), .. }
             | PickTarget::Sketch(_)
             | PickTarget::Occurrence(_) => return None,

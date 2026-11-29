@@ -110,6 +110,7 @@ pub(crate) fn describe(item: &SelItem, design: &Design) -> String {
         }
         PickTarget::Sketch(s) => format!("Sketch {}", s.0.0),
         PickTarget::Construction(c) => format!("Construction {}", c.0.0),
+        PickTarget::Origin(o) => amg_features::construct::dialog::origin_label(o).to_owned(),
         PickTarget::Occurrence(o) => format!("Component {}", o.0),
     }
 }

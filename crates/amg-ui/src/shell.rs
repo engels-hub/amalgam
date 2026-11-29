@@ -568,7 +568,7 @@ impl DockContent for ShellDock<'_> {
                     tokens: self.tokens,
                     doc: self.doc.id,
                     camera: &self.doc.camera,
-                    overlays: &self.doc.tools.overlay,
+                    overlays: &self.doc.tools.view_overlay,
                     sections: &self.doc.tools.sections.planes,
                 };
                 *self.viewport_response = Some(self.viewport.show(ui, &frame));

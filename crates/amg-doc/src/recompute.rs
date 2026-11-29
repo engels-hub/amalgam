@@ -615,7 +615,11 @@ impl<'a> Pass<'a> {
             }
             Dependency::Entity(e) => {
                 h.tag(2);
-                h.key(self.producer_of_entity(e)?);
+                match self.producer_of_entity(e)? {
+                    Some(k) => h.key(k),
+                    // The origin has no producer: its item is the whole input.
+                    None => h.tag(origin_tag(e)),
+                }
             }
             Dependency::Sketch(s) => {
                 h.tag(3);
@@ -749,20 +753,24 @@ impl<'a> Pass<'a> {
         self.body_key.get(&b).ok_or_else(|| self.upstream(b.origin))
     }
 
-    fn producer_of_entity(&self, e: &EntityRef) -> Result<&CacheKey, Diagnostic> {
+    /// The cache key of the entity's producer (`None` for the origin, which has none).
+    fn producer_of_entity(&self, e: &EntityRef) -> Result<Option<&CacheKey>, Diagnostic> {
         match e {
-            EntityRef::Body(b) => self.producer_of_body(*b),
-            EntityRef::Topo(t) => self.producer_of_body(t.body),
+            EntityRef::Body(b) => self.producer_of_body(*b).map(Some),
+            EntityRef::Topo(t) => self.producer_of_body(t.body).map(Some),
             EntityRef::SketchCurve { sketch, .. }
             | EntityRef::SketchPoint { sketch, .. }
             | EntityRef::Profile { sketch, .. } => self
                 .sketch_key
                 .get(sketch)
+                .map(Some)
                 .ok_or_else(|| self.upstream(sketch.0)),
             EntityRef::Construction(c) => self
                 .construction_key
                 .get(c)
+                .map(Some)
                 .ok_or_else(|| self.upstream(c.0)),
+            EntityRef::Origin(_) => Ok(None),
             EntityRef::InContext { target, .. } => self.producer_of_entity(target),
         }
     }
@@ -781,6 +789,15 @@ impl<'a> Pass<'a> {
             format!("an input is not available: {producer} {why}"),
             Some(ErrorCause::Upstream(producer)),
         )
+    }
+}
+
+/// Cache-key tag of the origin entity at the end of an in-context chain (`0` if none).
+fn origin_tag(e: &EntityRef) -> u8 {
+    match e {
+        EntityRef::Origin(o) => 1 + *o as u8,
+        EntityRef::InContext { target, .. } => origin_tag(target),
+        _ => 0,
     }
 }
 

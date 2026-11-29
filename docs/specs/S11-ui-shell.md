@@ -3314,3 +3314,27 @@ Flagged for lane D review. No new third-party dependency; no change to `amg-rend
   occurrence (`EntityFilter::OCCURRENCE` has no `EntityRef` yet) so the pattern and mirror dialogs
   can offer components; until then component patterns and mirrors are reachable only through
   `amg_features::solid::component::{pattern_occurrences, mirror_occurrences}` (API / scripting).
+
+### 2026-11-29: CON-05 (lane A, S05 origin display and picking) - additive framework hooks
+Flagged for lane D review. No new third-party dependency; existing tests and the shell snapshots
+pass unchanged.
+- **`pick::PickTarget::Origin(OriginItem)`.** `scene::PickMap` maps it to fixed keys reserved at
+  the top of the id range (`u32::MAX - 15 ..`), outside `keys()` / `len()`, valid in every
+  document; `render` / `target` handle it. `scene::OriginPick { item, shape }`,
+  `SceneAdapter::{set_origin_picks, origin_picks}`.
+- **`pick::CpuPickService`:** point picks with `EntityFilter::CONSTRUCTION` also hit the origin
+  shapes, never in front of what lies at the same place (point at its depth, axes half and
+  planes one pick radius behind) and not behind the nearest mesh surface along the ray (whatever
+  the filter).
+- **`layer::LayerOut`:** new `origin_picks: &mut Vec<OriginPick>` and `background: &mut
+  OverlayList` (drawn under the frame's overlays, kept out of `tool_overlays()`).
+  `AmalgamApp::view_overlays()` is what the view draws (background, then the tool's list, via
+  S10 `OverlayList::append`); the shell's `ViewportFrame::overlays` now points at it.
+- **`select`:** `EntityFilter::admits` lets origin targets through with `CONSTRUCTION`;
+  `SelItem::from_target`, `target_for_entity` and the alive check handle `EntityRef::Origin`
+  (always alive); the select-through label is the origin item's name.
+- **`browser`:** each origin row has an eye and selects its item; `visibility` gains `shown`,
+  `origin_item_key`, `origin_item_of_key`, `origin_item_eye`, `origin_item_visible`,
+  `set_origin_item_command` and the optional `data.shown` field (see the S05 log).
+- **`sketch` (Create Sketch), `feature_dialog`, `inspect`:** the hovered origin plane starts a
+  sketch; dialogs map `EntityRef::Origin` to its target; Measure / Section Analysis accept it.

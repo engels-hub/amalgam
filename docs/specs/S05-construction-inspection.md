@@ -800,7 +800,7 @@ pub mod display {
 | INS-12 | Zebra stripes (RND-08) and B-rep isocurves (S02 `iso_curves`) as overlays, with stripe direction / density controls | INS-05, BREP-08, RND-08 | P1 | Todo | Zebra toggles per body with controls applied; a G1 vs G2 blend test pair shows the expected stripe kink (screenshot test via RND-09). Isocurves of a cylinder face give n_u straight lines and n_v circles within the tessellation deflection. |
 | INS-13 | Section capping leftovers from INS-02: pinch vertices (shared by several boundary loops), crossing loops after snapping capped with splits instead of the fallback, the 1 extra non-manifold edge at snap 0 (thingi10k-130974), and the 10-model `SectionStats` goldens; the same fixes go into MESH-09's capped `plane_cut` | INS-02 | P1 | Todo | 1. All 620 INS-02 corpus cuts are closed and manifold (Done-when 1 of INS-02 at 100 %), and MESH-09's capped cut passes the same set. 2. The `SectionStats` goldens for 10 corpus models are in `tests/golden/`. |
 | INS-14 | Section on a deleted face base: persist the last resolved plane of a face-based section in the `.amg` file (follow-up to INS-11, owner 2026-11-28), so after reopening the section keeps that plane with the same "base face missing" warning | INS-11, DOC-14 | P1 | Done | 1. A section on a planar face whose face is then deleted keeps its plane after save → load, with the warning. 2. Re-picking a face clears the stored fallback. 3. Older files without the field load unchanged (format version rule of S01). |
-| CON-05 | Origin display and picking (owner 2026-11-29: "origin is not being displayed"): draw the origin point, the X/Y/Z axes (red/green/blue) and the XY/XZ/YZ planes as RND-07 overlays sized to the view like construction geometry, following the browser Origin eye and its per-item eyes (`ui.visibility`); make them pickable and usable wherever construction planes/axes/points are accepted (sketch on plane, construct dialogs, measure), through an additive `EntityRef::Origin(OriginItem)` (S01 Interface change, lane E) | CON-04, UI-07 | P1 | Todo | 1. In a new design the origin is visible: point and three axes by default, the planes when their eye is on (Fusion default); hiding Origin in the browser hides all of it. 2. Clicking an origin plane in the viewport starts a sketch on it and selects it as a construction-plane input in the CON-04 dialogs; the same for axes and the point. 3. An origin reference survives save/load and never fails to resolve. 4. Origin overlays do not hide geometry (drawn with depth test, planes translucent). |
+| CON-05 | Origin display and picking (owner 2026-11-29: "origin is not being displayed"): draw the origin point, the X/Y/Z axes (red/green/blue) and the XY/XZ/YZ planes as RND-07 overlays sized to the view like construction geometry, following the browser Origin eye and its per-item eyes (`ui.visibility`); make them pickable and usable wherever construction planes/axes/points are accepted (sketch on plane, construct dialogs, measure), through an additive `EntityRef::Origin(OriginItem)` (S01 Interface change, lane E) | CON-04, UI-07 | P1 | Review | 1. In a new design the origin is visible: point and three axes by default, the planes when their eye is on (Fusion default); hiding Origin in the browser hides all of it. 2. Clicking an origin plane in the viewport starts a sketch on it and selects it as a construction-plane input in the CON-04 dialogs; the same for axes and the point. 3. An origin reference survives save/load and never fails to resolve. 4. Origin overlays do not hide geometry (drawn with depth test, planes translucent). |
 
 ## Testing
 - **Unit and analytic tests** for every `measure`, `section`, `props`, `fields` and
@@ -1916,6 +1916,99 @@ crates with `occt`).
 ### 2026-11-29 - Owner feedback: origin not displayed
 - The CON-04 deviation (origin planes, axes and point are not `EntityRef`s, so they are chosen in the dialog only and not drawn) is visible to the owner as "origin is not being displayed". New **CON-05** (P1, Phase 3 lane A): draw the origin, follow the browser eyes, make it pickable through an additive `EntityRef::Origin` (S01 Interface change).
 
+### 2026-11-29 - CON-05 origin display and picking (lane A)
+
+*Landed* (no new third-party dependency, no new icon):
+- **S01 (`amg-doc`, lane E), additive:** `OriginItem` (`Point`, `XAxis`, `YAxis`, `ZAxis`,
+  `XYPlane`, `YZPlane`, `XZPlane`; `ALL`, `is_plane`, `is_axis`, `geom`) and
+  `EntityRef::Origin(OriginItem)`: the origin of the context component (through `InContext`, of
+  the component the path ends in). Details under S01 Interface changes 2026-11-29.
+  `amg_features::construct::OriginEntity` is now a re-export of `OriginItem` (same variants, same
+  serde form), so a picked origin and one chosen in a dialog are the same value.
+- **Resolution never fails:** CON-03 `resolve_entity` returns `math::origin_geom` for
+  `EntityRef::Origin` (placed by the occurrence path); sketch planes (`PlaneInput::Ref(Origin(..))`),
+  SK-09 projection (origin point / axes like construction geometry), `inspect::doc::base`
+  (`is_construction`) and the dialog filters (`EntityFilter::admits`, `Accepts::fits`) take it.
+  A construction dialog stores a picked origin entity as `RefInput::Origin` (as the "from"
+  chooser does).
+- **Display** (`amg-ui::construct::ConstructionLayer`): the root component's point, X / Y / Z axes
+  (red / green / blue) and XY / XZ / YZ planes (in their normal's colour), sized with
+  `display_extent` over `origin_bounds` (the cube about the origin that holds the visible bodies,
+  so they are centred at the origin and reach past every body; 20 mm without bodies). Drawn
+  planes, then axes, then the point, all `DepthMode::Test`, plane fill alpha 0.12 (RND-07 writes
+  no depth for a translucent fill); `origin_style` holds the styles. The overlays go to the new
+  `LayerOut::background` list: the view draws it under everything else, and it stays out of
+  `tool_overlays()` (`AmalgamApp::view_overlays()` is what the view draws).
+- **Visibility** (`ui.visibility`): the Origin folder eye as before (`"origin"`), plus one eye per
+  item (`origin/{o,x,y,z,xy,xz,yz}`, the existing browser rows). Fusion's default: point and axes
+  shown, planes not; a shown plane is recorded in the new `data.shown` field (absent from older
+  records and not written while empty), a hidden point / axis in `data.hidden`
+  (`origin_item_visible`, `set_origin_item_command`). The rows also select the item.
+- **Picking:** `PickTarget::Origin(OriginItem)` with fixed render keys reserved at the top of the
+  id range (outside `PickMap::keys`, so key counts and fresh-key tests are unchanged); each
+  overlay carries its key as handle (GPU), and `SceneAdapter::origin_picks` feeds the CPU
+  service. CPU ordering: the origin is never in front of what lies at the same place (point at
+  its depth, axes half and planes one pick radius behind) and is not hit behind the nearest mesh
+  surface (it is drawn depth tested). Selection (`SelItem`, `target_for_entity`, selection sets),
+  hover, Create Sketch (a hovered origin plane gives `PlaneInput::Origin*`), the CON-04 dialogs,
+  Section Analysis (an origin plane as `SectionBase::Ref(Origin)`) and Measure take it.
+
+*Done-when evidence* (`cargo nextest run -p amg-ui -p amg-features -p amg-doc -p amg-render`,
+default features: amg-ui 452 passed, 2 skipped; amg-doc + amg-features + amg-render 901 passed,
+3 skipped; GPU tests ran on an RTX 5060 Ti, DX12):
+1. **Defaults and the Origin eye:** `a_new_design_shows_the_point_and_axes_and_the_browser_eyes_follow`
+   (`amg-ui/tests/origin.rs`): a new design draws and can pick exactly point + 3 axes; the browser
+   shows `Hide O/X/Y/Z`, `Show XY/XZ/YZ`; "Show XY" adds the plane (one undo entry), "Hide X"
+   removes the axis; "Hide Origin" leaves nothing drawn, nothing in the CPU pick list and no
+   origin hit at the origin; undo restores. Unit tests in `browser::visibility`
+   (`origin_defaults_are_fusions_and_the_folder_eye_hides_everything`,
+   `records_without_shown_read_and_write_as_before`).
+2. **Picked as sketch plane and construction input:** `clicking_an_origin_plane_starts_a_sketch_on_it`
+   clicks the shown XY plane at (-200, -200, 0), beyond Create Sketch's own plane quads (with the
+   plane hidden the same click creates nothing): the sketch is `PlaneInput::OriginXY`, `Ok`, on
+   `Plane::XY`. `origin_planes_axes_and_the_point_fill_construction_inputs`: clicking the XY plane,
+   the X axis and the point fills Offset Plane's "Plane", Axis Through Edge's "Edge" and Point at
+   Vertex's "Point" with `EntityRef::Origin(..)`; after OK the features store `RefInput::Origin(..)`
+   and are `Ok`. `measure_takes_origin_items_picked_in_the_view`; GPU:
+   `gpu::gpu_picks_origin_planes_axes_and_the_point_by_their_handles` (plane, Y axis and point
+   selected through their overlay handles with `GpuPickService`).
+3. **Save / load, never fails:** `origin_references_survive_save_and_load_and_always_resolve`
+   (`amg-features/tests/construct_origin.rs`): a sketch on `Origin(XZPlane)` and offset planes on
+   `Origin(YZPlane)` / `Origin(XYPlane)` (same data otherwise: the cache key tells them apart)
+   save, load to an identical design JSON containing `"Origin":"XZPlane"`, and recompute without
+   the cache to the same planes, all `Ok`. `every_origin_reference_resolves_like_the_dialog_origin_entity`
+   (all 7 items); amg-doc `origin_refs_serialize_compactly_and_older_refs_read_unchanged`
+   (`{"Origin":"XYPlane"}`, through `InContext`; a pre-CON-05 `{"Construction":12}` reads and
+   writes unchanged) and `an_origin_dependency_has_no_producer`.
+4. **Never hides geometry:** `the_origin_is_depth_tested_and_its_planes_are_translucent`
+   (`DepthMode::Test` for all 7 items, plane fill alpha 0.12, axis colours R / G / B; drawn in the
+   view's list, not the tool's; the Origin eye empties it) and
+   `the_origin_is_sized_like_construction_geometry_and_stays_behind_bodies` (40 mm cube: plane
+   centred at the origin, half size 48 mm; a click on the cube's top face picks the cube and not the
+   Z axis behind it; on the bottom face in the XY plane the face comes first).
+
+Existing tests pass unchanged (fmt; `cargo clippy --workspace --all-targets -- -D warnings`
+clean; the shell snapshots are unchanged).
+
+*Deviations:*
+- Measure picks origin items in the view only with its new **Origin** check box (off by default):
+  with it on by default, clicks on sketch geometry lying on an origin axis would measure the axis
+  (an existing INS-07 test clicks exactly there). "Add origin" works as before.
+- The origin overlays are drawn into a separate background list (`LayerOut::background`) rather
+  than the frame's overlay list, so tools' and panels' overlay assertions (`tool_overlays()`) are
+  unchanged; that needed an additive `OverlayList::append` in `amg-render` (S10 Interface changes
+  2026-11-29) and the shell viewport passing `view_overlays()`.
+- On the CPU the point wins over an axis seen end-on at the origin; on the GPU the end-on axis,
+  which is nearer to the camera, wins (true depth).
+
+*Leftovers:*
+- Only the root component's origin is drawn and listed; sub-component origins (Fusion shows them
+  per component) are not, although `InContext { path, Origin }` resolves.
+- No labels ("X", "XY") on the drawn items.
+- The single construction bit of `select::EntityFilter` still cannot tell planes, axes and
+  points apart (CON-04 leftover): with a plane shown, a line input still gets the axis first only
+  because of the CPU ordering.
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -2000,3 +2093,14 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   every layer of that document.
 - **Lane E (`amg-doc`):** no change. The INS-11 request (updating a record's cached values without
   an undo step) is no longer needed for sections.
+
+### 2026-11-29: CON-05 additions
+- **`amg-features`** (additive): `construct::OriginEntity` re-exports `amg_doc::OriginItem`;
+  `construct::dialog::origin_label` is public; `RefInput::Ref(EntityRef::Origin(..))` resolves
+  everywhere `RefInput::Origin` does.
+- **`amg-ui::construct`** (lane A): `OriginShown`, `ConstructionLayer::origin`, `origin_bounds`,
+  `OriginStyle`, `origin_style`, `ORIGIN_PLANE_ALPHA`; `sketch::tools::origin_plane_input`.
+- **`amg-ui::inspect`** (lane A): `MeasureSnapshot::origin` (the new "Origin" check box); origin
+  planes as Section Analysis bases.
+- Lane E and framework changes: S01 Interface changes 2026-11-29, S10 Interface changes
+  2026-11-29, S11 Interface changes 2026-11-29 (CON-05).

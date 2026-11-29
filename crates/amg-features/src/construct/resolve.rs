@@ -318,6 +318,11 @@ fn resolve_entity(
             };
             Ok((ResolvedRef::new(geom), false))
         }
+        // CON-05: the origin of the component the path ends in; never fails.
+        EntityRef::Origin(o) => {
+            let t = placement(source, path)?;
+            Ok((ResolvedRef::new(math::origin_geom(*o, &t)), false))
+        }
         EntityRef::Topo(topo) => resolve_topo(source, topo, path),
         EntityRef::SketchCurve { sketch, curve } => {
             let t = placement(source, path)?;

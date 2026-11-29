@@ -113,12 +113,23 @@ pub(super) fn mods_ctrl(m: egui::Modifiers) -> bool {
 
 // ===== Create Sketch =====
 
+/// The sketch plane input of an origin plane (CON-05; the point and the axes give XY).
+pub fn origin_plane_input(o: amg_doc::OriginItem) -> PlaneInput {
+    match o {
+        amg_doc::OriginItem::XZPlane => PlaneInput::OriginXZ,
+        amg_doc::OriginItem::YZPlane => PlaneInput::OriginYZ,
+        _ => PlaneInput::OriginXY,
+    }
+}
+
 /// Create Sketch: pick an origin plane (drawn as quads) or a construction plane; the new
 /// sketch opens in sketch mode.
 #[derive(Debug)]
 pub struct CreateSketchTool {
     hovered: Option<(&'static str, Plane)>,
     hovered_construction: Option<(amg_doc::ConstructionId, Plane)>,
+    /// An origin plane under the cursor as the document draws it (CON-05).
+    hovered_origin: Option<amg_doc::OriginItem>,
     half: f64,
 }
 
@@ -128,6 +139,7 @@ impl CreateSketchTool {
         CreateSketchTool {
             hovered: None,
             hovered_construction: None,
+            hovered_origin: None,
             half: 40.0,
         }
     }
@@ -221,6 +233,10 @@ impl Tool for CreateSketchTool {
                 }),
             _ => None,
         });
+        self.hovered_origin = cx.hover().and_then(|h| match h.item.target {
+            PickTarget::Origin(o) if o.is_plane() => Some(o),
+            _ => None,
+        });
     }
 
     fn input(&mut self, ev: &ViewportEvent, cx: &mut ToolCx<'_>) -> InputResult {
@@ -236,6 +252,10 @@ impl Tool for CreateSketchTool {
             } => {
                 if let Some((c, _)) = self.hovered_construction {
                     self.create(cx, PlaneInput::Ref(EntityRef::Construction(c)));
+                    return InputResult::Consumed;
+                }
+                if let Some(o) = self.hovered_origin {
+                    self.create(cx, origin_plane_input(o));
                     return InputResult::Consumed;
                 }
                 match self.origin_hit(ray) {

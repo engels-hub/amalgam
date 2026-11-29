@@ -33,7 +33,7 @@ pub enum BaseError {
 /// be resolved in a job.
 pub fn is_construction(e: &EntityRef) -> bool {
     match e {
-        EntityRef::Construction(_) => true,
+        EntityRef::Construction(_) | EntityRef::Origin(_) => true,
         EntityRef::InContext { target, .. } => is_construction(target),
         _ => false,
     }
