@@ -196,6 +196,16 @@ fn construction_base(
     Some((entity, plane))
 }
 
+/// An origin plane as a reference base (CON-05; `None` for the point and the axes).
+fn origin_base(env: &crate::app::CmdEnv<'_>, o: amg_doc::OriginItem) -> Option<(EntityRef, Plane)> {
+    if !o.is_plane() {
+        return None;
+    }
+    let entity = EntityRef::Origin(o);
+    let plane = crate::construct::base_plane(env.design, env.evaluated, &entity)?;
+    Some((entity, plane))
+}
+
 /// The Section Analysis tool (see the module docs).
 pub struct SectionTool {
     editing: Option<ExtKey>,
@@ -265,10 +275,12 @@ impl SectionTool {
         let mut preselected_face = None;
         let mut construction = None;
         for i in init.preselection {
-            if construction.is_none()
-                && let PickTarget::Construction(c) = i.target
-            {
-                construction = construction_base(env, c);
+            if construction.is_none() {
+                match i.target {
+                    PickTarget::Construction(c) => construction = construction_base(env, c),
+                    PickTarget::Origin(o) => construction = origin_base(env, o),
+                    _ => {}
+                }
             }
             match i.target {
                 PickTarget::Body {
@@ -518,8 +530,13 @@ impl SectionTool {
                         self.resolve_face(t, cx);
                         break;
                     }
-                    PickTarget::Construction(c) => {
-                        if let Some((entity, plane)) = construction_base(&cx.env(), c) {
+                    PickTarget::Construction(_) | PickTarget::Origin(_) => {
+                        let base = match t {
+                            PickTarget::Origin(o) => origin_base(&cx.env(), o),
+                            PickTarget::Construction(c) => construction_base(&cx.env(), c),
+                            _ => None,
+                        };
+                        if let Some((entity, plane)) = base {
                             if let Some(j) = self.job.take() {
                                 j.cancel();
                             }

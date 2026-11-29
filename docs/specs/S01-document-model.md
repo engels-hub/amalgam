@@ -2191,3 +2191,18 @@ Small changes in `recompute.rs`; no change to `Dependency`, `design.json` or `EN
   already evaluated document returns `Ok` whatever the token says. It polls the job handle (sleep up to 1 ms),
   because `amg-jobs` has no wait that also watches a foreign token.
 - `recompute_blocking` is unchanged. Test: `tests/document.rs` `blocking_recompute_can_be_cancelled_from_outside`.
+
+### 2026-11-29: origin references (CON-05, lane A; additive, lane E to confirm)
+- `naming::OriginItem` (re-exported at the crate root): `Point`, `XAxis`, `YAxis`, `ZAxis`,
+  `XYPlane`, `YZPlane`, `XZPlane`, with `ALL`, `is_plane`, `is_axis` and `geom()` (the
+  component-space `ConstructionGeom`: point at zero, axes and planes through it, `Plane::XY / YZ /
+  XZ` frames). Same variants and serde form as S05's `OriginEntity`, which now re-exports it.
+- `EntityRef::Origin(OriginItem)`: the origin of the context component; inside `InContext`, of the
+  component the path ends in. Serialized `{"Origin":"XYPlane"}`; no existing variant changed, so
+  older files read and write unchanged. It always resolves (no producer).
+- `Dependency::producer()` is `None` for an `Entity` dependency on the origin (the private
+  `entity_producer` returns `Option`). Recompute cache key: such a dependency hashes tag 2 and the
+  item (`origin_tag`) instead of a producer key; every existing key keeps its layout.
+- Tests: `naming::tests::{origin_refs_serialize_compactly_and_older_refs_read_unchanged,
+  an_origin_dependency_has_no_producer}`; `amg-features/tests/construct_origin.rs` (save / load,
+  recompute without the cache). `cargo nextest run -p amg-doc` passes unchanged.

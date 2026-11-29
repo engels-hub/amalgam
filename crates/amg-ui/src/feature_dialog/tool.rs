@@ -152,6 +152,7 @@ fn item_for_ref(
             sub: None,
         }),
         EntityRef::Construction(c) => Some(PickTarget::Construction(*c)),
+        EntityRef::Origin(o) => Some(PickTarget::Origin(*o)),
         EntityRef::InContext { path, .. } => path.first().map(|o| PickTarget::Occurrence(*o)),
         EntityRef::SketchCurve { sketch, .. } | EntityRef::SketchPoint { sketch, .. } => {
             Some(PickTarget::Sketch(*sketch))

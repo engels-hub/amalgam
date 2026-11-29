@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use amg_core::{Point3, Ray3};
-use amg_doc::{BodyId, ConstructionId, OccurrenceId, SketchId, TopoKind};
+use amg_doc::{BodyId, ConstructionId, OccurrenceId, OriginItem, SketchId, TopoKind};
 use amg_render::{
     PickFilter, PickRegion, PickRequest, PickResult, RectMode, Renderer, SubKind, ViewId,
 };
@@ -39,6 +39,8 @@ pub enum PickTarget {
     Sketch(SketchId),
     /// Construction geometry.
     Construction(ConstructionId),
+    /// An origin point, axis or plane of the root component (additive, CON-05).
+    Origin(OriginItem),
     /// An occurrence (component pick priority, UI-04).
     Occurrence(OccurrenceId),
 }
@@ -308,7 +310,10 @@ impl CpuPickService {
             } => {
                 let subs = filter.intersects(EntityFilter::EDGE | EntityFilter::VERTEX);
                 let mut hits = Vec::new();
+                // The nearest displayed surface, whatever the filter (it hides the origin).
+                let mut front: Option<f64> = None;
                 for h in scene.raycast(ray, PickMode::AllAlongRay) {
+                    front = Some(front.map_or(h.t, |f: f64| f.min(h.t)));
                     let Some(target) = scene.pick_map().target(h.key, Some(h.sub)) else {
                         continue;
                     };
@@ -330,7 +335,7 @@ impl CpuPickService {
                     }
                 }
                 if filter.contains(EntityFilter::CONSTRUCTION) {
-                    construction::merge(&mut hits, scene, ray, view, *radius_pt);
+                    construction::merge(&mut hits, scene, ray, view, *radius_pt, front);
                 }
                 if *mode == PickMode::Nearest {
                     hits.truncate(1);
@@ -502,28 +507,61 @@ mod construction {
         }
     }
 
-    /// Adds the construction hits to the mesh `hits`, front to back.
+    /// Adds the construction and origin hits to the mesh `hits`, front to back.
     pub(super) fn merge(
         hits: &mut Vec<PickHitUi>,
         scene: &SceneAdapter,
         ray: &Ray3,
         view: &CameraView,
         radius_pt: f32,
+        front: Option<f64>,
     ) {
         let radius_pt = f64::from(radius_pt.max(MIN_RADIUS_PT));
-        let found: Vec<(f64, PickHitUi)> = scene
+        // `front`: the nearest mesh surface along the ray. The origin is drawn depth tested,
+        // so it is not picked behind it (CON-05).
+        // Construction geometry and the origin (CON-05) as drawn this frame.
+        let shapes = scene
             .construction_picks()
             .iter()
-            .filter_map(|c| {
-                let (t, world, bias) = hit(&c.shape, ray, |p| radius_pt * view.world_per_point(p))?;
+            .map(|c| (PickTarget::Construction(c.id), &c.shape))
+            .chain(
+                scene
+                    .origin_picks()
+                    .iter()
+                    .map(|o| (PickTarget::Origin(o.item), &o.shape)),
+            );
+        let found: Vec<(f64, PickHitUi)> = shapes
+            .filter_map(|(target, shape)| {
+                let (t, world, bias) = hit(shape, ray, |p| radius_pt * view.world_per_point(p))?;
                 #[allow(clippy::cast_possible_truncation, reason = "S10 depth is f32")]
                 let depth = t as f32;
                 let hit = PickHitUi {
-                    target: PickTarget::Construction(c.id),
+                    target,
                     world,
                     depth,
                 };
-                Some((t - bias, hit))
+                // The origin (CON-05) is behind geometry at the same place, never in front of
+                // it: the point sorts at its depth, an axis half and a plane one pick radius
+                // behind, so at the origin the point wins over the axes and an axis over the
+                // plane it lies in.
+                let key = match target {
+                    PickTarget::Origin(o) => {
+                        let r = radius_pt * view.world_per_point(world);
+                        if front.is_some_and(|f| t > f + r) {
+                            return None;
+                        }
+                        let rank = if o.is_plane() {
+                            1.0
+                        } else if o.is_axis() {
+                            0.5
+                        } else {
+                            0.0
+                        };
+                        t + rank * r
+                    }
+                    _ => t - bias,
+                };
+                Some((key, hit))
             })
             .collect();
         if found.is_empty() {
@@ -539,8 +577,10 @@ mod construction {
         all.sort_by(|a, b| a.0.total_cmp(&b.0));
         // Geometry seen through several occurrences is one target.
         for (_, h) in all {
-            let repeated = matches!(h.target, PickTarget::Construction(_))
-                && hits.iter().any(|o| o.target == h.target);
+            let repeated = matches!(
+                h.target,
+                PickTarget::Construction(_) | PickTarget::Origin(_)
+            ) && hits.iter().any(|o| o.target == h.target);
             if !repeated {
                 hits.push(h);
             }

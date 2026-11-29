@@ -94,6 +94,10 @@ impl EntityFilter {
             EntityRef::Construction(_) => EntityFilter::CONSTRUCTION_PLANE
                 .union(EntityFilter::CONSTRUCTION_AXIS)
                 .union(EntityFilter::CONSTRUCTION_POINT),
+            // CON-05: origin entities are construction geometry of their kind.
+            EntityRef::Origin(o) if o.is_plane() => EntityFilter::CONSTRUCTION_PLANE,
+            EntityRef::Origin(o) if o.is_axis() => EntityFilter::CONSTRUCTION_AXIS,
+            EntityRef::Origin(_) => EntityFilter::CONSTRUCTION_POINT,
             EntityRef::InContext { target, .. } => return self.admits(target),
         };
         self.intersects(bit)

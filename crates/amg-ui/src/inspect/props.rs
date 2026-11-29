@@ -334,7 +334,7 @@ fn picks(env: &CmdEnv<'_>) -> Vec<PropsPick> {
                 path: env.instance_paths.get(instance as usize).cloned(),
             }),
             PickTarget::Occurrence(o) => Some(PropsPick::Occurrence(o)),
-            PickTarget::Sketch(_) | PickTarget::Construction(_) => None,
+            PickTarget::Sketch(_) | PickTarget::Construction(_) | PickTarget::Origin(_) => None,
         })
         .collect()
 }

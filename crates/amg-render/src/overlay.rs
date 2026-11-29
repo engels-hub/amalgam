@@ -229,6 +229,35 @@ impl OverlayList {
         self.items.is_empty() && self.labels.is_empty()
     }
 
+    /// Adds every primitive and label of `other` after this list's (drawn after them, with
+    /// the same handles; additive, CON-05).
+    pub fn append(&mut self, other: &OverlayList) {
+        #[allow(clippy::cast_possible_truncation, reason = "overlay sizes fit u32")]
+        let (dp, dt) = (self.points.len() as u32, self.tris.len() as u32);
+        let shift = |r: (u32, u32), d: u32| (r.0 + d, r.1);
+        self.items.extend(other.items.iter().map(|item| {
+            let mut item = item.clone();
+            match &mut item {
+                Item::Polyline { pts, .. } | Item::Points { pts, .. } => *pts = shift(*pts, dp),
+                Item::Polygon { pts, tris, .. } => {
+                    *pts = shift(*pts, dp);
+                    *tris = shift(*tris, dt);
+                }
+                Item::Arrow { .. }
+                | Item::Ring { .. }
+                | Item::Triad { .. }
+                | Item::PlaneQuad { .. }
+                | Item::Grid { .. }
+                | Item::Image { .. }
+                | Item::Sprite { .. } => {}
+            }
+            item
+        }));
+        self.points.extend_from_slice(&other.points);
+        self.tris.extend_from_slice(&other.tris);
+        self.labels.extend(other.labels.iter().cloned());
+    }
+
     /// Number of primitives (labels not counted).
     pub fn primitive_count(&self) -> usize {
         self.items.len()
@@ -1380,6 +1409,49 @@ mod tests {
         };
         t.layer(list, cam, [800, 600], false);
         geometry
+    }
+
+    #[test]
+    fn append_equals_drawing_both_lists_into_one() {
+        let style = LineStyle::default();
+        let a_pts = [Point3::ZERO, Point3::new(10.0, 0.0, 0.0)];
+        let b_pts = [Point3::new(0.0, 5.0, 0.0), Point3::new(5.0, 5.0, 1.0)];
+        let poly = [
+            Point3::ZERO,
+            Point3::new(4.0, 0.0, 0.0),
+            Point3::new(0.0, 4.0, 0.0),
+        ];
+        let draw_a = |l: &mut OverlayList| {
+            l.polyline(&a_pts, style, Some((PickId(3), 0)));
+            l.points(&a_pts, PointStyle::default(), None);
+        };
+        let draw_b = |l: &mut OverlayList| {
+            l.polyline(&b_pts, style, None);
+            l.polygon(
+                &poly,
+                &[[0, 1, 2]],
+                [1.0, 0.0, 0.0, 0.5],
+                DepthMode::Test,
+                None,
+            );
+            l.label(Point3::ZERO, "o", LabelStyle::default());
+        };
+        let mut one = OverlayList::new();
+        draw_a(&mut one);
+        draw_b(&mut one);
+        let mut a = OverlayList::new();
+        draw_a(&mut a);
+        let mut b = OverlayList::new();
+        draw_b(&mut b);
+        a.append(&b);
+        assert_eq!(a.primitive_count(), one.primitive_count());
+        assert_eq!(a.label_count(), 1);
+        assert_eq!(format!("{a:?}"), format!("{one:?}"));
+        let cam = camera();
+        assert_eq!(
+            format!("{:?}", tessellate(&a, &cam)),
+            format!("{:?}", tessellate(&one, &cam))
+        );
     }
 
     #[test]

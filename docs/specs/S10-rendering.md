@@ -2043,3 +2043,11 @@ build_up, critical, plate_height, plate_tol })` per plate item through the `amg-
   fragment takes the class from the buffer and only the severity ramp from the normal. Until then
   the live shader is the display; AM-12 measured 99.93 % per-face agreement with the CPU buffer
   (the misses are degenerate faces and the per-fragment vs per-face contact band).
+
+### 2026-11-29: CON-05 (lane A, S05 origin display) - additive
+- `OverlayList::append(&mut self, other: &OverlayList)`: adds `other`'s primitives and labels after
+  this list's (point and triangle runs re-based, handles kept). The `amg-ui` view draws the origin
+  (a document layer's background list) first and the tool's overlays after it. Test:
+  `overlay::tests::append_equals_drawing_both_lists_into_one` (same items and tessellation as
+  drawing both into one list). No other change; the origin uses `plane_quad` / `polyline` /
+  `points` with `DepthMode::Test` and a translucent plane fill as they are.

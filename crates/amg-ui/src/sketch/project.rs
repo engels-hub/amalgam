@@ -134,12 +134,12 @@ impl ProjectKind {
     pub fn mode_for(self, target: &PickTarget) -> Result<ProjectionMode, &'static str> {
         let sub = match target {
             PickTarget::Body { sub, .. } => *sub,
-            PickTarget::Construction(_) => None,
+            PickTarget::Construction(_) | PickTarget::Origin(_) => None,
             PickTarget::Sketch(_) | PickTarget::Occurrence(_) => {
                 return Err("pick an edge, face or vertex of a body");
             }
         };
-        let construction = matches!(target, PickTarget::Construction(_));
+        let construction = matches!(target, PickTarget::Construction(_) | PickTarget::Origin(_));
         match self {
             ProjectKind::Project | ProjectKind::Include => {
                 if sub.is_none() && !construction {
@@ -215,6 +215,7 @@ fn source_feature(source: &EntityRef) -> Option<FeatureId> {
         EntityRef::Body(b) => Some(b.origin),
         EntityRef::Topo(t) => Some(t.body.origin),
         EntityRef::Construction(c) => Some(c.0),
+        EntityRef::Origin(_) => None,
         EntityRef::InContext { target, .. } => source_feature(target),
         EntityRef::SketchCurve { sketch, .. }
         | EntityRef::SketchPoint { sketch, .. }

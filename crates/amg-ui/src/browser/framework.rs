@@ -146,8 +146,17 @@ pub(super) fn build_tree(env: &CmdEnv<'_>, ps: &[&dyn BrowserProvider], b: &mut 
         0,
         1,
     );
+    // Each item has its own eye (CON-05): point and axes on, planes off by default; selecting
+    // a row selects the item, as a click on it in the view does.
+    let shown = visibility::shown(design);
     for (key, label) in ORIGIN_ITEMS {
-        b.push_tree(BrowserNode::new(NodeKey::new(key), *label), 0, 2);
+        let mut node = BrowserNode::new(NodeKey::new(key), *label);
+        if let Some(item) = visibility::origin_item_of_key(key) {
+            node = node
+                .visible(visibility::origin_item_eye(&c.hidden, &shown, item))
+                .target(SelItem::from_target(PickTarget::Origin(item)));
+        }
+        b.push_tree(node, 0, 2);
     }
     b.close(o);
     // The root component's contents.
@@ -491,11 +500,15 @@ impl BrowserProvider for FrameworkNodes {
                         .into_iter()
                         .collect()
                 }
-                "origin" => {
+                "origin" if rest.is_empty() => {
                     visibility::set_hidden_command(env.design, &[ORIGIN_KEY.to_owned()], !visible)
                         .into_iter()
                         .collect()
                 }
+                "origin" => visibility::origin_item_of_key(node.as_str())
+                    .and_then(|item| visibility::set_origin_item_command(env.design, item, visible))
+                    .into_iter()
+                    .collect(),
                 "sketches" | "constructions" => parse_u64(rest)
                     .and_then(|c| {
                         let items = features_in(&env, ComponentId(c), kind == "sketches");

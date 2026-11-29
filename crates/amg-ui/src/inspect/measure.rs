@@ -200,6 +200,7 @@ impl Slot {
             .unwrap_or(PickTarget::Construction(ConstructionId(FeatureId(0))));
         let entity = match target {
             PickTarget::Construction(c) => EntityRef::Construction(c),
+            PickTarget::Origin(o) => EntityRef::Origin(o),
             PickTarget::Sketch(sketch) => EntityRef::SketchPoint {
                 sketch,
                 point: SketchEntityKey(0),
@@ -332,6 +333,9 @@ pub struct MeasureSnapshot {
     pub construction: bool,
     /// Sketch entities can be picked (INS-07).
     pub sketch: bool,
+    /// Origin items drawn in the view can be picked (CON-05; off by default, so a click on an
+    /// axis of the origin still reaches what lies on it).
+    pub origin: bool,
 }
 
 fn snapshot_id() -> egui::Id {
@@ -353,6 +357,8 @@ pub struct MeasureTool {
     construction: bool,
     /// Sketch points and curves can be picked.
     sketch: bool,
+    /// Origin items can be picked in the view (CON-05).
+    pick_origin: bool,
     /// The design has a solid with B-rep geometry (its edges are picked too).
     has_solid: bool,
     /// An origin entity chosen in the dialog, applied after it was drawn.
@@ -413,6 +419,7 @@ impl MeasureTool {
                     Some((TopoKind::FaceGroup, _)) => false,
                 },
                 PickTarget::Construction(c) => ev.construction(*c).is_some(),
+                PickTarget::Origin(_) => true,
                 PickTarget::Sketch(_) | PickTarget::Occurrence(_) => false,
             })
             .take(2)
@@ -423,6 +430,7 @@ impl MeasureTool {
             three_point: false,
             construction: true,
             sketch: true,
+            pick_origin: false,
             has_solid: has_solid(ev),
             origin: None,
             prefs: DisplayPrefs {
@@ -473,6 +481,10 @@ impl MeasureTool {
                 let r = targets::construction_pick(env.design, env.evaluated, c, None)?;
                 return Some(Slot::ready(r));
             }
+            PickTarget::Origin(o) => {
+                let r = targets::origin_pick(env.design, env.evaluated, o)?;
+                return Some(Slot::ready(r));
+            }
             _ => return None,
         };
         let to_world = cx.scene().instance_world(body, instance)?;
@@ -519,7 +531,7 @@ impl MeasureTool {
     /// What one hit of the pick service selects under the filter.
     fn slot_of_hit(&self, h: &PickHitUi, click: PendingClick, cx: &ToolCx<'_>) -> Option<Slot> {
         let filter = self.effective_filter();
-        if filter.is_empty() && !self.construction {
+        if filter.is_empty() && !self.construction && !self.pick_origin {
             return None;
         }
         let env = cx.env();
@@ -531,6 +543,15 @@ impl MeasureTool {
             } => (body, instance, sub),
             PickTarget::Construction(c) if self.construction => {
                 let r = targets::construction_pick(env.design, env.evaluated, c, Some(h.world))?;
+                return Some(Slot::ready(r));
+            }
+            // CON-05: origin geometry picked in the view, with the clicked point on it.
+            PickTarget::Origin(o) if self.pick_origin => {
+                let mut r = targets::origin_pick(env.design, env.evaluated, o)?;
+                if o != amg_doc::OriginItem::Point {
+                    r.at = h.world;
+                    r.marked = true;
+                }
                 return Some(Slot::ready(r));
             }
             _ => return None,
@@ -923,6 +944,7 @@ impl MeasureTool {
             smart: self.smart,
             construction: self.construction,
             sketch: self.sketch,
+            origin: self.pick_origin,
         }
     }
 
@@ -941,6 +963,8 @@ impl MeasureTool {
             });
             toggle(ui, "Construction", &mut self.construction);
             toggle(ui, "Sketch", &mut self.sketch);
+            toggle(ui, "Origin", &mut self.pick_origin)
+                .on_hover_text("Pick the origin point, axes and planes in the view");
         });
         ui.menu_button("Add origin", |ui| {
             for (entity, label) in ORIGIN_ENTITIES {
@@ -1292,7 +1316,7 @@ impl Tool for MeasureTool {
         if self.has_solid && (f.edge || f.vertex || f.point) {
             out = out | EntityFilter::EDGE;
         }
-        if self.construction {
+        if self.construction || self.pick_origin {
             out = out | EntityFilter::CONSTRUCTION;
         }
         out

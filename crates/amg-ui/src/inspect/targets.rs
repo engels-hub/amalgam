@@ -422,7 +422,8 @@ pub fn origin_pick(design: &Design, eval: &Evaluated, e: OriginEntity) -> Option
     let r = resolve_in(eval, design, &RefInput::Origin(e)).ok()?;
     let label = ORIGIN_ENTITIES.iter().find(|(o, _)| *o == e)?.1;
     let at = Point3::ZERO;
-    let mut resolved = reference(r, None, at, label);
+    // CON-05: the origin is drawn, so the pick highlights it.
+    let mut resolved = reference(r, Some(PickTarget::Origin(e)), at, label);
     resolved.marked = e == OriginEntity::Point;
     Some(resolved)
 }

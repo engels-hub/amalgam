@@ -9,14 +9,22 @@
 //!   (sized by `construct::display::display_extent`) as RND-07 overlays with the geometry's
 //!   pick id as handle, for every visible occurrence of its component, and hands the shapes to
 //!   the CPU pick service. While a dialog previews, the previewed geometry is drawn too.
+//! - **Origin** (CON-05). The same layer draws the root component's origin point, X / Y / Z
+//!   axes (red / green / blue) and XY / XZ / YZ planes ([`ConstructionLayer::origin`]), sized
+//!   like construction geometry ([`origin_bounds`]) and following the browser's Origin eye and
+//!   its per-item eyes (`ui.visibility`; planes off by default). Everything is depth tested and
+//!   the planes are translucent ([`origin_style`]), so the origin never hides geometry. Each
+//!   item's overlay handle is its `PickTarget::Origin` key, and the shapes go to the CPU pick
+//!   service, so origin items are picked and selected like construction geometry.
 //! - **Browser.** The framework lists them in each component's "Construction" folder (eye,
 //!   rename, select, edit); this module adds "Delete" to their row menu.
 //! - [`base_plane`] and [`world_ref`] let other tools (Section Analysis) use a picked
 //!   construction plane.
 
-use amg_core::Plane;
+use amg_core::{Aabb3, Plane, Point3};
 use amg_doc::{
     Command, ConstructionGeom, ConstructionId, Design, DocEvent, EntityRef, Evaluated, FeatureId,
+    OriginItem,
 };
 use amg_features::construct::dialog::{self as schema, AXIS_KIND, PLANE_KIND, POINT_KIND};
 use amg_features::construct::display::{ConstructionDisplay, display_extent, placed};
@@ -32,7 +40,7 @@ use crate::icons::ids;
 use crate::layer::{DocLayer, DocLayerDef, LayerOut};
 use crate::module::{GroupId, IconId, Registrar, UiModule};
 use crate::pick::PickTarget;
-use crate::scene::ConstructionPick;
+use crate::scene::{ConstructionPick, OriginPick};
 use crate::tool::{Tool, ToolInit};
 
 inventory::submit! { UiModule { id: "construct", register } }
@@ -272,10 +280,10 @@ pub fn world_ref(design: &Design, c: ConstructionId) -> EntityRef {
     }
 }
 
-/// Whether `e` is construction geometry, possibly seen through occurrences.
+/// Whether `e` is construction or origin geometry, possibly seen through occurrences.
 fn is_construction(e: &EntityRef) -> bool {
     match e {
-        EntityRef::Construction(_) => true,
+        EntityRef::Construction(_) | EntityRef::Origin(_) => true,
         EntityRef::InContext { target, .. } => is_construction(target),
         _ => false,
     }
@@ -305,11 +313,23 @@ pub struct Shown {
     pub handle: Option<PickId>,
 }
 
+/// One origin item drawn in the current frame (CON-05).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OriginShown {
+    /// The item.
+    pub item: OriginItem,
+    /// What is drawn, world space.
+    pub shape: ConstructionDisplay,
+    /// The pick id of its overlay handle.
+    pub handle: Option<PickId>,
+}
+
 /// The per-document construction display (see the module docs).
 #[derive(Debug, Default)]
 pub struct ConstructionLayer {
     shown: Vec<Shown>,
     preview: Vec<Shown>,
+    origin: Vec<OriginShown>,
 }
 
 impl ConstructionLayer {
@@ -326,6 +346,91 @@ impl ConstructionLayer {
     /// The first display of `id`.
     pub fn display_of(&self, id: ConstructionId) -> Option<ConstructionDisplay> {
         self.shown.iter().find(|s| s.id == id).map(|s| s.shape)
+    }
+
+    /// The origin items drawn in the last frame, in [`OriginItem::ALL`] order (CON-05).
+    pub fn origin(&self) -> &[OriginShown] {
+        &self.origin
+    }
+}
+
+/// The bounds origin items are sized for (CON-05): the cube centred at the origin that holds
+/// `bounds`, so the planes and axes are centred at the origin and reach past every visible
+/// body. Empty bounds stay empty (the 20 mm minimum of `display_extent` applies).
+pub fn origin_bounds(bounds: &Aabb3) -> Aabb3 {
+    if bounds.is_empty() {
+        return *bounds;
+    }
+    let m = [bounds.min, bounds.max]
+        .iter()
+        .map(|p| p.abs().max_element())
+        .fold(0.0, f64::max);
+    Aabb3::new(Point3::splat(-m), Point3::splat(m))
+}
+
+/// How an origin item is drawn (CON-05).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OriginStyle {
+    /// The axis line, plane border or point colour and depth mode.
+    pub line: LineStyle,
+    /// The plane fill (linear RGBA, alpha < 1), `None` for the point and the axes.
+    pub fill: Option<[f32; 4]>,
+    /// The point marker size, px.
+    pub point_px: f32,
+}
+
+/// Linear RGB of the origin's X (red), Y (green) and Z (blue) and of the point.
+const ORIGIN_X: [f32; 3] = [0.80, 0.05, 0.04];
+const ORIGIN_Y: [f32; 3] = [0.08, 0.60, 0.06];
+const ORIGIN_Z: [f32; 3] = [0.05, 0.18, 0.90];
+const ORIGIN_POINT: [f32; 3] = [0.75, 0.75, 0.75];
+/// Alpha of a plane's fill: translucent, so the planes never hide geometry.
+pub const ORIGIN_PLANE_ALPHA: f32 = 0.12;
+
+/// The style of origin item `o`: everything depth tested (a body in front hides the origin,
+/// the origin hides nothing), a plane's fill translucent (RND-07 writes no depth for a
+/// translucent fill), each axis in its colour and each plane in its normal's.
+pub fn origin_style(o: OriginItem) -> OriginStyle {
+    let rgb = match o {
+        OriginItem::Point => ORIGIN_POINT,
+        OriginItem::XAxis | OriginItem::YZPlane => ORIGIN_X,
+        OriginItem::YAxis | OriginItem::XZPlane => ORIGIN_Y,
+        OriginItem::ZAxis | OriginItem::XYPlane => ORIGIN_Z,
+    };
+    let rgba = |a| [rgb[0], rgb[1], rgb[2], a];
+    OriginStyle {
+        line: LineStyle {
+            width_px: if o.is_plane() { 1.0 } else { 1.5 },
+            color: rgba(if o.is_plane() { 0.6 } else { 1.0 }),
+            dash: None,
+            depth: DepthMode::Test,
+        },
+        fill: o.is_plane().then(|| rgba(ORIGIN_PLANE_ALPHA)),
+        point_px: 7.0,
+    }
+}
+
+fn draw_origin(out: &mut OverlayList, s: &OriginShown) {
+    let style = origin_style(s.item);
+    let handle = s.handle.map(|id| (id, 0));
+    match s.shape {
+        ConstructionDisplay::PlaneSquare { frame, half_size } => out.plane_quad(
+            &frame,
+            [half_size; 2],
+            style.fill.unwrap_or([0.0; 4]),
+            style.line,
+            handle,
+        ),
+        ConstructionDisplay::AxisSegment(seg) => out.polyline(&[seg.a, seg.b], style.line, handle),
+        ConstructionDisplay::PointMarker(p) => out.points(
+            &[p],
+            PointStyle {
+                size_px: style.point_px,
+                color: style.line.color,
+                depth: style.line.depth,
+            },
+            handle,
+        ),
     }
 }
 
@@ -402,11 +507,35 @@ impl DocLayer for ConstructionLayer {
     fn update(&mut self, cx: &mut AppCx<'_>, out: &mut LayerOut<'_>) {
         self.shown.clear();
         self.preview.clear();
+        self.origin.clear();
         let env = cx.env();
         let (design, eval) = (env.design, env.evaluated);
         // Both only when there is something to draw.
         let (mut hidden, mut bounds) = (None, None);
         let scene = out.scene;
+        // The root component's origin (CON-05).
+        {
+            let hidden = hidden.get_or_insert_with(|| visibility::hidden(design));
+            let shown = visibility::shown(design);
+            let mut items = OriginItem::ALL
+                .into_iter()
+                .filter(|o| visibility::origin_item_visible(hidden, &shown, *o))
+                .peekable();
+            if items.peek().is_some() {
+                let around = origin_bounds(bounds.get_or_insert_with(|| scene.bounds()));
+                for item in items {
+                    let handle = scene
+                        .pick_map()
+                        .render(&PickTarget::Origin(item))
+                        .map(|(key, _)| key.pick_id());
+                    self.origin.push(OriginShown {
+                        item,
+                        shape: display_extent(&item.geom(), &around),
+                        handle,
+                    });
+                }
+            }
+        }
         for (id, geom) in eval.constructions() {
             let hidden = hidden.get_or_insert_with(|| visibility::hidden(design));
             if hidden.contains(&visibility::construction_key(id)) {
@@ -448,6 +577,26 @@ impl DocLayer for ConstructionLayer {
                     });
                 }
             }
+        }
+        // Planes, then axes, then the point: each is drawn over the ones it lies on (an axis
+        // seen end-on does not cover the point).
+        let rank = |o: OriginItem| {
+            if o.is_plane() {
+                0
+            } else if o.is_axis() {
+                1
+            } else {
+                2
+            }
+        };
+        let mut order: Vec<&OriginShown> = self.origin.iter().collect();
+        order.sort_by_key(|s| rank(s.item));
+        for s in order {
+            draw_origin(out.background, s);
+            out.origin_picks.push(OriginPick {
+                item: s.item,
+                shape: s.shape,
+            });
         }
         for s in &self.shown {
             draw(out.overlays, s, COLOR);
@@ -512,6 +661,23 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), 20);
+    }
+
+    #[test]
+    fn origin_bounds_are_a_cube_about_the_origin_holding_the_bodies() {
+        let b = Aabb3::new(Point3::new(5.0, -2.0, 1.0), Point3::new(40.0, 10.0, 30.0));
+        let o = origin_bounds(&b);
+        assert_eq!(o.min, Point3::splat(-40.0));
+        assert_eq!(o.max, Point3::splat(40.0));
+        let empty = origin_bounds(&Aabb3::EMPTY);
+        assert!(empty.is_empty());
+        // Without bodies the items get the 20 mm construction minimum, centred at the origin.
+        let ConstructionDisplay::PlaneSquare { frame, half_size } =
+            display_extent(&OriginItem::XYPlane.geom(), &empty)
+        else {
+            panic!("a square");
+        };
+        assert_eq!((frame.origin, half_size), (Point3::ZERO, 10.0));
     }
 
     #[test]

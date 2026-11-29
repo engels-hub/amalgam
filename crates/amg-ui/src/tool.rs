@@ -336,6 +336,9 @@ pub(crate) struct ToolState {
     pointer_inside: bool,
     /// The active tool's overlays of this frame ([`Tool::overlay`]; additive, INS-08).
     pub(crate) overlay: amg_render::OverlayList,
+    /// What the view draws this frame: the layers' background overlays (the origin), then
+    /// `overlay` (additive, CON-05).
+    pub(crate) view_overlay: amg_render::OverlayList,
     /// The view's section planes and per-body style from the document layers (additive,
     /// INS-09).
     pub(crate) sections: crate::layer::ViewSections,
@@ -420,6 +423,8 @@ struct LayerResults {
     body_views: Option<std::sync::Arc<crate::scene::BodyViews>>,
     body_tints: Option<std::sync::Arc<crate::scene::BodyTints>>,
     construction_picks: Vec<crate::scene::ConstructionPick>,
+    origin_picks: Vec<crate::scene::OriginPick>,
+    background: amg_render::OverlayList,
 }
 
 /// Runs the active document's layers (created on first use) in registration order.
@@ -446,6 +451,8 @@ fn run_doc_layers(
                 body_tints: &mut r.body_tints,
                 scene,
                 construction_picks: &mut r.construction_picks,
+                origin_picks: &mut r.origin_picks,
+                background: &mut r.background,
                 preview,
             };
             layer.update(&mut cx, &mut out);
@@ -478,6 +485,7 @@ fn finish_active(app: &mut AmalgamApp, ts: &mut ToolState, reason: FinishReason)
     ts.dialog = None;
     ts.owners.clear();
     ts.overlay.clear();
+    ts.view_overlay.clear();
 }
 
 impl AmalgamApp {
@@ -566,6 +574,13 @@ impl AmalgamApp {
         &self.docs[self.active].tools.overlay
     }
 
+    /// Everything the view draws in the active document's last routed frame: the document
+    /// layers' background overlays (the origin), then [`AmalgamApp::tool_overlays`]
+    /// (additive, CON-05).
+    pub fn view_overlays(&self) -> &amg_render::OverlayList {
+        &self.docs[self.active].tools.view_overlay
+    }
+
     /// The section planes and per-body section style of the active document's last routed
     /// frame, from its document layers (additive, INS-09).
     pub fn view_sections(&self) -> &crate::layer::ViewSections {
@@ -647,8 +662,11 @@ impl AmalgamApp {
                 body_views,
                 body_tints,
                 construction_picks,
+                origin_picks,
+                background,
             } = run_doc_layers(app, &mut overlay, active_tool, preview.as_deref());
             app.scene.set_construction_picks(construction_picks);
+            app.scene.set_origin_picks(origin_picks);
             // Body colours (INS-10): compared with what the scene shows, like the views.
             let same_tints = match (&body_tints, app.scene.body_tints()) {
                 (None, None) => true,
@@ -677,6 +695,12 @@ impl AmalgamApp {
                 );
             }
             ts.sections = sections;
+            // The view's list: the background (origin) first, so everything else is drawn
+            // over it (CON-05).
+            let mut view = std::mem::take(&mut ts.view_overlay);
+            view.clone_from(&background);
+            view.append(&overlay);
+            ts.view_overlay = view;
             ts.overlay = overlay;
             // Preview → scene preview layer.
             let up = {

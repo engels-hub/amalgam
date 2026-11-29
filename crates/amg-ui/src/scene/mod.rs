@@ -30,7 +30,7 @@ use std::sync::{Arc, OnceLock};
 use amg_core::{Point3, Ray3, Transform};
 use amg_doc::{
     BodyGeom, BodyId, ComponentId, ConstructionId, Design, DocEvent, EvalBody, Evaluated, OccPath,
-    Placements, SketchId, TopoKind,
+    OriginItem, Placements, SketchId, TopoKind,
 };
 use amg_features::construct::display::ConstructionDisplay;
 use amg_jobs::{JobError, JobHandle, JobSystem, SpawnOptions};
@@ -99,6 +99,22 @@ impl SectionStyle {
     }
 }
 
+/// The fixed render key of origin item `i` (index in [`OriginItem::ALL`]; CON-05). Origin keys
+/// are reserved at the top of the id range, outside [`PickMap::keys`], so they never collide
+/// with the adapter's dense keys and are valid in every document.
+fn origin_key(item: OriginItem) -> RenderEntityKey {
+    let i = OriginItem::ALL.iter().position(|o| *o == item).unwrap_or(0);
+    RenderEntityKey(ORIGIN_KEY_BASE + u32::try_from(i).unwrap_or(0))
+}
+
+/// The first reserved origin key.
+const ORIGIN_KEY_BASE: u32 = u32::MAX - 15;
+
+fn origin_of_key(key: RenderEntityKey) -> Option<OriginItem> {
+    let i = key.0.checked_sub(ORIGIN_KEY_BASE)?;
+    OriginItem::ALL.get(usize::try_from(i).ok()?).copied()
+}
+
 /// Render-side id of a pick owner: S10's `PickId` (0 means nothing; the adapter starts at 1).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct RenderEntityKey(pub u32);
@@ -162,6 +178,9 @@ fn render_of(kind: TopoKind) -> Option<RenderSubKind> {
 impl PickMap {
     /// The document target of a render hit (`sub == None`: the whole owner).
     pub fn target(&self, key: RenderEntityKey, sub: Option<RenderSub>) -> Option<PickTarget> {
+        if let Some(o) = origin_of_key(key) {
+            return Some(PickTarget::Origin(o));
+        }
         match self.owners.get(&key)? {
             Owner::Body { body, instance } => {
                 let sub = match sub {
@@ -222,6 +241,7 @@ impl PickMap {
             }
             PickTarget::Sketch(s) => self.sketches.get(s).map(|k| (*k, None)),
             PickTarget::Construction(c) => self.constructions.get(c).map(|k| (*k, None)),
+            PickTarget::Origin(o) => Some((origin_key(*o), None)),
             PickTarget::Occurrence(_) => None,
         }
     }
@@ -763,6 +783,8 @@ impl Core {
 pub struct SceneAdapter {
     /// Construction geometry as drawn (CON-04; the CPU pick service hits it).
     construction_picks: Vec<ConstructionPick>,
+    /// The origin as drawn (CON-05; the CPU pick service hits it).
+    origin_picks: Vec<OriginPick>,
     core: Core,
     bodies: BTreeMap<BodyId, Entry>,
     preview: BTreeMap<BodyId, Entry>,
@@ -800,6 +822,16 @@ pub struct ConstructionPick {
     pub shape: ConstructionDisplay,
 }
 
+/// An origin point, axis or plane as the view draws it this frame, for CPU picking (additive,
+/// CON-05). The GPU pick pass hits the RND-07 overlay handles instead.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OriginPick {
+    /// The origin item.
+    pub item: OriginItem,
+    /// What is drawn, world space.
+    pub shape: ConstructionDisplay,
+}
+
 fn rgba(c: egui::Color32, alpha: f32) -> [f32; 4] {
     let l = egui::Rgba::from(c);
     [l.r(), l.g(), l.b(), alpha]
@@ -815,6 +847,7 @@ impl SceneAdapter {
         let uploader = backend.uploader();
         let mut a = SceneAdapter {
             construction_picks: Vec::new(),
+            origin_picks: Vec::new(),
             core: Core {
                 backend,
                 uploader,
@@ -985,6 +1018,7 @@ impl SceneAdapter {
         }
         self.preview_src = None;
         self.construction_picks.clear();
+        self.origin_picks.clear();
         self.core.pick.clear();
         self.flush();
     }
@@ -1431,6 +1465,17 @@ impl SceneAdapter {
         &self.construction_picks
     }
 
+    /// Replaces the origin items drawn this frame (additive, CON-05; the framework passes what
+    /// the document layers put into [`LayerOut::origin_picks`](crate::layer::LayerOut::origin_picks)).
+    pub fn set_origin_picks(&mut self, picks: Vec<OriginPick>) {
+        self.origin_picks = picks;
+    }
+
+    /// The origin items drawn this frame.
+    pub fn origin_picks(&self) -> &[OriginPick] {
+        &self.origin_picks
+    }
+
     /// The whole-body targets of every displayed instance seen through occurrence `occ`
     /// (UI-04: the highlight of a selected component).
     pub fn occurrence_bodies(&self, occ: amg_doc::OccurrenceId) -> Vec<PickTarget> {
@@ -1654,5 +1699,37 @@ fn reconcile(
             core.sync_instances(set, id, &mut e, src);
             map.insert(id, e);
         }
+    }
+}
+
+#[cfg(test)]
+mod origin_key_tests {
+    use super::*;
+
+    #[test]
+    fn origin_keys_are_reserved_fixed_and_map_back() {
+        let mut map = PickMap::default();
+        for o in OriginItem::ALL {
+            let (key, sub) = map
+                .render(&PickTarget::Origin(o))
+                .expect("always displayed");
+            assert_eq!(sub, None);
+            assert!(key.0 >= ORIGIN_KEY_BASE);
+            assert_eq!(map.target(key, None), Some(PickTarget::Origin(o)));
+        }
+        // Not among the dense keys, and unaffected by inserting or clearing them.
+        assert!(map.keys().is_empty());
+        map.insert(
+            RenderEntityKey(1),
+            Owner::Sketch(SketchId(amg_doc::FeatureId(1))),
+        );
+        map.clear();
+        let key = origin_key(OriginItem::XZPlane);
+        assert_eq!(
+            map.target(key, None),
+            Some(PickTarget::Origin(OriginItem::XZPlane))
+        );
+        assert_eq!(origin_of_key(RenderEntityKey(ORIGIN_KEY_BASE - 1)), None);
+        assert_eq!(origin_of_key(RenderEntityKey(u32::MAX)), None);
     }
 }

@@ -121,6 +121,7 @@ impl Accepts {
                 Some(ConstructionGeom::Point(_)) => matches!(self, A::Point | A::PlaneOrPoint),
                 None => false,
             },
+            EntityRef::Origin(o) => self.origins().contains(o),
             EntityRef::Topo(t) => match t.kind {
                 TopoKind::Face => matches!(
                     self,
@@ -155,7 +156,8 @@ pub fn origin_id(o: OriginEntity) -> &'static str {
     }
 }
 
-fn origin_label(o: OriginEntity) -> &'static str {
+/// The label of an origin entity ("Origin XY plane").
+pub fn origin_label(o: OriginEntity) -> &'static str {
     match o {
         OriginEntity::Point => "Origin point",
         OriginEntity::XAxis => "Origin X axis",
@@ -824,6 +826,9 @@ impl Reader<'_> {
             return Some(MISSING);
         }
         match self.v.selection(i.key) {
+            // CON-05: an origin entity picked in the view is stored like one chosen in the
+            // dialog.
+            Ok([EntityRef::Origin(o)]) => Some(RefInput::Origin(*o)),
             Ok([e]) => Some(RefInput::Ref(e.clone())),
             Ok(_) => {
                 self.errors

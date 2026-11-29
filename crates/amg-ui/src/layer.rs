@@ -44,6 +44,15 @@ pub struct LayerOut<'a> {
     ///
     /// [`SceneAdapter::set_construction_picks`]: crate::scene::SceneAdapter::set_construction_picks
     pub construction_picks: &'a mut Vec<crate::scene::ConstructionPick>,
+    /// The origin items drawn this frame, for the CPU pick service (additive, CON-05; see
+    /// [`SceneAdapter::set_origin_picks`]).
+    ///
+    /// [`SceneAdapter::set_origin_picks`]: crate::scene::SceneAdapter::set_origin_picks
+    pub origin_picks: &'a mut Vec<crate::scene::OriginPick>,
+    /// Overlays drawn under all others in the view and kept out of
+    /// [`AmalgamApp::tool_overlays`](crate::AmalgamApp::tool_overlays): the origin (additive,
+    /// CON-05). The view shows them first, then `overlays`.
+    pub background: &'a mut amg_render::OverlayList,
     /// The evaluated state of the active tool's preview, while one is shown (additive,
     /// CON-04: previews of things that are not bodies).
     pub preview: Option<&'a amg_doc::Evaluated>,

@@ -1145,3 +1145,55 @@ fn interned_wire_round_trips_and_shares_names() {
         plain.len()
     );
 }
+
+#[test]
+fn origin_refs_serialize_compactly_and_older_refs_read_unchanged() {
+    // CON-05: the new variant, also through an occurrence path.
+    for o in OriginItem::ALL {
+        let er = EntityRef::Origin(o);
+        let s = serde_json::to_string(&er).unwrap();
+        assert_eq!(s, format!(r#"{{"Origin":"{o:?}"}}"#));
+        assert_eq!(serde_json::from_str::<EntityRef>(&s).unwrap(), er);
+    }
+    let er = EntityRef::InContext {
+        path: vec![OccurrenceId(3)],
+        target: Box::new(EntityRef::Origin(OriginItem::ZAxis)),
+    };
+    let s = serde_json::to_string(&er).unwrap();
+    assert_eq!(serde_json::from_str::<EntityRef>(&s).unwrap(), er);
+    // References written before CON-05 read as before.
+    let old: EntityRef = serde_json::from_str(r#"{"Construction":12}"#).unwrap();
+    assert_eq!(old, EntityRef::Construction(ConstructionId(FeatureId(12))));
+    assert_eq!(
+        serde_json::to_string(&old).unwrap(),
+        r#"{"Construction":12}"#
+    );
+    // Kinds and component-space geometry.
+    let planes: Vec<_> = OriginItem::ALL
+        .into_iter()
+        .filter(|o| o.is_plane())
+        .collect();
+    let axes: Vec<_> = OriginItem::ALL
+        .into_iter()
+        .filter(|o| o.is_axis())
+        .collect();
+    assert_eq!((planes.len(), axes.len()), (3, 3));
+    assert!(matches!(
+        OriginItem::Point.geom(),
+        crate::eval::ConstructionGeom::Point(p) if p == Point3::ZERO
+    ));
+    assert!(matches!(
+        OriginItem::XZPlane.geom(),
+        crate::eval::ConstructionGeom::Plane(p) if p == amg_core::Plane::XZ
+    ));
+}
+
+#[test]
+fn an_origin_dependency_has_no_producer() {
+    let dep = crate::Dependency::Entity(EntityRef::InContext {
+        path: vec![OccurrenceId(4)],
+        target: Box::new(EntityRef::Origin(OriginItem::XYPlane)),
+    });
+    assert_eq!(dep.producer(), None);
+    assert_eq!(dep.occurrences(), vec![OccurrenceId(4)]);
+}

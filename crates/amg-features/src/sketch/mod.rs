@@ -129,6 +129,14 @@ impl SketchFeature {
                     msg: "the referenced construction is not a plane".to_owned(),
                 }),
             },
+            // CON-05: an origin plane picked in the view; it always resolves.
+            PlaneInput::Ref(EntityRef::Origin(o)) => match o.geom() {
+                ConstructionGeom::Plane(p) => Ok(p),
+                _ => Err(FeatureError::InvalidValue {
+                    field: "plane",
+                    msg: "the referenced origin entity is not a plane".to_owned(),
+                }),
+            },
             // A planar face (or face group), resolved through DOC-06 naming (S01 DOC-13).
             PlaneInput::Ref(r) => {
                 let input = crate::construct::RefInput::Ref(r.clone());

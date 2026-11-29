@@ -243,32 +243,41 @@ impl Target<'_, '_> {
             }
             EntityRef::Construction(c) => {
                 let t = self.placement(path)?;
-                let geom = self.ctx.construction(*c).map_err(|_| {
+                let geom = *self.ctx.construction(*c).map_err(|_| {
                     ProjectionError::Missing(format!("construction geometry of {}", c.0))
                 })?;
-                match geom {
-                    ConstructionGeom::Point(p) => self.point(t.transform_point3(*p)),
-                    ConstructionGeom::Axis(l) => {
-                        if self.mode != ProjectionMode::Intersect {
-                            return Err(self.not_applicable("a construction axis"));
-                        }
-                        let origin = t.transform_point3(l.point);
-                        let dir = t.transform_vector3(l.dir.get());
-                        let rate = dir.dot(self.plane.normal.get());
-                        if rate.abs() <= self.ctx.tolerance().angular {
-                            return Err(ProjectionError::Empty(
-                                "the axis does not cross the sketch plane",
-                            ));
-                        }
-                        let p = origin - dir * (self.height(origin) / rate);
-                        Ok(vec![ProjectedGeom::Point(self.plane.to_local(p))])
-                    }
-                    ConstructionGeom::Plane(_) => {
-                        Err(ProjectionError::Unsupported("a construction plane"))
-                    }
-                }
+                self.construction(geom, &t)
             }
+            // CON-05: the origin of the component the path ends in.
+            EntityRef::Origin(o) => self.construction(o.geom(), &self.placement(path)?),
             EntityRef::Profile { .. } => Err(ProjectionError::Unsupported("a profile")),
+        }
+    }
+
+    /// Construction geometry (component space, placed by `t`) projected onto the sketch.
+    fn construction(
+        &self,
+        geom: ConstructionGeom,
+        t: &Transform,
+    ) -> Result<Pieces, ProjectionError> {
+        match geom {
+            ConstructionGeom::Point(p) => self.point(t.transform_point3(p)),
+            ConstructionGeom::Axis(l) => {
+                if self.mode != ProjectionMode::Intersect {
+                    return Err(self.not_applicable("a construction axis"));
+                }
+                let origin = t.transform_point3(l.point);
+                let dir = t.transform_vector3(l.dir.get());
+                let rate = dir.dot(self.plane.normal.get());
+                if rate.abs() <= self.ctx.tolerance().angular {
+                    return Err(ProjectionError::Empty(
+                        "the axis does not cross the sketch plane",
+                    ));
+                }
+                let p = origin - dir * (self.height(origin) / rate);
+                Ok(vec![ProjectedGeom::Point(self.plane.to_local(p))])
+            }
+            ConstructionGeom::Plane(_) => Err(ProjectionError::Unsupported("a construction plane")),
         }
     }
 
