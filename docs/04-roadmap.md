@@ -86,7 +86,7 @@ Sketch → extrude/revolve → fillet/chamfer/shell → patterns → timeline ed
 ## Phase 3 — Advanced modeling & lattices
 Sweep/loft/holes/threads/text, mesh→B-rep, wall thickness, implicit modeling with lattices,
 joints, direct mode, Python API.
-- A: BREP-11, SOL-10..14, SOL-19 (coil, pipe), SOL-21 (setback), SOL-22 (silhouette split),
+- A: CON-05 (origin display, owner 2026-11-29), BREP-11, SOL-10..14, SOL-19 (coil, pipe), SOL-21 (setback), SOL-22 (silhouette split),
   SOL-25 (thread), SOL-26 (emboss), SOL-27 (surface repair), INS-04..06, INS-12, KH-04, KH-19, KH-06, KH-14, KH-15, KH-08, KH-18
   (loft builder lands with SOL-11)
 - B: SK-08, SK-10, SK-11
