@@ -619,6 +619,11 @@ pub mod egui_glue {
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub enum CameraAction { SetView(nav::StandardView), Region(nav::CubeRegion), Orbit { delta_px: [f32; 2] },
                             Fit, SetProjection(Projection), SetVisualStyle(VisualStyle), StartMode(nav::NavMode) }
+    /// RND-15 (additive): `view_cube` that also reports the region under the cursor, for
+    /// `View::view_cube.hover`. Both show a pointing-hand cursor over a region.
+    pub fn view_cube_with_hover(ui: &mut egui::Ui, resp: &ViewportResponse, cam: &Camera) -> ViewCubeResponse;
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct ViewCubeResponse { pub action: Option<CameraAction>, pub hover: Option<nav::CubeRegion> }
     // Added by RND-11 (additive):
     /// The cube inset rectangle in points (`ViewCube::for_scale(resp.pixels_per_point)`).
     pub fn view_cube_rect(resp: &ViewportResponse) -> egui::Rect;
@@ -681,7 +686,7 @@ pub mod egui_glue {
 | RND-12 | Line and point renderer: segment-quad lines with capsule SDF (width, AA, round joins), dashes, view-space depth offset, hidden-edge pass, point sprites, silhouettes post pass, edge-based visual styles (all six) using `POLYGON_MODE_LINE` for mesh wireframe with feature-edge fallback. | RND-02, RND-03 | P0 | Done | 1. 1-px and 3-px polylines with 170° turns have no gaps (pixel connectivity test). 2. Edges on their own faces are visible for ≥ 99 % of edge pixels at view distances 1e-2..1e5 mm, and an edge 0.5 mm behind a face is hidden. 3. Hidden-edge styles show dashes at a known occluded edge. 4. Cylinder silhouettes are present (pixel test). 5. The RND-02 bench with 5 M tris + 100 k edge segments in ShadedVisibleEdges has GPU p99 ≤ 12 ms and wall p99 ≤ 16.6 ms on the owner GPU (**vision budget**). |
 | RND-13 | Robustness and diagnostics: device-lost detection (`encode` → `Err(DeviceLost)`, `ViewportResponse::lost`, placeholder paint), an optional diagnostics overlay (pass timings, triangles, VRAM by category), and a validation-error capture to logs (`on_uncaptured_error` → tracing). | RND-03 | P1 | Done | 1. `device.destroy()` in a test makes the next `encode` return `DeviceLost` with no panic, and `Viewport` paints the placeholder. 2. VRAM counters equal the sum of `gpu_bytes`. 3. A forced validation error appears in the log once, with its label. |
 | RND-14 | Large-mesh scaling: meshopt clusters (≤ 128 tris) built in the upload job, GPU cluster frustum/back-face-cone culling + multi-draw-indirect (fallback: per-cluster CPU culling), buffer chunking beyond `max_buffer_size`, optional LOD (meshopt simplify) for distant instances | RND-02, RND-03 | P2 | Todo | 1. A 20 M-tri mesh orbits at GPU p99 ≤ 12 ms (2560×1440, 4× MSAA, owner GPU). 2. No regression > 5 % on the 5 M bench. 3. Picking is still exact (RND-04 tests pass on clustered meshes). |
-| RND-15 | View cube hover feedback (owner 2026-11-29, Fusion-style): the face, edge or corner of the view cube under the cursor is highlighted before clicking, and the cursor shows it is clickable | RND-11 | P1 | Todo | 1. Hovering each of the 26 regions (6 faces, 12 edges, 8 corners) highlights exactly that region (pick test over sampled cursor positions). 2. Clicking a highlighted region goes to that view, as today. |
+| RND-15 | View cube hover feedback (owner 2026-11-29, Fusion-style): the face, edge or corner of the view cube under the cursor is highlighted before clicking, and the cursor shows it is clickable | RND-11 | P1 | Review | 1. Hovering each of the 26 regions (6 faces, 12 edges, 8 corners) highlights exactly that region (pick test over sampled cursor positions). 2. Clicking a highlighted region goes to that view, as today. |
 | RND-16 | Navigation tool state (owner 2026-11-29): the Orbit, Pan and Zoom buttons in the nav bar show whether their mode is active (selected style while the mode is on, plain when off), and toggling a mode from the keyboard or mouse updates them | RND-11 | P1 | Review | 1. Each button is drawn selected exactly while its mode is active (test over the three modes and Esc). 2. The state is visible in both themes. |
 | RND-17 | Ground grid (owner 2026-11-29, Fusion-style): an adaptive grid on the ground plane (XY, or the up-axis plane) in every workspace, fading with distance, with major/minor lines from the view scale, behind geometry; toggled in the nav bar and remembered per user | RND-07 | P1 | Done | 1. The grid shows by default in an empty design and with bodies, is drawn behind geometry and does not take picks. 2. Line spacing adapts with zoom (test over 3 zoom levels: 1, 10, 100 mm majors). 3. The toggle hides and shows it; the setting survives a restart. 4. The viewport frame budget (S10) is still met with the grid on. |
 
@@ -2023,6 +2028,39 @@ repaints; the toggle is a viewport button, not a command or preference.
 *Leftovers:* in sketch mode on the XY plane both the sketch grid and the ground grid are drawn
 (S11 / lane A may hide one); the toggle is a nav-bar button, not a command or shortcut.
 
+### 2026-11-29 - RND-15 view cube hover feedback
+
+*Landed (status `Review`):*
+- `egui_glue::view_cube_with_hover` reports the region under the cursor next to the action
+  (`ViewCubeResponse`); `view_cube` keeps its signature and calls it. Highlight and click use the
+  same egui response and the same `nav::view_cube_hit`, so the tinted region is the one a click
+  goes to. Over a region the cursor is a pointing hand.
+- No highlight without a cursor over the cube: off the cube (the inset's empty corners keep the
+  default cursor), on the home button, under another layer, and while the cube is dragged.
+- `RenderViewport` writes the region into `View::view_cube.hover` in the same frame (the 3D
+  passes are recorded after the UI pass), so the highlight does not lag a frame.
+- The tinting itself is RND-11's drawing (every quad of the hovered region on the visible
+  faces), which nothing switched on until now. Its colour is a lighter blue (linear 0.22, 0.52,
+  0.95; was 0.10, 0.36, 0.85) so the dark face letters stay readable.
+- `amg-ui` framework (`tool.rs`): a tool's cursor is no longer applied over the viewport
+  backend's own widgets (`input_exclusions`: view cube, nav bar, Stats toggle) unless a press
+  that began in the viewport is held. Before, a tool's crosshair would replace the cube's cursor.
+
+*Evidence:*
+1. `egui_glue::tests::view_cube_hover_highlights_exactly_the_region_under_the_cursor`: 2 px/pt,
+   cameras along all 26 directions, sample points inside the patches of every region on each face
+   seen well (n . view >= 0.2). For each: the widget reports exactly that region with the pointing
+   hand, the point lies in a tinted quad, and the tinted quads are one per visible face, all of
+   that region. All 26 regions covered. `view_cube_hover_is_off_away_from_the_cube` covers the
+   off states.
+2. `egui_glue::tests::view_cube_click_goes_to_the_highlighted_region`: all 26 regions, hover then
+   click emits `Region` of the same region, and applying it lands on that view (1e-9).
+- Real backend: `amg-ui/tests/viewport_cube_hover.rs` (hover value, cursor, tinted pixel of the
+  captured view, click action, off again) and the tool-cursor rule on the real app.
+
+*Leftovers:* not checked by eye in the running app. The home button keeps its own hover colour,
+tooltip and default cursor, as before.
+
 ## Interface changes
 
 ### 2026-11-29: RND-17 (additive, lane D only)
@@ -2074,6 +2112,12 @@ darker. `amg-app`: passes the preferences path to the viewport.
   selected (and armed) until a drag reaches navigation or the user turns it off.
 
 ## Interface changes
+
+### 2026-11-29: RND-15 (additive, lane D only)
+No other lane's code changes. `amg-render`: `egui_glue::{view_cube_with_hover,
+ViewCubeResponse}`. **Behaviour:** `egui_glue::view_cube` sets a pointing-hand cursor over a
+cube region; `amg-ui` applies a tool's cursor only while the pointer is on the viewport proper
+(not on `ViewportBackend::input_exclusions`) or a viewport press is held.
 
 ### 2026-11-29: RND-16 (additive, lane D only)
 No other lane's code changes. `amg-render`: `egui_glue::nav_bar_with_mode`. `amg-ui` (framework):

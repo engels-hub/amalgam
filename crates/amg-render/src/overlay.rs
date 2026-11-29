@@ -268,6 +268,17 @@ impl OverlayList {
         self.labels.len()
     }
 
+    /// Corners and fill colour of every polygon, in drawing order.
+    #[cfg(test)]
+    pub(crate) fn polygons(&self) -> impl Iterator<Item = (&[Point3], [f32; 4])> {
+        self.items.iter().filter_map(|item| match item {
+            Item::Polygon { pts, fill, .. } => {
+                Some((&self.points[pts.0 as usize..][..pts.1 as usize], *fill))
+            }
+            _ => None,
+        })
+    }
+
     /// Extent `[lo, hi]` along `forward` (mm from `eye`) of the world anchors and corners of the
     /// primitives: what an orthographic view's fitted depth range must hold (RND-11). Sizes in
     /// pixels are not included; the fitted range adds a margin for them.
