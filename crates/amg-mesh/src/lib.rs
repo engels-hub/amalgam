@@ -26,6 +26,7 @@ mod holefill;
 mod indexed;
 pub mod iso;
 mod offset;
+mod protect;
 mod remesh;
 mod repair;
 mod segment;
@@ -59,6 +60,7 @@ pub use indexed::{IndexedMesh, NormalWeighting, Remap, RenderBuffers, WeldOpts};
 pub use offset::{
     MAX_STRETCH, NormalOffsetOpts, ShellReport, offset_shell_normal, offset_shell_normal_unchecked,
 };
+pub use protect::{AutoProtectOpts, auto_protect_faces, faces_inside, or_flags};
 pub use remesh::{EdgeLength, RemeshOpts, Sizing, remesh};
 pub use repair::{
     RepairOpts, RepairReport, RepairStep, RepairStepKind, SmallShellFilter, UnresolvedIssue,

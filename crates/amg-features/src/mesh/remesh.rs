@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::base::{
     check_range, emit, group_faces, input_mesh, positive_length, same_or_new, with_job,
 };
-use super::{MeshEntityRef, MeshFeatureError, OutputMode};
+use super::{MeshEntityRef, MeshFeatureError, OutputMode, ProtectParams};
 
 /// Target edge length of a uniform remesh.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -53,6 +53,9 @@ pub struct RemeshParams {
     pub project_to_input: bool,
     /// Remesh only these face groups (`None`: the whole body).
     pub groups: Option<Vec<MeshEntityRef>>,
+    /// Protected regions (MESH-33); absent in older files (= nothing protected).
+    #[serde(default, skip_serializing_if = "ProtectParams::is_default")]
+    pub protect: ProtectParams,
 }
 
 impl Default for RemeshParams {
@@ -68,6 +71,7 @@ impl Default for RemeshParams {
             preserve_group_borders: o.preserve_group_borders,
             project_to_input: o.project_to_input,
             groups: None,
+            protect: ProtectParams::default(),
         }
     }
 }
@@ -103,7 +107,9 @@ impl MeshRemeshFeature {
 
 impl Feature for MeshRemeshFeature {
     fn inputs(&self) -> Vec<Dependency> {
-        vec![Dependency::Body(self.body)]
+        std::iter::once(Dependency::Body(self.body))
+            .chain(self.params.protect.inputs())
+            .collect()
     }
 
     fn exprs(&self) -> Vec<&Expr> {
@@ -157,7 +163,7 @@ impl Feature for MeshRemeshFeature {
                 field: "params.groups",
                 msg: "an empty list remeshes nothing; use None for the whole body".to_owned(),
             }),
-            _ => Ok(()),
+            _ => self.params.protect.validate(self.body),
         }
     }
 
@@ -217,6 +223,7 @@ impl Feature for MeshRemeshFeature {
             Some(refs) => Some(group_faces(ctx, &input, refs, &mut out)?),
             None => None,
         };
+        let protected_faces = p.protect.faces(ctx, &input, &mut out)?;
         let opts = RemeshOpts {
             sizing,
             iterations: p.iterations,
@@ -225,6 +232,7 @@ impl Feature for MeshRemeshFeature {
             preserve_group_borders: p.preserve_group_borders,
             project_to_input: p.project_to_input,
             selection,
+            protected_faces,
         };
         ctx.progress(0.0, "remeshing");
         let mesh =

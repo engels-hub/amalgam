@@ -6,7 +6,7 @@ use amg_mesh::{DecimateOpts, DecimateTarget, decimate};
 use serde::{Deserialize, Serialize};
 
 use super::base::{check_range, emit, input_mesh, positive_length, same_or_new, warning, with_job};
-use super::{MeshFeatureError, OutputMode};
+use super::{MeshFeatureError, OutputMode, ProtectParams};
 
 /// What [`MeshReduceFeature`] aims for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -39,6 +39,9 @@ pub struct ReduceParams {
     pub min_triangle_quality: Expr,
     /// Keep vertex colours and corner UVs.
     pub preserve_attributes: bool,
+    /// Protected regions (MESH-33); absent in older files (= nothing protected).
+    #[serde(default, skip_serializing_if = "ProtectParams::is_default")]
+    pub protect: ProtectParams,
 }
 
 impl Default for ReduceParams {
@@ -53,6 +56,7 @@ impl Default for ReduceParams {
             boundary_weight: Expr::Inline("1000".into()),
             min_triangle_quality: Expr::Inline("0.1".into()),
             preserve_attributes: o.preserve_attributes,
+            protect: ProtectParams::default(),
         }
     }
 }
@@ -86,7 +90,13 @@ impl MeshReduceFeature {
 
 impl Feature for MeshReduceFeature {
     fn inputs(&self) -> Vec<Dependency> {
-        vec![Dependency::Body(self.body)]
+        std::iter::once(Dependency::Body(self.body))
+            .chain(self.params.protect.inputs())
+            .collect()
+    }
+
+    fn validate(&self) -> Result<(), FeatureError> {
+        self.params.protect.validate(self.body)
     }
 
     fn exprs(&self) -> Vec<&Expr> {
@@ -180,12 +190,17 @@ impl Feature for MeshReduceFeature {
                 true,
             )?,
             preserve_attributes: p.preserve_attributes,
+            protected_faces: None,
         };
         let input = input_mesh(ctx, self.body)?;
+        let mut out = FeatureOutput::default();
+        let opts = DecimateOpts {
+            protected_faces: p.protect.faces(ctx, &input, &mut out)?,
+            ..opts
+        };
         ctx.progress(0.0, "reducing mesh");
         let (mesh, report) =
             with_job(ctx, |job| decimate(&input, &opts, job)).map_err(MeshFeatureError::from)?;
-        let mut out = FeatureOutput::default();
         if !report.dropped_attributes.is_empty() {
             out.warnings.push(warning(format!(
                 "reduce dropped these attributes: {}",
@@ -208,9 +223,14 @@ impl Feature for MeshReduceFeature {
             && report.faces_after * 10 > n.max(4) * 11
             && max_error.is_none()
         {
+            let regions = if opts.protected_faces.is_some() {
+                ", a protected region"
+            } else {
+                ""
+            };
             out.warnings.push(warning(format!(
                 "reduce stopped at {} faces, target {n}: the remaining collapses would break \
-                 a protected edge or the triangle quality",
+                 a protected edge{regions} or the triangle quality",
                 report.faces_after
             )));
         }

@@ -82,7 +82,7 @@ fn kernel() -> &'static amg_brep::OcctKernel {
 
 /// The tessellation of a solid tool body as an indexed mesh (BREP-08 weld: watertight for a
 /// closed solid).
-fn tessellate_solid(
+pub(super) fn tessellate_solid(
     ctx: &RecomputeCtx<'_>,
     shape: &amg_doc::stub::Shape,
 ) -> Result<IndexedMesh, FeatureError> {

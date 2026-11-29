@@ -11,6 +11,9 @@
 //!   curve; a vertex where the curve ends, branches or turns sharply is a corner and stays put.
 //! - With a [`RemeshOpts::selection`], faces outside the selection are untouched: every vertex
 //!   of such a face is fixed and no edge next to one is split, collapsed or flipped.
+//! - [`RemeshOpts::protected_faces`] (MESH-33) take faces out of the selection the same way, so
+//!   they and their border vertices come out bit-identical and the remeshed rest stays
+//!   stitched to them.
 //!
 //! The edit passes are sequential with total-order tie-breaks; the parallel stages (candidate
 //! scans and sorts, relaxation, projection) are pure per-vertex computations that are applied
@@ -79,6 +82,9 @@ pub struct RemeshOpts {
     pub project_to_input: bool,
     /// Faces to remesh (`None` = the whole mesh). Others are left as they are.
     pub selection: Option<Vec<FaceId>>,
+    /// Faces that must stay exactly as they are (MESH-33), one flag per input face; `None` =
+    /// none. They are treated like faces outside [`RemeshOpts::selection`].
+    pub protected_faces: Option<Vec<bool>>,
 }
 
 impl Default for RemeshOpts {
@@ -91,6 +97,7 @@ impl Default for RemeshOpts {
             preserve_group_borders: true,
             project_to_input: true,
             selection: None,
+            protected_faces: None,
         }
     }
 }
@@ -232,6 +239,14 @@ pub fn remesh(m: &IndexedMesh, opts: &RemeshOpts, ctx: &JobCtx) -> MeshResult<In
     {
         return Err(bad("selection", &format!("face {} out of range", f.0)));
     }
+    if let Some(p) = &opts.protected_faces
+        && p.len() != m.tris.len()
+    {
+        return Err(bad(
+            "protected_faces",
+            &format!("has {} flags for {} faces", p.len(), m.tris.len()),
+        ));
+    }
 
     let (he, _) = HalfEdgeMesh::from_indexed(m, NonManifoldPolicy::Fail)?;
     let target = match (rel, abs) {
@@ -259,12 +274,27 @@ pub fn remesh(m: &IndexedMesh, opts: &RemeshOpts, ctx: &JobCtx) -> MeshResult<In
     let nv = he.vertex_slots();
     let nfs = he.face_slots();
     // Selection per half-edge-mesh face slot (degenerate input faces were dropped, in order).
-    let (sel, fixed) = match &opts.selection {
-        None => (None, vec![false; nv]),
-        Some(list) => {
-            let mut in_sel = vec![false; m.tris.len()];
-            for f in list {
-                in_sel[f.0 as usize] = true;
+    let protected = opts
+        .protected_faces
+        .as_ref()
+        .filter(|p| p.iter().any(|&x| x));
+    let (sel, fixed) = match (&opts.selection, protected) {
+        (None, None) => (None, vec![false; nv]),
+        (list, prot) => {
+            let mut in_sel = match list {
+                None => vec![true; m.tris.len()],
+                Some(list) => {
+                    let mut v = vec![false; m.tris.len()];
+                    for f in list {
+                        v[f.0 as usize] = true;
+                    }
+                    v
+                }
+            };
+            if let Some(p) = prot {
+                for (s, &k) in in_sel.iter_mut().zip(p) {
+                    *s &= !k;
+                }
             }
             let sel: Vec<bool> = m
                 .tris

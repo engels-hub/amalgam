@@ -36,6 +36,8 @@ struct PreviewKey {
     mesh: usize,
     params: OpParams,
     faces: Vec<u32>,
+    protect_faces: Vec<u32>,
+    blockers: Vec<BodyId>,
     new_body: bool,
 }
 
@@ -48,6 +50,11 @@ pub struct MeshOpTool {
     bodies_active: bool,
     faces: Vec<SelItem>,
     faces_active: bool,
+    /// MESH-33 protected faces (their face groups are kept) and blocker bodies.
+    protect_faces: Vec<SelItem>,
+    protect_faces_active: bool,
+    blockers: Vec<SelItem>,
+    blockers_active: bool,
     new_body: bool,
     /// The body the length defaults were sized for.
     fitted: Option<BodyId>,
@@ -119,6 +126,10 @@ impl MeshOpTool {
             bodies,
             faces,
             faces_active,
+            protect_faces: Vec::new(),
+            protect_faces_active: false,
+            blockers: Vec::new(),
+            blockers_active: false,
             new_body: false,
             fitted: None,
             previewed: None,
@@ -144,8 +155,12 @@ impl MeshOpTool {
     }
 
     fn face_indices(&self, body: BodyId) -> Vec<u32> {
-        let mut v: Vec<u32> = self
-            .faces
+        Self::faces_of(&self.faces, body)
+    }
+
+    /// Triangle indices of `body` among `items`, sorted and unique.
+    fn faces_of(items: &[SelItem], body: BodyId) -> Vec<u32> {
+        let mut v: Vec<u32> = items
             .iter()
             .filter_map(|i| match i.target {
                 PickTarget::Body {
@@ -173,9 +188,30 @@ impl MeshOpTool {
         if let Some(e) = self.params.first_error(env.design.params(), prefs) {
             return Err(e.into());
         }
-        let feature = self
-            .params
-            .feature(self.op, body, &mesh, &faces, self.new_body)?;
+        let (protect_faces, blockers) = if self.op.has_protect() {
+            let mut blockers: Vec<BodyId> = self
+                .blockers
+                .iter()
+                .filter_map(|i| match i.target {
+                    PickTarget::Body { body: b, .. } if b != body => Some(b),
+                    _ => None,
+                })
+                .collect();
+            blockers.sort_unstable();
+            blockers.dedup();
+            (Self::faces_of(&self.protect_faces, body), blockers)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let feature = self.params.feature_protected(
+            self.op,
+            body,
+            &mesh,
+            &faces,
+            self.new_body,
+            &protect_faces,
+            &blockers,
+        )?;
         Ok((
             feature,
             PreviewKey {
@@ -183,6 +219,8 @@ impl MeshOpTool {
                 mesh: Arc::as_ptr(&mesh) as usize,
                 params: self.params.clone(),
                 faces,
+                protect_faces,
+                blockers,
                 new_body: self.new_body,
             },
         ))
@@ -325,6 +363,29 @@ impl Tool for MeshOpTool {
                     ));
                 }
                 self.params.ui(ui, &params, &prefs);
+                if op.has_protect() && self.params.protect_toggles().is_some_and(|(on, _)| on) {
+                    SelectionField::new(
+                        "Protected faces",
+                        &mut self.protect_faces,
+                        EntityFilter::FACE,
+                        &mut self.protect_faces_active,
+                    )
+                    .limits(0, None)
+                    .mirror(cx.selection_mut())
+                    .show(ui);
+                    SelectionField::new(
+                        "Blocker bodies",
+                        &mut self.blockers,
+                        EntityFilter::BODY,
+                        &mut self.blockers_active,
+                    )
+                    .limits(0, None)
+                    .mirror(cx.selection_mut())
+                    .show(ui);
+                    ui.weak(
+                        "A picked face keeps its whole face group; faces inside a blocker body                          are kept too.",
+                    );
+                }
                 if op.has_output_mode() {
                     toggle(ui, "Create new body", &mut self.new_body);
                 }
@@ -373,7 +434,9 @@ impl Tool for MeshOpTool {
     }
 
     fn pick_filter(&self) -> EntityFilter {
-        if self.op.uses_faces() {
+        let protecting =
+            self.op.has_protect() && self.params.protect_toggles().is_some_and(|(on, _)| on);
+        if self.op.uses_faces() || protecting {
             EntityFilter::BODY | EntityFilter::FACE
         } else {
             EntityFilter::BODY
