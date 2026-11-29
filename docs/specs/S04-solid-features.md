@@ -2095,3 +2095,12 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
   - `robust::chamfer` (S20).
   - Re-measure `budget/sol-fillet-preview` on an idle machine.
 
+### 2026-11-28 - Note from S02 BREP-19 (lane A): thin-wall volumes
+- `mass_props` now integrates the ellipse and spline thin walls exactly (S02 log, BREP-19): the
+  linear extrusions of B-spline offset curves were integrated as one span by OCCT (the 15 × 9
+  ellipse wall read 740.13 for 765.81). Plain extrusions of sketch splines were 1.9 % low for the
+  same reason and are fixed too.
+- `tests/solid_thin/occt.rs` `dw4_spline_and_ellipse_walls_keep_their_names` (lane C's test,
+  minimal additive change) now checks the centred walls' volume against L·t·h within 1e-6
+  (ellipse 3.8e-11, spline 2.9e-11). It also compares them with the new goldens
+  `tests/golden/solid/sol18_{ellipse,spline}_center.toml` (rel 1e-9). The cap-area check stays.

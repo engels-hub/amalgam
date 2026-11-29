@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol18_ellipse_center (S04 SOL-18). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000000001
+
+[metrics]
+volume = 765.8099658993533
+area = 1684.7819249839597
+faces = 4
+edges = 6
+vertices = 4
+bbox_min = [-15.500000100000001, 20.4999999, -0.0000001]
+bbox_max = [15.5000001, 39.50000010000001, 10.0000001]

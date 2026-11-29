@@ -16,7 +16,10 @@ use crate::shape::{EdgeId, FaceId, Shape, SubKind, SubShape};
 /// [`crate::BrepKernel::mass_props`]. Analytic primitives come out at round-off (≤ 1e-14
 /// relative); faces bounded by curves that are not iso-lines (boolean results, B-spline
 /// faces) converge to this bound instead of the fixed-order quadrature's 1e-4 (BREP-04
-/// finding).
+/// finding). Faces whose surface is not a B-spline but has knots (a linear extrusion of a
+/// B-spline curve: extruded sketch splines, thin walls on ellipses and splines) are integrated
+/// on their B-spline form, span by span (BREP-19: OCCT integrates them as one span, percent
+/// low).
 pub const MASS_PROPS_EPS: f64 = 1e-12;
 
 /// Mass properties at unit density (S02 Interfaces).

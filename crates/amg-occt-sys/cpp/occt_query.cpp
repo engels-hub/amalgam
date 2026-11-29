@@ -21,24 +21,36 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
+#include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepExtrema_SupportType.hxx>
 #include <BRepGProp.hxx>
+#include <BRepGProp_Domain.hxx>
+#include <BRepGProp_Face.hxx>
+#include <BRepGProp_Sinert.hxx>
+#include <BRepGProp_Vinert.hxx>
 #include <BRepLProp_SLProps.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
+#include <GeomAbs_SurfaceType.hxx>
+#include <Geom_Surface.hxx>
 #include <IntCurvesFace_Intersector.hxx>
+#include <NCollection_DataMap.hxx>
 #include <ShapeAnalysis_Surface.hxx>
 #include <TopAbs_State.hxx>
+#include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Lin.hxx>
-#include <Geom_Surface.hxx>
 #include <gp_Mat.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
@@ -164,20 +176,143 @@ OcSurfacePoint surface_point(const TopoDS_Face &face, double u, double v, double
   return out;
 }
 
+// -- BREP-19: face-by-face mass properties ---------------------------------------------------
+
+// True for a face BRepGProp would integrate as one span although its surface has breaks:
+// anything but a B-spline or Bezier surface (whose knots BRepGProp_Face does report) with more
+// than one CN interval in u or v.
+bool unsplit_spans(const TopoDS_Face &f) {
+  const BRepAdaptor_Surface surface(f, false);
+  const GeomAbs_SurfaceType type = surface.GetType();
+  if (type == GeomAbs_BSplineSurface || type == GeomAbs_BezierSurface) {
+    return false;
+  }
+  return surface.NbUIntervals(GeomAbs_CN) > 1 || surface.NbVIntervals(GeomAbs_CN) > 1;
+}
+
+bool has_unsplit_spans(const OcIndex &index) {
+  for (int i = 1; i <= index.faces.Extent(); ++i) {
+    if (unsplit_spans(TopoDS::Face(index.faces.FindKey(i)))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The reference point of the integration: the mean of the shape's vertices (the moments are
+// summed about a point near the shape, which keeps the round-off of far-away parts small).
+gp_Pnt reference_point(const TopoDS_Shape &s) {
+  gp_XYZ sum(0.0, 0.0, 0.0);
+  int n = 0;
+  TopTools_IndexedMapOfShape vertices;
+  TopExp::MapShapes(s, TopAbs_VERTEX, vertices);
+  for (int i = 1; i <= vertices.Extent(); ++i) {
+    sum += BRep_Tool::Pnt(TopoDS::Vertex(vertices.FindKey(i))).XYZ();
+    ++n;
+  }
+  return n == 0 ? gp_Pnt(0.0, 0.0, 0.0) : gp_Pnt(sum / static_cast<double>(n));
+}
+
+// Adds one face's volume (`volume`) or area integrals to `props`, adaptively to `eps`. A face
+// with unsplit spans is integrated on a B-spline copy (BRepBuilderAPI_NurbsConvert keeps the
+// geometry: a linear extrusion becomes the same curve times a degree-1 v, with its knots).
+// `converted` keeps the copies between the area and the volume pass, keyed by the face with
+// its location (orientation applied afterwards).
+using Converted = NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>;
+
+void add_face(GProp_GProps &props, const TopoDS_Face &face, const gp_Pnt &at, bool volume,
+              double eps, Converted &converted) {
+  TopoDS_Face f = face;
+  if (unsplit_spans(face)) {
+    const TopoDS_Shape forward = face.Oriented(TopAbs_FORWARD);
+    const TopoDS_Shape *copy = converted.Seek(forward);
+    if (copy == nullptr) {
+      // A copy: the converter must not touch the TShapes of the measured shape (category R).
+      BRepBuilderAPI_NurbsConvert convert(forward, true);
+      copy = converted.Bound(forward, convert.Shape());
+    }
+    f = TopoDS::Face(copy->Oriented(face.Orientation()));
+  }
+  BRepGProp_Face bf(f);
+  BRepGProp_Domain bd;
+  const bool natural = !TopoDS_Iterator(f).More();
+  if (!natural) {
+    bd.Init(f);
+  }
+  if (volume) {
+    BRepGProp_Vinert g;
+    g.SetLocation(at);
+    if (natural) {
+      g.Perform(bf, eps);
+    } else {
+      g.Perform(bf, bd, eps);
+    }
+    props.Add(g);
+  } else {
+    BRepGProp_Sinert g;
+    g.SetLocation(at);
+    if (natural) {
+      g.Perform(bf, eps);
+    } else {
+      g.Perform(bf, bd, eps);
+    }
+    props.Add(g);
+  }
+}
+
+// What BRepGProp::VolumeProperties(s, eps, OnlyClosed = true) (`volume`) or
+// SurfaceProperties(s, eps) computes, face by face through add_face.
+GProp_GProps face_props(const TopoDS_Shape &s, bool volume, double eps, Converted &converted) {
+  const gp_Pnt at = reference_point(s);
+  GProp_GProps props(at);
+  if (volume) {
+    for (TopExp_Explorer shells(s, TopAbs_SHELL); shells.More(); shells.Next()) {
+      if (!BRep_Tool::IsClosed(shells.Current())) {
+        continue;
+      }
+      for (TopExp_Explorer faces(shells.Current(), TopAbs_FACE); faces.More(); faces.Next()) {
+        add_face(props, TopoDS::Face(faces.Current()), at, true, eps, converted);
+      }
+    }
+  } else {
+    for (TopExp_Explorer faces(s, TopAbs_FACE); faces.More(); faces.Next()) {
+      add_face(props, TopoDS::Face(faces.Current()), at, false, eps, converted);
+    }
+  }
+  return props;
+}
+
 } // namespace
 
 OcMassProps mass_props(const OcShape &shape, const OcIndex &index, double eps) {
   OcMassProps out{};
   const TopoDS_Shape &s = shape.get();
+  // BREP-19: BRepGProp integrates every face over the knot spans BRepGProp_Face reports, and
+  // it reports spans only for B-spline and Bezier surfaces. Faces on other surfaces whose
+  // parametrisation still has breaks (a linear extrusion of a B-spline curve: an offset ellipse
+  // of make_thin_face, an extruded sketch spline) are integrated as one smooth span, and the
+  // adaptive integration then settles on a wrong value with a tiny error estimate (3.4 % low
+  // on a 15 x 9 ellipse wall). Such shapes are integrated face by face, with those faces on
+  // their exact B-spline form; any other shape takes OCCT's whole-shape path unchanged.
+  const bool split = has_unsplit_spans(index);
+  Converted converted;
   GProp_GProps surface;
   if (index.faces.Extent() > 0) {
-    BRepGProp::SurfaceProperties(s, surface, eps);
+    if (split) {
+      surface = face_props(s, false, eps, converted);
+    } else {
+      BRepGProp::SurfaceProperties(s, surface, eps);
+    }
     out.area = surface.Mass();
   }
   GProp_GProps props;
   if (index.solids.Extent() > 0) {
     // OnlyClosed: loose faces next to the solids of a compound enclose nothing.
-    BRepGProp::VolumeProperties(s, props, eps, true);
+    if (split) {
+      props = face_props(s, true, eps, converted);
+    } else {
+      BRepGProp::VolumeProperties(s, props, eps, true);
+    }
     out.volume = props.Mass();
     out.basis = 0;
   } else if (index.faces.Extent() > 0) {

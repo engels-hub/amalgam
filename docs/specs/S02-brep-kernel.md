@@ -918,7 +918,7 @@ All lane A, gated by ADR-002 (cleared 2026-10-20). Each op WP's Done-when includ
 | BREP-15 | Sweeps and raw loft: `pipe` (pipe-shell: Frenet/corrected/fixed/binormal/guide, twist/scale laws, transition, solid/shell), `thru_sections` (ruled/smooth, point sections, compatibility check) with roles `LoftSection`/`Lateral` | BREP-05 | P0 | Done | 1. Golden volumes: a circle swept along a straight line and along an arc (torus segment) are analytic within 1e-6. A square along a helix is within 0.1 %. 2. A twisted sweep (90°) and a scaled sweep (1→2) match reference volumes. 3. ThruSections of 3 circles of different radii (smooth) is within 1e-4 relative of the analytic volume. Point-section cones work. 4. History: lateral faces map to the section edges. 5. Failures (incompatible sections) return `OpFailed` and never crash. KH-05 can call it as the baseline. |
 | BREP-11 | Thread geometry: `helix`, thread profile swept in binormal mode, cut/fuse onto a cylinder (`amg-brep` helper used by SOL-12) | BREP-15, BREP-04 | P1 | Todo | 1. ISO metric M3, M6, M10 and M20 external and internal threads (coarse pitch) build valid solids. 2. Pitch, measured as the axial distance between crests, is within 1e-6 mm. 3. The major/minor diameters measured by sections are within 1e-4 mm of ISO 68-1. 4. An M6×20 thread builds in < 200 ms. |
 | BREP-18 | Planar-face mesher for `tessellate`: planes with many hole loops bypass OCCT's `BRepMesh_Delaun` (a custom `IMeshTools_MeshAlgo` for planar faces over a real constrained Delaunay triangulation, or a Rust CDT fed from OCCT's edge discretisation), keeping the exact weld through `Poly_PolygonOnTriangulation` | BREP-08 | P0 | Todo | 1. The 1030-face `plate_with_holes` meets the BREP-08 display budget: `budget/brep-tess-1000` < 100 ms median, topology copy included. 2. All BREP-08 tests stay green (watertight `to_indexed_parts`, volume bound, layout, determinism, the Done-when 4 stress test) and the `tests/golden/brep/` goldens pass or are re-blessed with the reason recorded. 3. The chosen CDT passes the ADR-012 licence check and has a `THIRD_PARTY.md` row. |
-| BREP-19 | Mass properties of thin walls on ellipse/spline offsets (owner 2026-11-28, found by SOL-18): `mass_props` gives 740.13 mm³ for a closed 15 × 9 ellipse wall (t 1, h 10) whose true volume is 765.81 (3.4 % low), while cap areas, a fine mesh and `Shape::volume` (765.34) agree with the geometry; find the OCCT integration path that misreads it (GProp on offset/B-spline lateral faces, tolerance or orientation) and fix or work around it | BREP-09, SOL-18 | P1 | Todo | 1. The SOL-18 ellipse and spline thin walls give `mass_props` volume within 1e-6 relative of the analytic value (ellipse) and of a 1e-4 mm reference mesh (spline). 2. A regression test over offset ellipse/spline walls (thicknesses 0.5–5 mm) and the existing BREP-09 goldens pass. 3. SOL-18 gets volume goldens for its spline/ellipse cases. |
+| BREP-19 | Mass properties of thin walls on ellipse/spline offsets (owner 2026-11-28, found by SOL-18): `mass_props` gives 740.13 mm³ for a closed 15 × 9 ellipse wall (t 1, h 10) whose true volume is 765.81 (3.4 % low), while cap areas, a fine mesh and `Shape::volume` (765.34) agree with the geometry; find the OCCT integration path that misreads it (GProp on offset/B-spline lateral faces, tolerance or orientation) and fix or work around it | BREP-09, SOL-18 | P1 | Review | 1. The SOL-18 ellipse and spline thin walls give `mass_props` volume within 1e-6 relative of the analytic value (ellipse) and of a 1e-4 mm reference mesh (spline). 2. A regression test over offset ellipse/spline walls (thicknesses 0.5–5 mm) and the existing BREP-09 goldens pass. 3. SOL-18 gets volume goldens for its spline/ellipse cases. |
 
 **Dependency changes in this refinement:** BREP-01 +FND-05 (+FND-13 on 2026-10-20, QUESTIONS #27). BREP-02 +FND-03.
 BREP-03 BREP-02 → BREP-12. BREP-04 BREP-02 → BREP-14. BREP-05 BREP-03 → BREP-04.
@@ -3259,6 +3259,84 @@ changed, and `SHIM_VERSION` stays as it was.
 
 ### 2026-11-28 - Owner decisions (thin-wall mass properties)
 - The 3.4 % low `mass_props` volume of thin ellipse walls found by SOL-18 gets its own WP now: **BREP-19**, P1, Phase 2.
+
+### 2026-11-28 - BREP-19 mass properties of faces with unreported knot spans
+**Root cause.** The lateral faces of the SOL-18 ellipse wall are `Geom_SurfaceOfLinearExtrusion`
+of a degree-8 B-spline curve with 25 knots (the offset converted at 1e-9 mm). `BRepGProp_Face`
+reports knot spans (`UKnots`/`VKnots`) only for B-spline and Bezier *surfaces*; any other
+surface is one span between its bounds. BRepGProp therefore integrated the 23 C2 knot breaks as
+one smooth interval. With `eps` the adaptive loop settled on a wrong value and reported an error
+of 3.5e-16: outer wall −2589.88 against −2577.40 (fixed order and Gauss–Kronrod agree on the
+latter). The whole wall read 740.131 mm³ (exact 765.810), and **856.93 at eps 1e-6**. The fixed-order
+`Shape::volume` reads 765.337 (6.2e-4 low): too few points for 24 spans. The area was off too
+(1687.63 for 1684.78) and the centroid moved 0.39 mm off the symmetry axis. Neither the face
+orientation nor the pcurve tolerances (all 1e-7) mattered. `BRepGProp::VolumePropertiesGK` gets
+the volume within 7.5e-10, but it returns no usable centroid or inertia unless asked (the
+BREP-09 finding). A `BRepBuilderAPI_NurbsConvert` copy of the face (the same curve times a
+degree-1 v, with its knots) integrates exactly.
+**This is not specific to thin walls.** A plain extrusion of a closed sketch spline (cubic, 4
+interior knots) read **11721.62 mm³ for 11951.67 (1.9 % low)** through OCCT's path. A
+revolution of the same spline (SurfaceOfRevolution, knots in v) was already right.
+
+**Landed.**
+- `amg-occt-sys` `cpp/occt_query.cpp` `mass_props`: if any face of the index is on a
+  non-B-spline, non-Bezier surface with more than one CN interval in u or v (`BRepAdaptor_Surface`),
+  volume and area are integrated face by face. The faces go through `BRepGProp_Vinert` /
+  `BRepGProp_Sinert` with the same `eps` and closed-shell selection (OnlyClosed), about the mean
+  of the vertices. Those faces are integrated on a `BRepBuilderAPI_NurbsConvert` of a *copy* of
+  the face, converted once per call for both passes. Every other shape keeps the unchanged
+  whole-shape `BRepGProp` path, so the BREP-09 primitives and all existing goldens are
+  bit-identical. The shim stays category R. No bridge signature changed and `SHIM_VERSION` is
+  unchanged (doc comments in `bridge.rs`, `occt_shim.hxx` and on `MASS_PROPS_EPS`).
+- `make_thin_face` is untouched; `Shape::volume` / `face_area` (fixed order) are unchanged.
+- Tests: `amg-brep/tests/mass_spans.rs` (5). Goldens `tests/golden/solid/sol18_{ellipse,
+  spline}_center.toml` from SOL-18's `dw4_spline_and_ellipse_walls_keep_their_names`, which
+  now also checks the volume against L·t·h (S04 note below).
+
+**Done-when.**
+1. Met. The SOL-18 ellipse wall (15 × 9, t 1, h 10, centred) is 765.809965899355 for
+   t·h·perimeter 765.809965901941: **3.4e-12**. Its area (2L + 2hL) is within 1e-6 and its
+   centroid is on the axis within 1e-9. The spline wall is a cubic S-curve with two interior knots
+   and turn atan 1.2 (t 1, centred): **5.2e-11** against t·h·L (Gauss–Legendre per span). The
+   mesh comparison: the 1e-4 mm mesh is 2.6e-6 low, which is the mesh's own chord error
+   (≈ deflection × area). Meshes close in on `mass_props` from below (8e-4 mm: 1.8e-5, 1e-4 mm:
+   2.6e-6), and the 5e-5 mm mesh is within **4.9e-7**, which the test asserts together with the
+   monotone approach. In the feature (SOL-18 dw4): ellipse 3.8e-11, line + fit spline 2.9e-11.
+2. Met. Ellipse and spline walls at t = 0.5, 1, 2, 3.5 and 5 mm, left, right and centred
+   (30 solids), against `t·(L − θ·d)` with the mid line `d` left of the chain (θ = 2π for the
+   closed ellipse, atan 1.2 for the spline): worst **6.6e-10**. The extruded closed spline is within 6e-16, the
+   revolved one within 3.3e-13 (Pappus). The existing BREP-09 tests and goldens pass unchanged:
+   `cargo nextest run -p amg-brep --features occt` 470 passed, 4 skipped.
+3. Met: `sol18_ellipse_center` (765.8099658993533 mm³) and `sol18_spline_center`
+   (451.34757272632316 mm³), rel 1e-9, blessed by `AMG_BLESS=1` and checked by dw4.
+
+**Cost** (test profile, optimised + debuginfo, shared machine, 20 to 50 calls each). The ellipse
+wall takes 12.3 ms before and 61 to 73 ms after: it now integrates 24 real spans on both
+lateral faces at eps 1e-12. Caching the conversion between the two passes changed nothing
+measurable, so the time is the integration. The cylinder (BREP-09 bench shape) takes 4.0 ms before
+and 3.2 to 4.3 ms after: same path, plus one `BRepAdaptor_Surface` interval check per face. The
+BREP-09 benches (cylinder, 1030-face plate) contain no such face and take the unchanged path.
+Re-run on 2026-11-29 (`cargo bench --bench query -- mass-props`, dev profile = optimised, shared
+machine), before → after: `mass-props-cylinder` 2.86 ms → 2.68 / 2.06 ms (two after-runs),
+`mass-props-plate-1030` 2.56 s → 2.44 / 2.05 s: no measurable cost, within noise.
+
+**Findings and leftovers.**
+- **First moments of planar faces bounded by B-spline curves are off** (not spans; OCCT's
+  integration along the boundary pcurves): the planar face of the closed spline has its area
+  exact (1195.1666…) but its centroid 1.3e-3 mm off in y (the extruded solid 3.4e-4 mm). The
+  reference is Green's theorem by exact Gauss–Legendre, confirmed by a 40 000-segment polygon.
+  Converting the plane to a B-spline surface does not change it. Likely a too-low Gauss order
+  on B-spline pcurves (area integrand degree 5 exact, moment degree 8 not). It affects
+  centroid and inertia, not volume or area. It needs its own WP (proposed BREP-20, owner's
+  call). `mass_spans.rs` guards it loosely (1e-3 mm).
+- `Shape::volume` / `face_area` (fixed order) stay 6e-4 low on these faces (the cap area check
+  in SOL-18's test, 1.2e-4 on the spline); `mass_props` is the precise entry point.
+- Shapes with such faces cost about 5× more in `mass_props` (above). A cheaper path (a
+  lower `eps` on converted faces) was not explored.
+- 2026-11-29 (resumed after a PC restart): the work above was reviewed and kept as is.
+  All gates were re-run in `G:/amalgam-targets/BREP-19`: fmt; clippy `--workspace --all-targets`;
+  amg-brep/amg-occt-sys clippy with and without `occt`; nextest amg-brep (171 passed, 2 skipped;
+  `occt` 470 passed, 4 skipped); amg-features `occt` (638 passed, 1 skipped).
 
 ## Interface changes
 
