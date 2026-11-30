@@ -8,11 +8,12 @@ use std::time::Instant;
 use amg_core::{Plane, Point2};
 use amg_sketch::model::HvTarget;
 use amg_sketch::query::{
-    NEW_ENTITY, PickFilter, QueryIndex, SnapCandidate, SnapKind, SnapOptions, pick,
-    snap_candidates, snap_candidates_checked, snap_candidates_with, suppress_redundant,
+    NEW_ENTITY, PICK_PRIORITY_FRACTION, PickFilter, QueryIndex, SnapCandidate, SnapKind,
+    SnapOptions, pick, snap_candidates, snap_candidates_checked, snap_candidates_with,
+    suppress_redundant,
 };
 use amg_sketch::solve::{NativeSolver, SolveOptions, SolverBackend};
-use amg_sketch::{ConstraintKind as K, Dimension, DimensionKind, EntityId, Sketch};
+use amg_sketch::{ConstraintKind as K, Dimension, DimensionKind, EntityId, Sketch, build};
 
 const R: f64 = 1.0;
 
@@ -146,6 +147,117 @@ fn pick_covers_every_curve_kind() {
     // The elliptical arc covers only the upper half, the arc only a quarter.
     assert!(pick(&s, pt(120.0, -3.0), 0.5, curves).is_empty());
     assert!(pick(&s, pt(60.0, -5.0), 0.5, curves).is_empty());
+}
+
+/// Where a click aimed at `p` lands after the trip through `f32` screen coordinates: a view
+/// centred on the sketch origin with `px_per_mm` pixels per millimetre, y down.
+fn through_screen(p: Point2, px_per_mm: f64) -> Point2 {
+    let (cx, cy) = (683.0f32, 384.0f32);
+    let x = cx + (p.x * px_per_mm) as f32;
+    let y = cy - (p.y * px_per_mm) as f32;
+    pt(f64::from(x - cx) / px_per_mm, f64::from(cy - y) / px_per_mm)
+}
+
+#[test]
+fn pick_on_a_rectangle_corner_selects_the_point() {
+    // The UI's 6 pt pick radius, at 3.7 points per mm and 1x / 2x scale.
+    const PT_PER_MM: f64 = 3.7;
+    const RADIUS_PT: f64 = 6.0;
+    let angles = [
+        0.0, 1.0, 17.0, 30.0, 45.0, 89.0, 90.0, 133.0, 180.0, 222.0, 270.0, 315.0,
+    ];
+    let origins = [pt(0.0, 0.0), pt(-31.7, 12.3), pt(104.9, -77.1)];
+    let sizes = [(40.0, 30.0), (7.3, 55.1), (40.0, -30.0)];
+    let mut sampled = 0;
+    for deg in angles {
+        for a in origins {
+            for (w, h) in sizes {
+                let (sin, cos) = f64::to_radians(deg).sin_cos();
+                let b = pt(a.x + w * cos, a.y + w * sin);
+                let c = pt(b.x - h * sin, b.y + h * cos);
+                let mut s = Sketch::new(Plane::XY);
+                let built = build::rectangle_3pt(&mut s, a, b, c).unwrap();
+                let corners: Vec<(EntityId, Point2)> = built
+                    .entities
+                    .iter()
+                    .filter_map(|&e| s.point(e).map(|p| (e, p)))
+                    .collect();
+                let sides: Vec<_> = built.entities.iter().filter_map(|&e| s.curve(e)).collect();
+                assert_eq!((corners.len(), sides.len()), (4, 4));
+                for scale in [1.0, 2.0] {
+                    // The radius is fixed on screen, so it halves in mm at 2x.
+                    let px_per_mm = PT_PER_MM * scale;
+                    let radius = RADIUS_PT / px_per_mm;
+                    let band = PICK_PRIORITY_FRACTION * radius;
+                    for &(id, at) in &corners {
+                        // The exact corner, its screen round trip, and misses along both
+                        // sides (distance 0 to that side) up to the band.
+                        let mut clicks = vec![at, through_screen(at, px_per_mm)];
+                        for side in &sides {
+                            let (t0, t1) = side.param_range();
+                            let ends = [side.eval(t0), side.eval(t1)];
+                            let Some(i) = ends.iter().position(|&e| near(e, at)) else {
+                                continue;
+                            };
+                            let to = ends[1 - i];
+                            let len = at.distance(to);
+                            for d in [1e-5, 1e-3, 0.5 * band, 0.99 * band] {
+                                clicks.push(pt(
+                                    at.x + (to.x - at.x) * d / len,
+                                    at.y + (to.y - at.y) * d / len,
+                                ));
+                            }
+                        }
+                        // And all round the corner, inside and outside the rectangle.
+                        for k in 0..16 {
+                            let (sin, cos) = (f64::from(k) * PI / 8.0).sin_cos();
+                            for d in [1e-5, 0.5 * band, 0.99 * band] {
+                                clicks.push(pt(at.x + d * cos, at.y + d * sin));
+                            }
+                        }
+                        assert_eq!(clicks.len(), 2 + 2 * 4 + 16 * 3);
+                        for p in clicks {
+                            let hits = pick(&s, p, radius, PickFilter::ALL);
+                            assert_eq!(
+                                hits.first().map(|h| h.entity),
+                                Some(id),
+                                "{deg} deg, {a:?}, {w} x {h}, {scale}x, click {p:?}: {hits:?}"
+                            );
+                            sampled += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(sampled, 12 * 3 * 3 * 2 * 4 * 58);
+}
+
+#[test]
+fn pick_prefers_a_point_only_within_the_priority_band() {
+    let mut s = Sketch::new(Plane::XY);
+    let l = s.add_line(pt(0.0, 0.0), pt(10.0, 0.0)).unwrap();
+    let amg_sketch::EntityKind::Line { start, .. } = s.entity(l).unwrap().kind else {
+        panic!()
+    };
+    let band = PICK_PRIORITY_FRACTION * R;
+    // On the line, so its distance is 0 and the start point's is `x`.
+    let first = |x: f64| pick(&s, pt(x, 0.0), R, PickFilter::ALL)[0].entity;
+    assert_eq!(first(0.999 * band), start);
+    assert_eq!(first(band), start, "the band is inclusive");
+    assert_eq!(first(1.001 * band), l);
+    // The point stays pickable behind the line, and distances are the true ones.
+    let hits = pick(&s, pt(0.5, 0.0), R, PickFilter::ALL);
+    assert_eq!(
+        hits.iter().map(|h| h.entity).collect::<Vec<_>>(),
+        [l, start]
+    );
+    assert!(hits[0].distance < 1e-12 && (hits[1].distance - 0.5).abs() < 1e-12);
+    // The band scales with the radius.
+    assert_eq!(
+        pick(&s, pt(0.5, 0.0), 10.0 * R, PickFilter::ALL)[0].entity,
+        start
+    );
 }
 
 // ---- snap kinds -----------------------------------------------------------------------------
