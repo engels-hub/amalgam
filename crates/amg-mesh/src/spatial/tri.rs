@@ -151,6 +151,105 @@ pub(crate) fn closest_on_tri(
     )
 }
 
+/// Triangles with `(2·area)² <= SLIVER_RATIO · L⁴` (`L` the longest edge, i.e. height at most
+/// 0.01 `L`) use [`closest_on_tri_robust`]: the Gram-determinant form of [`closest_on_tri`]
+/// loses about `eps · L⁴ / (2·area)²` relative accuracy in its barycentrics (MESH-30). Above
+/// the threshold that is ≤ ~1e-11 relative, far inside 1e-9 mm. The threshold is kept low so
+/// only true slivers change path: results on ordinary faces (and everything built on them,
+/// e.g. the MESH-18 wrap goldens) stay bit-identical to MESH-03.
+const SLIVER_RATIO: f64 = 1e-4;
+
+/// True when `abc` is a sliver, a needle or degenerate (see [`SLIVER_RATIO`]); also true for
+/// non-finite corners. Decided once per face at build time.
+pub(crate) fn is_sliver(a: Point3, b: Point3, c: Point3) -> bool {
+    let (ab, bc, ca) = (b - a, c - b, a - c);
+    let l2 = ab
+        .length_squared()
+        .max(bc.length_squared())
+        .max(ca.length_squared());
+    let n2 = ab.cross(a - c).length_squared();
+    // NaN (non-finite corners) and 0 > 0 (a point) count as slivers.
+    n2.partial_cmp(&(SLIVER_RATIO * l2 * l2)) != Some(std::cmp::Ordering::Greater)
+}
+
+/// Closest point on triangle `abc` to `p`, well conditioned on slivers, needles and
+/// degenerate triangles (MESH-30). The plane normal is the cross product of the two shortest
+/// edges (the edges at the corner opposite the longest one), which is the best-conditioned
+/// choice; `p` is projected along it and the barycentrics of the projection are signed areas
+/// against that normal. Projections outside the triangle (and degenerate triangles) take the
+/// closest of the three edges (clamped segment projection). Same return value and feature
+/// convention as [`closest_on_tri`].
+pub(crate) fn closest_on_tri_robust(
+    p: Point3,
+    a: Point3,
+    b: Point3,
+    c: Point3,
+) -> (Point3, Vec3, TriFeature) {
+    let (lab, lbc, lca) = (
+        (b - a).length_squared(),
+        (c - b).length_squared(),
+        (a - c).length_squared(),
+    );
+    // Corner opposite the longest edge, then the other two in counter-clockwise order, so
+    // `n` points the same way as `(b - a) × (c - a)`.
+    let (o, x, y) = if lbc >= lab && lbc >= lca {
+        (a, b, c)
+    } else if lca >= lab {
+        (b, c, a)
+    } else {
+        (c, a, b)
+    };
+    let n = (x - o).cross(y - o);
+    let nn = n.length_squared();
+    if nn > 0.0 && nn.is_finite() {
+        let q = p - n * ((p - o).dot(n) / nn);
+        let la = n.dot((b - q).cross(c - q));
+        let lb = n.dot((c - q).cross(a - q));
+        let lc = n.dot((a - q).cross(b - q));
+        if la >= 0.0 && lb >= 0.0 && lc >= 0.0 {
+            let s = la + lb + lc;
+            if s > 0.0 {
+                return (q, Vec3::new(la / s, lb / s, lc / s), TriFeature::Face);
+            }
+        }
+    }
+    // On the boundary: the closest of the three clamped segment projections (lowest edge
+    // index on ties).
+    let mut best: Option<(f64, Point3, Vec3, TriFeature)> = None;
+    for (e, (s, t)) in [(a, b), (b, c), (c, a)].into_iter().enumerate() {
+        let d = t - s;
+        let l2 = d.length_squared();
+        let u = if l2 > 0.0 {
+            ((p - s).dot(d) / l2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let (pt, feature) = if u <= 0.0 {
+            (s, TriFeature::Vertex(e as u8))
+        } else if u >= 1.0 {
+            (t, TriFeature::Vertex(((e + 1) % 3) as u8))
+        } else {
+            (s + d * u, TriFeature::Edge(e as u8))
+        };
+        let dist = (p - pt).length_squared();
+        if best.is_none_or(|(bd, ..)| dist < bd) {
+            let mut w = [0.0; 3];
+            w[e] = 1.0 - u;
+            w[(e + 1) % 3] = u;
+            best = Some((dist, pt, Vec3::from_array(w), feature));
+        }
+    }
+    let (_, pt, bary, feature) = best.unwrap_or((f64::INFINITY, a, Vec3::X, TriFeature::Vertex(0)));
+    // Vertex features carry exact unit weights.
+    let bary = match feature {
+        TriFeature::Vertex(0) => Vec3::X,
+        TriFeature::Vertex(1) => Vec3::Y,
+        TriFeature::Vertex(_) => Vec3::Z,
+        _ => bary,
+    };
+    (pt, bary, feature)
+}
+
 /// Signed solid angle of `abc` seen from `q` divided by 4π (Van Oosterom & Strackee 1983).
 /// Positive when `q` is on the inner side of a counter-clockwise (outward) triangle.
 #[inline]
@@ -160,4 +259,113 @@ pub(crate) fn solid_angle_over_4pi(q: Point3, a: Point3, b: Point3, c: Point3) -
     let num = a.dot(b.cross(c));
     let den = la * lb * lc + a.dot(b) * lc + a.dot(c) * lb + b.dot(c) * la;
     2.0 * num.atan2(den) / (4.0 * std::f64::consts::PI)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An orthonormal frame turned off the axes, so coordinates are not exactly representable.
+    fn frame() -> (Vec3, Vec3, Vec3) {
+        let u = Vec3::new(0.48, -0.6, 0.64).normalize();
+        let v0 = Vec3::new(0.3, 0.9, 0.2);
+        let v = (v0 - u * v0.dot(u)).normalize();
+        (u, v, u.cross(v))
+    }
+
+    /// 12 mm × 3 µm slivers (needle and cap) at an offset origin: points above the interior
+    /// at heights from 1 nm to 1 mm must give the height to 1e-12 mm, and points beside the
+    /// long edges must give the in-plane/out-of-plane hypotenuse.
+    #[test]
+    fn robust_kernel_is_exact_on_slivers() {
+        let (u, v, w) = frame();
+        let o = Point3::new(37.25, -12.5, 81.0);
+        let at = |s: f64, t: f64, h: f64| o + u * s + v * t + w * h;
+        // needle: short edge 3 µm at s = 0; cap: apex at mid-length 3 µm off the base.
+        let tris = [
+            [
+                at(0.0, 0.0, 0.0),
+                at(12.0, 0.0015, 0.0),
+                at(0.0, 0.003, 0.0),
+            ],
+            [at(0.0, 0.0, 0.0), at(12.0, 0.0, 0.0), at(6.0, 0.003, 0.0)],
+        ];
+        let (mut worst_robust, mut worst_ericson) = (0.0f64, 0.0f64);
+        for [a, b, c] in tris {
+            assert!(is_sliver(a, b, c));
+            for h in [1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 0.1, 1.0] {
+                for [x, y, z] in [
+                    [0.3, 0.3, 0.4],
+                    [0.1, 0.8, 0.1],
+                    [0.45, 0.1, 0.45],
+                    [0.05, 0.05, 0.9],
+                    [0.9, 0.05, 0.05],
+                ] {
+                    for sign in [1.0, -1.0] {
+                        let p = a * x + b * y + c * z + w * (sign * h);
+                        let (q, bary, f) = closest_on_tri_robust(p, a, b, c);
+                        assert_eq!(f, TriFeature::Face);
+                        let d = (q - p).length();
+                        worst_robust = worst_robust.max((d - h).abs());
+                        let (qe, _, _) = closest_on_tri(p, a, b, c);
+                        worst_ericson = worst_ericson.max(((qe - p).length() - h).abs());
+                        let back = a * bary.x + b * bary.y + c * bary.z;
+                        assert!((back - q).length() < 1e-11, "{back:?} vs {q:?}");
+                    }
+                }
+            }
+            // beside the triangle: 2 µm outside edge a-b (in the plane), 1 µm up
+            let e = (b - a).normalize();
+            let mut out = w.cross(e);
+            if out.dot(c - a) > 0.0 {
+                out = -out;
+            }
+            let p = a + (b - a) * 0.25 + out * 0.002 + w * 0.001;
+            let (q, _, f) = closest_on_tri_robust(p, a, b, c);
+            assert!(matches!(f, TriFeature::Edge(_)));
+            let want = (0.002f64 * 0.002 + 0.001 * 0.001).sqrt();
+            assert!(((q - p).length() - want).abs() < 1e-12);
+        }
+        eprintln!(
+            "sliver distance error: robust {worst_robust:e} mm, Gram form {worst_ericson:e} mm"
+        );
+        assert!(worst_robust < 1e-12, "{worst_robust:e}");
+    }
+
+    #[test]
+    fn robust_kernel_agrees_with_ericson_on_good_triangles() {
+        let (a, b, c) = (
+            Point3::new(0.1, 0.2, 0.3),
+            Point3::new(2.0, 0.1, -0.4),
+            Point3::new(0.7, 1.9, 0.5),
+        );
+        assert!(!is_sliver(a, b, c));
+        let mut seed = 7u64;
+        let mut r = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            ((seed >> 11) as f64 / (1u64 << 53) as f64) * 8.0 - 4.0
+        };
+        for _ in 0..20_000 {
+            let p = Point3::new(r(), r(), r());
+            let (q0, _, _) = closest_on_tri(p, a, b, c);
+            let (q1, b1, _) = closest_on_tri_robust(p, a, b, c);
+            assert!((q0 - q1).length() < 1e-12, "{p:?}: {q0:?} vs {q1:?}");
+            assert!(((q0 - p).length() - (q1 - p).length()).abs() < 1e-12);
+            assert!((a * b1.x + b * b1.y + c * b1.z - q1).length() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn robust_kernel_on_degenerate_triangles() {
+        let p = Point3::new(1.0, 1.0, 0.0);
+        // collinear
+        let (q, _, f) = closest_on_tri_robust(p, Point3::ZERO, Point3::X * 2.0, Point3::X);
+        assert_eq!(q, Point3::new(1.0, 0.0, 0.0));
+        assert!(matches!(f, TriFeature::Edge(_) | TriFeature::Vertex(_)));
+        // a point
+        let (q, bary, f) = closest_on_tri_robust(p, Point3::X, Point3::X, Point3::X);
+        assert_eq!((q, bary, f), (Point3::X, Vec3::X, TriFeature::Vertex(0)));
+        assert!(is_sliver(Point3::X, Point3::X, Point3::X));
+        assert!(is_sliver(Point3::ZERO, Point3::NAN, Point3::X));
+    }
 }

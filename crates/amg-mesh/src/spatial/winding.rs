@@ -200,6 +200,8 @@ struct Builder<'a> {
     mesh: &'a IndexedMesh,
     ord: &'a [u32],
     cnt: &'a [u32],
+    /// Expand large subtrees with `rayon::join` (false: no rayon at all, MESH-30).
+    par: bool,
 }
 
 impl Builder<'_> {
@@ -226,7 +228,7 @@ impl Builder<'_> {
                 rest.len()
             };
             let (ls, rs) = rest.split_at_mut(left_len);
-            let (el, er) = if self.cnt[i as usize] > PAR_MIN {
+            let (el, er) = if self.par && self.cnt[i as usize] > PAR_MIN {
                 rayon::join(|| self.go(l, ls), || self.go(r, rs))
             } else {
                 (self.go(l, ls), self.go(r, rs))
@@ -241,7 +243,18 @@ impl Builder<'_> {
 }
 
 impl WindingTree {
+    /// Builds the tree, expanding large subtrees in parallel.
     pub fn build(bvh: &Bvh, mesh: &IndexedMesh, ctx: &JobCtx) -> MeshResult<Self> {
+        Self::build_with(bvh, mesh, ctx, true)
+    }
+
+    /// Builds the same tree on the calling thread only, without rayon (for the lazy
+    /// initialisation inside a rayon worker, see `MeshSpatial::winding_tree`).
+    pub fn build_sequential(bvh: &Bvh, mesh: &IndexedMesh, ctx: &JobCtx) -> MeshResult<Self> {
+        Self::build_with(bvh, mesh, ctx, false)
+    }
+
+    fn build_with(bvh: &Bvh, mesh: &IndexedMesh, ctx: &JobCtx, par: bool) -> MeshResult<Self> {
         let nn = bvh.nodes.len();
         if nn == 0 {
             return Ok(Self {
@@ -273,6 +286,7 @@ impl WindingTree {
             mesh,
             ord: &ord,
             cnt: &cnt,
+            par,
         };
         b.go(0, &mut exp);
         ctx.checkpoint()?;
