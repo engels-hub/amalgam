@@ -840,6 +840,13 @@ pub mod loft {
     // `mesh_self_interference(k, &Shape, &JobCtx) -> KResult<Vec<Point3>>` and
     // `mesh_self_interference_at(.., &TessQuality, ..)` (the loft gate's crossing test on OCCT's
     // tessellation).
+    // KH-18 (additive): `LoftError::Guide { index: usize, error: KernelError }` (a rail, or the
+    // centerline as index 0, that is not one connected curve; class SectionPreprocess);
+    // `pub const RAIL_NET_TOL: f64 = 1e-4` (a rail must cross every section within it, else
+    // `RailMiss`); `build_with(k, &LoftSpec, engines: &[StrategyId], p, cx)` (`build` restricted
+    // to some engines; `build` = all four, `LoftOcctGordon` last and rails only);
+    // `centerline_skin_sections(k, &LoftSpec, &Tolerance) -> Result<Vec<Section>, LoftError>`
+    // (the sections the own engine skins: prepared, rail splits, centerline intermediates).
 }
 ```
 
@@ -900,7 +907,7 @@ open request.
 | KH-05 | Loft corpus + harness: generators (`loft_translated`/`loft_similar_ruled` exact oracles, `loft_random_stack`, `loft_tangent_chains`, `loft_apex`, `loft_rails`, `loft_centerline`), ≥ 30 handmade classics, owner lofts (`$AMG_TESTDATA_DIR/kernel/loft/owner/`, QUESTIONS #7), failure-taxonomy label per case | KH-01, KH-02, BREP-15 | P1 | Done | 1. ≥ 150 cases (≥ 100 synthetic, ≥ 30 handmade; owner cases when supplied). 2. Each failing case is labelled with its failure class (preprocessing vs surface vs sewing vs validity). 3. Baselines for raw `ThruSections` and `MakePipeShell` are recorded in `kernel-metrics.md`. 4. Loft smoke subset in CI with its own baseline file. |
 | KH-06 | Section preprocessing (`robust::loft::prepare`): validation, orientation, tangent-chain merge, twist-minimising start alignment, arc-length edge-count matching, point sections, user mapping, twist/crossing warnings, `LoftDiagnostics` | KH-05, KH-12, KH-13, KH-16 | P1 | Done | 1. Run on the corpus with KH-08's builder stubbed by `ThruSections` on the prepared wires, **zero** cases fail in the preprocessing classes (orientation, start vertex/twist, edge count, tangent chains, point sections). 2. Proptests: matched segment counts equal; arc length preserved within 1e-9 relative; user-mapped points correspond exactly; alignment invariant under cyclic relabelling and reversal of inputs. 3. Every `SectionProblem` variant has a fixture with the right section index. 4. `prepare` takes < 5 ms for 6 sections × 32 segments (dialog live preview). |
 | KH-08 | Loft builder: `robust::loft::build` (prepare → `loft_surfaces` → faces → caps → sewing → solid → validation incl. self-interference), end conditions from adjacent faces (`CrossBoundaryField` impl), fallback chain (Own → ThruSections → PipeShell), `LoftOutput`, failure capture | KH-06, KH-14, KH-16, KH-17, BREP-09, BREP-10, SOL-01 | P1 | Done | 1. ≥ 98 % success on the loft corpus excluding rails/centerline cases. 2. 100 % of `Ok` results are BRepCheck-valid; closed sections give closed solids. 3. Sections reproduced within `fit_tol` (1e-5 mm); exact-oracle volumes within 1e-6 relative. 4. G1/G2 end conditions to adjacent planar/cylindrical faces measured on the B-rep: ≤ 1e-6 rad / ≤ 1e-5 relative. 5. `LoftReport` engine recorded; failures are captured as dumps. 6. Typical loft (≤ 6 sections × ≤ 8 edges) builds in < 100 ms (preview budget, S04) and < 300 ms including validation. |
-| KH-18 | Loft rails + centerline in the builder: rail intersection and splitting, per-patch Gordon networks, centerline frames + intermediate sections, optional OCCT `GeomFill_Gordon` engine (OCCT ≥ 8.0.0p1) | KH-08, KH-15 | P1 | Todo | 1. ≥ 98 % success on the full loft corpus including rails and centerline cases, with zero invalid `Ok`. 2. Rails reproduced within `fit_tol`; lateral faces watertight (sewing adds no tolerance above 1e-5 mm). 3. A rail missing a section gives `RailMiss` with indices. 4. Centerline lofts keep sections exact and show no twist flip (frame angle continuity ≤ 5° between neighbouring intermediate sections). |
+| KH-18 | Loft rails + centerline in the builder: rail intersection and splitting, per-patch Gordon networks, centerline frames + intermediate sections, optional OCCT `GeomFill_Gordon` engine (OCCT ≥ 8.0.0p1) | KH-08, KH-15 | P1 | Review | 1. ≥ 98 % success on the full loft corpus including rails and centerline cases, with zero invalid `Ok`. 2. Rails reproduced within `fit_tol`; lateral faces watertight (sewing adds no tolerance above 1e-5 mm). 3. A rail missing a section gives `RailMiss` with indices. 4. Centerline lofts keep sections exact and show no twist flip (frame angle continuity ≤ 5° between neighbouring intermediate sections). |
 | KH-09 | Upstream OCCT bug reports/patches for isolated issues found by the harnesses | KH-02 | P3 | Todo | Ongoing. Each report links a minimal Draw script or a C++ reproducer and its corpus case id; the list is kept in `kernel-metrics.md`. |
 | KH-10 | **Phase 7:** Rust fillet engine, including G2 (curvature-continuous) blends as a continuity option (QUESTIONS #55; placeholder, refine into 1–3-day WPs before Phase 7) | KH-04, KH-19, KH-15 | P3 | Todo | 1. Beats KH-03 + KH-04 + KH-19 success rate on the full corpus with zero regressions. 2. G2 option: on constant and variable radius corpus cases the curvature across both blend boundaries is continuous (max jump < 1e-3 of the local 1/R on 50 samples per boundary), blend volumes match the exact-volume oracle where one exists, and G1 results are unchanged. |
 | KH-11 | **Phase 7:** corpus-driven replacement of further OCCT ops (booleans, offset, SSI) with Rust (placeholder; refine before Phase 7) | KH-10 | P3 | Todo | each replacement beats OCCT on its corpus |
@@ -2527,6 +2534,80 @@ touches OCCT through `amg-brep`, and that gate is cleared (2026-10-20).
   in the own engine (KH-18); the expectation of `loft_random_stack-0019` (it self-intersects)
   could be relabelled in the corpus.
 
+### 2026-11-30 - KH-18 loft rails and centerlines in the builder (lane A)
+- **Landed in `amg-brep`** (additive; see Interface changes): private module
+  `robust/loft/guide.rs` (rail reading and crossings, rail columns, per-patch Gordon networks,
+  centerline curve); `build.rs` reads the guides, runs them through the own engine and adds the
+  `LoftOcctGordon` engine; public `build_with`, `centerline_skin_sections`, `RAIL_NET_TOL`,
+  `LoftError::Guide`. Tests `tests/loft_guides.rs` (7), KH-18 assertions in
+  `kernel_corpus::full_loft_corpus`, two bench groups in `benches/loft_build.rs`, numbers in
+  `kernel-metrics.md`, `loft-baseline.toml` `[strategy.builder]` + 11 rail ids. No `amg-nurbs`,
+  `BrepKernel`, `KernelOp` or `amg-occt-sys` change, no new dependency.
+- **Rails** (design note §4 "Rails"):
+  1. Each rail shape (edge or wire) is joined into one curve. Its closest approach to every
+     section as read (coarse sample pairs, then alternating exact projections) must be within
+     `RAIL_NET_TOL` = 1e-4 mm (`GordonOpts::default().net_tol`), else
+     `RailMiss { rail, section, distance }` before preprocessing. Rails are turned to run from
+     the first section to the last.
+  2. The crossings become `MapPoint`s (arc-length fractions on the sections as given), so
+     `prepare` makes them hard matched vertices; KH-06's mapping machinery does the splitting,
+     alignment and matching unchanged.
+  3. After preparation each rail must run through one matched vertex index of every section
+     (`rail_columns`). Closed sections of one segment are split at their arc-length middle, so
+     every patch has two different split lines.
+  4. The plain skin (`loft_surfaces`, end conditions and all) is built first. A patch with no
+     rail on either side stays the skin's patch; every other patch is an `amg_nurbs::gordon`
+     surface with the sections' segments as profiles and its two split lines as guides: the
+     rail, or the skin's iso-curve where there is no rail (`GordonOpts` with `net_tol` 1e-4 and
+     `max_poles` at least 1000). The result is turned to the skin's u/v orientation.
+  5. Faces, caps and sewing as in KH-08. The patch self-interference test needs shared
+     v-samples, which Gordon patches do not have, so a validated railed result gets the crossing
+     test on OCCT's tessellation after sewing instead.
+  6. `LoftOcctGordon` runs the same pipeline with OCCT `GeomFill_Gordon` patches
+     (`nurbs_conv::oracle::gordon`, status `Done` only), turned by their corners and measured
+     with `check::curve_surface_deviation` (32 samples per curve).
+- **Centerline:** the path is joined into one curve; the own engine skins
+  `frames::centerline_sections(prepared, path, per_gap)` (KH-15: RMF frames, the originals
+  bit-identical), with the exact compatibility path when the local sections need more than
+  `max_poles` (3 corpus cases needed it). `MakePipeShell` stays the fallback.
+- **Done-when evidence** (tables in `kernel-metrics.md`; report
+  `D:/coding/amalgam-handoff/KH-18.md`):
+  1. Met: 160 / 162 = 98.8 % on the whole corpus (`full_loft_corpus` now asserts it); rails
+     11 / 11, centerlines 14 / 14 (13 own, 1 `MakePipeShell`); without guides unchanged at
+     135 / 137. The one invalid `Ok` is KH-08's excepted `circle-3-arcs-to-4-arcs` (volume
+     2.4e-5 low); no new one.
+  2. Met: railed own results reproduce their rails within 2.0e-6 mm (corpus) and 7.8e-7 mm
+     (tests), sections within 7.2e-11 mm; the largest tolerance after sewing is 4.4e-6 mm
+     (at most 1e-5; asserted in the corpus run and the tests).
+  3. Met: `RailMiss { rail: 1, section: 2, distance: 0.482 }` for a rail ending 0.5 mm off the
+     last section, `RailMiss { rail: 0, section: 1, .. }` for one missing the middle section.
+  4. Met: centerline sections within 1.3e-13 mm (corpus own results) and 2.6e-14 mm (test);
+     largest frame step between neighbouring skinned sections 3.0° (limit 5°) on a non-planar
+     path with turned rectangles and 4 intermediates per gap.
+  - Speed (release bench): rails 50.0 / 59.8 ms, centerline 33.7 / 44.4 ms (preview /
+    validated; budgets 100 / 300 ms); KH-08's typical loft unchanged at 14.7 / 17.2 ms.
+- **Deviations:**
+  - Rails on a closed loft (`LoftSpec::closed`) and rails with point sections are not
+    supported: the own engines fail (`AllEnginesFailed`). A mapping cannot sit on the closing
+    gap (KH-06).
+  - Gordon patches ignore end conditions; only the plain skin's patches (and so the non-rail
+    guides) carry them.
+  - A railed patch is G0 across its rails and across the skin iso-curves next to them: each
+    patch is its own two-guide Gordon network (linear across the patch in u). Polygon sections
+    have corners there anyway; on smooth sections (a circle with one rail) the rail shows as a
+    crease.
+  - Gordon patches split into several faces where the rail has C0 knots (`spline_wire` rails
+    are joined Bezier pieces), so railed solids have more faces than the plain loft.
+- **Findings:** `loft_centerline-0000` goes to `MakePipeShell`: with intermediate sections the
+  own skin dips through its start cap (the first two sections differ 1.8 times in area 6.6 mm
+  apart), found by the own patch test and missed by the tessellation test. The
+  `circle-3-arcs-to-4-arcs` volume error comes from the different rational parametrisations of
+  the 3- and 4-arc circles (the G1-repaired skin pairs points at different angles), which is
+  `amg-nurbs` work.
+- **Leftovers:** G1 across rails on smooth sections (a whole-network Gordon over all split lines
+  would give it); rails on closed lofts and with point sections; the `circle-3-arcs-to-4-arcs`
+  exception (`amg-nurbs`, KH-14 follow-up); SOL-11 can draw `centerline_skin_sections`.
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -2721,3 +2802,13 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   `KernelOp`, `KernelError` or `amg-occt-sys` change, no new dependency.
 - `amg-cli kernel harness` (lane E) needs no change: `--strategy builder` resolves through
   `Strategy::from_name`.
+
+### 2026-11-30: KH-18 -> S02 (`amg-brep` shared crate, lane A)
+- `amg-brep` (additive): `robust::loft::{build_with, centerline_skin_sections, RAIL_NET_TOL}`,
+  `LoftError::Guide { index, error }` (`LoftError` is `#[non_exhaustive]`; class
+  `SectionPreprocess`, no section). `build` now takes rails and centerlines in the own engine
+  and adds `StrategyId::LoftOcctGordon` (already in the enum) as a rails-only last engine;
+  `LoftOutput.engine` can be `LoftEngine::OcctGordon`. No `BrepKernel`, `KernelOp`,
+  `KernelError`, corpus API or `amg-occt-sys` change, no new dependency; `POLICY_VERSION` stays
+  5 (`HardenedKernel` does not route lofts).
+- `tests/golden/kernel/loft-baseline.toml`: `[strategy.builder]` gained the 11 rail case ids.

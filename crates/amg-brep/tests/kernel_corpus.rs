@@ -36,6 +36,10 @@
 //! results within `fit_tol`, exact-oracle volumes within 1e-6 (one documented exception);
 //! `golden_loft_smoke` asserts the BRepCheck part on the smoke subset.
 //!
+//! S20 KH-18: the builder handles rails and centerlines; `full_loft_corpus` also asserts ≥ 98 %
+//! success on the whole corpus and, for railed own results, rails within `fit_tol` and no
+//! tolerance above it after sewing.
+//!
 //! The worker processes are this test binary run again with `--exact worker_entry`
 //! ([`WORKER_ENV`] set), which serves the harness protocol on stdin/stdout.
 
@@ -682,6 +686,31 @@ fn assert_builder_done_when(records: &[amg_brep::robust::corpus::harness::CaseRe
         100.0 * rate
     );
     assert!(rate >= 0.98, "builder success {rate}");
+    // KH-18 Done-when 1: the whole corpus, rails and centerlines included.
+    let all: Vec<_> = builder
+        .iter()
+        .filter(|r| r.expect == ExpectOutcome::Success)
+        .collect();
+    let all_passed = all.iter().filter(|r| r.passed).count();
+    #[allow(clippy::cast_precision_loss, reason = "case counts")]
+    let all_rate = all_passed as f64 / all.len() as f64;
+    eprintln!(
+        "builder, whole corpus: {all_passed} / {} = {:.1} %",
+        all.len(),
+        100.0 * all_rate
+    );
+    assert!(all_rate >= 0.98, "builder success {all_rate}");
+    // KH-18 Done-when 2: rails within fit_tol, sewing adds no tolerance above it.
+    for r in builder
+        .iter()
+        .filter(|r| r.has_tag("rails") && r.passed)
+        .filter(|r| matches!(r.engine, Some(LoftEngine::Own | LoftEngine::OcctGordon)))
+    {
+        let rail = r.rail_dev.unwrap_or(f64::INFINITY);
+        assert!(rail <= 1e-5, "{}: rail deviation {rail}", r.id);
+        let tol = r.max_tolerance.unwrap_or(f64::INFINITY);
+        assert!(tol <= 1e-5, "{}: tolerance {tol}", r.id);
+    }
     for r in &builder {
         let Some(engine) = r.engine else { continue };
         let dev = r.section_dev.unwrap_or(0.0);

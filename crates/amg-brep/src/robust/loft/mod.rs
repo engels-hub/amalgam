@@ -4,7 +4,9 @@
 //! pure Rust over `amg-nurbs` chains ([`prepare_sections`] is the kernel-free core). KH-08: the
 //! **builder** [`build`] (own skin builder → `ThruSections` → `MakePipeShell`, validation gate,
 //! failure capture; [`FaceField`] for end conditions from adjacent faces, [`LoftSpecRecord`]
-//! for dumps). KH-18 adds rails and centerlines.
+//! for dumps). KH-18 adds rails (crossings as hard split points, Gordon patches between split
+//! lines, OCCT `GeomFill_Gordon` as a fallback engine) and centerlines (rotation-minimising
+//! frames plus intermediate sections); see the `guide` module.
 //!
 //! `prepare` runs, in this order:
 //! 1. **Extract** each section as a chain of [`NurbsCurve3`] in wire order
@@ -54,12 +56,16 @@ use super::RobustReport;
 
 mod build;
 mod field;
+mod guide;
 mod interference;
 mod prepare;
 pub(crate) mod wires;
 
-pub use build::{build, mesh_self_interference, mesh_self_interference_at};
+pub use build::{
+    build, build_with, centerline_skin_sections, mesh_self_interference, mesh_self_interference_at,
+};
 pub use field::{DraftField, FaceField};
+pub use guide::RAIL_NET_TOL;
 pub use prepare::{PrepareOpts, prepare_sections};
 
 /// Consecutive segments whose tangents differ by at most this are merged, rad (design note §4:
@@ -570,6 +576,16 @@ pub enum LoftError {
         /// The distance, mm.
         distance: f64,
     },
+    /// A rail (`index`) or the centerline (`index` 0) cannot be read as one curve: not an edge
+    /// or wire, a curve without an exact NURBS form, or edges that do not meet (KH-18,
+    /// additive).
+    #[error("guide {index}: {error}")]
+    Guide {
+        /// The rail's index (0 for a centerline).
+        index: usize,
+        /// The kernel's error.
+        error: KernelError,
+    },
     /// Every engine failed (KH-08).
     #[error("loft failed with every engine")]
     AllEnginesFailed {
@@ -587,9 +603,10 @@ impl LoftError {
     /// The capture class: [`FailureClass::SectionPreprocess`] for `Section` and `Input`.
     pub fn class(&self) -> FailureClass {
         match self {
-            LoftError::Section { .. } | LoftError::Input { .. } | LoftError::RailMiss { .. } => {
-                FailureClass::SectionPreprocess
-            }
+            LoftError::Section { .. }
+            | LoftError::Input { .. }
+            | LoftError::RailMiss { .. }
+            | LoftError::Guide { .. } => FailureClass::SectionPreprocess,
             LoftError::AllEnginesFailed { .. } => FailureClass::SurfaceConstruction,
             LoftError::Cancelled(_) => FailureClass::Cancelled,
         }
@@ -602,7 +619,7 @@ impl LoftError {
             | LoftError::Input { section, .. }
             | LoftError::RailMiss { section, .. } => Some(*section),
             LoftError::AllEnginesFailed { diagnostics, .. } => diagnostics.offending_section,
-            LoftError::Cancelled(_) => None,
+            LoftError::Guide { .. } | LoftError::Cancelled(_) => None,
         }
     }
 
@@ -628,6 +645,7 @@ impl Diagnostic for LoftError {
             LoftError::Section { reason, .. } => reason.hint(),
             LoftError::Input { .. } => "Use a connected sketch profile or a face as the section.",
             LoftError::RailMiss { .. } => "Make the rail touch every section.",
+            LoftError::Guide { .. } => "Use a connected sketch curve or edge chain as the guide.",
             LoftError::AllEnginesFailed { .. } => {
                 "Simplify the sections, reduce the twist or add intermediate sections."
             }
@@ -725,8 +743,8 @@ impl std::fmt::Display for SectionProblem {
 /// KH-06 preprocessing only (fast; the dialog's live correspondence lines): reads the sections
 /// as curve chains and runs [`prepare_sections`] with the spec's mapping, closure and merge
 /// options at [`MERGE_ANGLE`]. The output has one [`Section`] per input, every chain with the
-/// same segment count, ready for `amg_nurbs::skin::loft_surfaces` (KH-08). Rails and
-/// centerlines are ignored here (KH-18).
+/// same segment count, ready for `amg_nurbs::skin::loft_surfaces` (KH-08). Guides are ignored
+/// here: [`build`] adds the rail crossings to the mapping first (KH-18).
 ///
 /// # Errors
 /// [`LoftError::Section`] for a section that cannot be lofted (module docs);
@@ -740,6 +758,18 @@ pub fn prepare(
     // The kernel is not needed to read sections today (the Interfaces keep it for KH-08's
     // filling faces and for sections that need a kernel query).
     let _ = k;
+    let sections = read_sections(spec)?;
+    let opts = PrepareOpts {
+        closed: spec.closed,
+        merge_tangent_edges: spec.merge_tangent_edges,
+        merge_angle: MERGE_ANGLE,
+        mapping: spec.mapping.clone(),
+    };
+    prepare_sections(&sections, &opts, tol)
+}
+
+/// The sections of `spec` as `prepare` reads them (chains in wire order, points).
+fn read_sections(spec: &LoftSpec) -> Result<Vec<Section>, LoftError> {
     let mut sections = Vec::with_capacity(spec.sections.len());
     for (i, s) in spec.sections.iter().enumerate() {
         let input = |error| LoftError::Input { section: i, error };
@@ -751,13 +781,7 @@ pub fn prepare(
             SectionInput::Point(p) => Section::Point(*p),
         });
     }
-    let opts = PrepareOpts {
-        closed: spec.closed,
-        merge_tangent_edges: spec.merge_tangent_edges,
-        merge_angle: MERGE_ANGLE,
-        mapping: spec.mapping.clone(),
-    };
-    prepare_sections(&sections, &opts, tol)
+    Ok(sections)
 }
 
 /// The outer wire of face `f` of `s` as a chain, each edge turned to follow its predecessor.
