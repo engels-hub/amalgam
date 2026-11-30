@@ -2,9 +2,11 @@
 //! dialogs ([`MeshOpTool`](super::tool::MeshOpTool)).
 //!
 //! - **Mesh body** field (preselection, then the hovered body, then the design's only mesh
-//!   body), **Method** (Faceted; Prismatic is shown disabled until MESH-25), **Planar
-//!   tolerance** and **Coplanar angle** expressions, and **Hide source mesh** (on by default,
-//!   like Fusion: the mesh body stays in the design, hidden).
+//!   body), **Method** (Prismatic, MESH-25: fitted analytic faces; Faceted: one planar face
+//!   per flat region), **Planar tolerance** and **Coplanar angle** expressions, and **Hide
+//!   source mesh** (on by default, like Fusion: the mesh body stays in the design, hidden).
+//! - The dialog starts on Prismatic. Until the user picks a method, a failed prismatic
+//!   preview switches it to Faceted and says why ([`PRISMATIC_FALLBACK`]).
 //! - The `mesh.convert` feature is previewed through `Document::preview` (latest-wins,
 //!   cancellable job); the dialog shows the face count of the previewed solid. OK commits one
 //!   undoable batch "Convert Mesh": the feature plus, with Hide source mesh, the source body's
@@ -14,9 +16,11 @@
 
 use std::borrow::Cow;
 
+use amg_brep::geom::GeomClass;
 use amg_doc::{
     BodyGeom, BodyId, BodyProps, Command as DocCommand, Diagnostic, Evaluated, FeatureBox, Health,
 };
+use amg_features::mesh::to_brep::ConvertMethod;
 use amg_jobs::JobState;
 
 use super::analysis::{body_label, mesh_bodies, mesh_of};
@@ -35,9 +39,15 @@ use crate::widgets::{DialogAction, DialogFrame, SelectionField, toggle};
 /// Label of the document's preview job (`Document::preview`).
 const PREVIEW_JOB: &str = "Preview";
 
-/// Tooltip of the disabled Prismatic method.
-pub const PRISMATIC_NOTE: &str =
-    "Prismatic (fitted planes, cylinders, cones, ...) comes with MESH-25";
+/// Tooltip of the Prismatic method.
+pub const PRISMATIC_NOTE: &str = "Prismatic (MESH-25): fitted planes, cylinders, cones, spheres \
+     and tori, trimmed by their intersections; curved areas no surface fits stay planar facets";
+
+/// Tooltip of the Faceted method.
+pub const FACETED_NOTE: &str = "Faceted: one planar face per flat region of the mesh";
+
+/// Start of the note shown when a failed prismatic preview switched the dialog to Faceted.
+pub const PRISMATIC_FALLBACK: &str = "Prismatic fit failed, using Faceted";
 
 /// Undo label of the commit.
 pub const UNDO_LABEL: &str = "Convert Mesh";
@@ -46,6 +56,7 @@ pub const UNDO_LABEL: &str = "Convert Mesh";
 #[derive(Clone, Debug, PartialEq)]
 struct PreviewKey {
     body: BodyId,
+    method: Method,
     params: OpParams,
 }
 
@@ -73,10 +84,23 @@ enum Method {
     Prismatic,
 }
 
+impl Method {
+    fn convert(self) -> ConvertMethod {
+        match self {
+            Method::Faceted => ConvertMethod::Faceted,
+            Method::Prismatic => ConvertMethod::Prismatic,
+        }
+    }
+}
+
 /// The Convert Mesh dialog tool.
 pub struct ConvertTool {
     params: OpParams,
     method: Method,
+    /// True until the user picks a method: a failed prismatic preview then falls back.
+    auto_method: bool,
+    /// Why the dialog fell back to Faceted.
+    fallback: Option<String>,
     picker: SelectTool,
     bodies: Vec<SelItem>,
     bodies_active: bool,
@@ -125,7 +149,9 @@ impl ConvertTool {
         }
         ConvertTool {
             params: OpParams::new(MeshOp::Convert),
-            method: Method::Faceted,
+            method: Method::Prismatic,
+            auto_method: true,
+            fallback: None,
             picker: SelectTool::default(),
             bodies_active: bodies.is_empty(),
             bodies,
@@ -137,6 +163,11 @@ impl ConvertTool {
     /// The dialog state (tests read it).
     pub fn params(&self) -> &OpParams {
         &self.params
+    }
+
+    /// Whether the dialog converts with the prismatic method (tests read it).
+    pub fn is_prismatic(&self) -> bool {
+        self.method == Method::Prismatic
     }
 
     /// Whether OK hides the source mesh body.
@@ -154,20 +185,21 @@ impl ConvertTool {
         if mesh_of(env.evaluated, body).is_none() {
             return Err("The body must be a mesh body".into());
         }
-        if self.method == Method::Prismatic {
-            return Err(PRISMATIC_NOTE.into());
-        }
         if let Some(e) = self
             .params
             .first_error(env.design.params(), &env.design.meta().default_units)
         {
             return Err(e.into());
         }
-        let feature = FeatureBox::new(self.params.convert_feature(body)?);
+        let feature = FeatureBox::new(
+            self.params
+                .convert_feature_with(body, self.method.convert())?,
+        );
         Ok((
             feature,
             PreviewKey {
                 body,
+                method: self.method,
                 params: self.params.clone(),
             },
         ))
@@ -191,17 +223,66 @@ fn preview_node(env: &CmdEnv<'_>, ev: &Evaluated) -> Option<amg_doc::FeatureId> 
         .map(|(id, _)| id)
 }
 
-/// Faces and solids of the previewed B-rep body.
-fn preview_result(env: &CmdEnv<'_>, ev: &Evaluated) -> Option<(u32, usize)> {
+/// Faces, solids and faces per surface class of the previewed B-rep body.
+type PreviewResult = (u32, usize, Vec<(GeomClass, u32)>);
+
+/// The previewed B-rep body ([`PreviewResult`]).
+fn preview_result(env: &CmdEnv<'_>, ev: &Evaluated) -> Option<PreviewResult> {
     let node = preview_node(env, ev)?;
     ev.bodies()
         .filter(|(id, _)| id.origin == node)
         .find_map(|(_, b)| match &b.geom {
-            BodyGeom::Solid(s) => s
-                .brep()
-                .map(|s| (s.count(amg_brep::SubKind::Face), s.solids().len())),
+            BodyGeom::Solid(s) => s.brep().map(|s| {
+                let mut classes: Vec<(GeomClass, u32)> = Vec::new();
+                for f in s.faces() {
+                    let c = s.surface(f).class();
+                    match classes.iter_mut().find(|(k, _)| *k == c) {
+                        Some((_, n)) => *n += 1,
+                        None => classes.push((c, 1)),
+                    }
+                }
+                (s.count(amg_brep::SubKind::Face), s.solids().len(), classes)
+            }),
             _ => None,
         })
+}
+
+/// "10 planar faces", or "12 faces: 8 planar, 4 cylindrical".
+fn face_summary(faces: u32, classes: &[(GeomClass, u32)]) -> String {
+    let name = |c: GeomClass| match c {
+        GeomClass::Plane => "planar",
+        GeomClass::Cylinder => "cylindrical",
+        GeomClass::Cone => "conical",
+        GeomClass::Sphere => "spherical",
+        GeomClass::Torus => "toroidal",
+        GeomClass::BSpline => "B-spline",
+        _ => "other",
+    };
+    match classes {
+        [(c, _)] => format!("{faces} {} faces", name(*c)),
+        _ => {
+            let parts: Vec<String> = classes
+                .iter()
+                .map(|(c, n)| format!("{n} {}", name(*c)))
+                .collect();
+            format!("{faces} faces: {}", parts.join(", "))
+        }
+    }
+}
+
+/// The error of a finished preview: a failed job or an error on the preview node.
+fn preview_error(env: &CmdEnv<'_>, state: &PreviewState) -> Option<String> {
+    match state {
+        PreviewState::Failed(m) => Some(m.clone()),
+        PreviewState::Ready(e) => match preview_node(env, e).and_then(|n| e.node(n)) {
+            Some(n) => match &n.health {
+                Health::Error(d) => Some(d.message.clone()),
+                _ => None,
+            },
+            None => None,
+        },
+        _ => None,
+    }
 }
 
 /// Progress of the running preview job, `0..=1`.
@@ -230,6 +311,20 @@ impl Tool for ConvertTool {
     }
 
     fn update(&mut self, cx: &mut ToolCx<'_>) {
+        // A failed prismatic preview switches an untouched dialog to Faceted.
+        if self.auto_method
+            && self.method == Method::Prismatic
+            && self
+                .previewed
+                .as_ref()
+                .is_some_and(|k| k.method == Method::Prismatic)
+        {
+            let state = cx.preview().state().clone();
+            if let Some(why) = preview_error(&cx.env(), &state) {
+                self.method = Method::Faceted;
+                self.fallback = Some(format!("{PRISMATIC_FALLBACK}: {why}"));
+            }
+        }
         let built = {
             let env = cx.env();
             self.build(&env)
@@ -310,19 +405,32 @@ impl Tool for ConvertTool {
                 }
                 ui.horizontal(|ui| {
                     ui.label("Method");
-                    ui.radio_value(&mut self.method, Method::Faceted, "Faceted");
-                    ui.add_enabled(false, egui::RadioButton::new(false, "Prismatic"))
-                        .on_disabled_hover_text(PRISMATIC_NOTE);
+                    let p = ui
+                        .radio_value(&mut self.method, Method::Prismatic, "Prismatic")
+                        .on_hover_text(PRISMATIC_NOTE);
+                    let f = ui
+                        .radio_value(&mut self.method, Method::Faceted, "Faceted")
+                        .on_hover_text(FACETED_NOTE);
+                    if p.clicked() || f.clicked() {
+                        self.auto_method = false;
+                        self.fallback = None;
+                    }
                 });
+                if let Some(note) = &self.fallback {
+                    ui.weak(note);
+                }
                 self.params.ui(ui, &params, &prefs);
                 toggle(ui, "Hide source mesh", &mut self.hide_source);
-                if let Some((faces, solids)) = result {
+                if let Some((faces, solids, classes)) = result {
                     let what = match solids {
                         0 => "an open surface body".to_owned(),
                         1 => "1 solid".to_owned(),
                         n => format!("{n} solids"),
                     };
-                    ui.weak(format!("Result: {what} with {faces} planar faces"));
+                    ui.weak(format!(
+                        "Result: {what} with {}",
+                        face_summary(faces, &classes)
+                    ));
                 }
                 if computing {
                     ui.horizontal(|ui| {
@@ -421,6 +529,18 @@ impl ContextMenuProvider for ConvertMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn face_summaries_name_the_surface_classes() {
+        assert_eq!(
+            face_summary(10, &[(GeomClass::Plane, 10)]),
+            "10 planar faces"
+        );
+        assert_eq!(
+            face_summary(12, &[(GeomClass::Plane, 8), (GeomClass::Cylinder, 4)]),
+            "12 faces: 8 planar, 4 cylindrical"
+        );
+    }
 
     #[test]
     fn browser_keys_parse_to_bodies() {

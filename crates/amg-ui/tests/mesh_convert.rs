@@ -280,3 +280,58 @@ fn keeping_the_source_visible_and_esc() {
     assert_eq!(h.document().design().timeline().nodes().count(), nodes + 1);
     assert!(h.document().design().body_props(b).visible);
 }
+
+/// MESH-25: Prismatic is enabled and the default. With the kernel the preview reports the
+/// fitted surface classes and OK commits a solid with curved faces; without it the prismatic
+/// preview fails and the untouched dialog falls back to Faceted, saying why.
+#[test]
+fn prismatic_is_the_default_and_a_failed_fit_falls_back_to_faceted() {
+    use amg_ui::mesh::convert::PRISMATIC_FALLBACK;
+    let mut h = AppHarness::new();
+    let part = segment_common::build(0, false);
+    assert_eq!(part.name, "stepped_shaft");
+    let b = add_mesh(&mut h, part.mesh);
+    select(&mut h, b);
+    start(&mut h);
+    for _ in 0..3 {
+        h.drive_until_idle();
+        h.kittest().step();
+    }
+    assert!(shown(&mut h, "Prismatic"));
+    let nodes = h.document().design().timeline().nodes().count();
+    if cfg!(feature = "occt") {
+        assert!(!shown(&mut h, PRISMATIC_FALLBACK), "the fit succeeded");
+        assert!(
+            shown(&mut h, "Result: 1 solid with") && shown(&mut h, "cylindrical"),
+            "the dialog reports the fitted surfaces"
+        );
+    } else {
+        assert!(
+            shown(&mut h, PRISMATIC_FALLBACK),
+            "a failed prismatic preview switches to Faceted"
+        );
+    }
+    h.kittest().get_by_label("OK").click();
+    h.kittest().step();
+    h.drive_until_idle();
+    let doc = h.document();
+    let ids: Vec<_> = doc.design().timeline().nodes().map(|n| n.id).collect();
+    assert_eq!(ids.len(), nodes + 1);
+    let out = BodyId {
+        origin: *ids.last().unwrap(),
+        slot: 0,
+    };
+    if cfg!(feature = "occt") {
+        match &doc.evaluated().body(out).unwrap().geom {
+            BodyGeom::Solid(s) => {
+                let s = s.brep().unwrap();
+                assert_eq!(s.solids().len(), 1);
+                assert!(
+                    s.faces()
+                        .any(|f| matches!(s.surface(f), amg_brep::geom::Surface::Cylinder { .. }))
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}

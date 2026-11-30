@@ -1,0 +1,16 @@
+# B-rep metrics of mesh/convert_prismatic_domed_cylinder (S07 MESH-25, prismatic). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 1e-7
+
+[metrics]
+volume = 3485.073450379997
+area = 1206.3715789756507
+faces = 3
+edges = 7
+vertices = 5
+planes = 1
+cylinders = 1
+cones = 0
+spheres = 1
+tori = 0

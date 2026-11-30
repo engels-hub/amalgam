@@ -23,8 +23,9 @@
 //!   implicit, QUESTIONS #63).
 //! - [`wrap`] (MESH-18): the wrap repair, a morphological closing through distance fields
 //!   (plain function), and its feature [`MeshWrapFeature`] (`mesh.wrap`).
-//! - [`to_brep`] (MESH-13): mesh → B-rep, faceted (one planar face per coplanar region,
-//!   sewn into a solid), and its feature [`MeshConvertFeature`] (`mesh.convert`).
+//! - [`to_brep`] (MESH-13, MESH-25): mesh → B-rep, faceted (one planar face per coplanar
+//!   region, sewn into a solid) or prismatic (fitted analytic surfaces trimmed by their
+//!   neighbours' intersections), and its feature [`MeshConvertFeature`] (`mesh.convert`).
 //!
 //! The feature types are plain serde structs registered with `register_feature!`; call
 //! [`link`] from a binary or test so the registrations are linked in.
@@ -55,7 +56,8 @@ mod wrap_feature;
 pub use base::OutputMode;
 pub use combine::{MAX_COMBINE_TOOLS, MeshCombineFeature};
 pub use convert::{
-    DEFAULT_ANGLE_EXPR, DEFAULT_TOLERANCE_EXPR, FACET_ROLE, MeshConvertFeature, VOLUME_WARN_REL,
+    DEFAULT_ANGLE_EXPR, DEFAULT_TOLERANCE_EXPR, FACET_ROLE, MeshConvertFeature, PRISMATIC_ROLE,
+    PRISMATIC_VOLUME_WARN_REL, VOLUME_WARN_REL,
 };
 pub use cut::{
     CutPlane, FairingParam, KeepSideParam, MeshEraseFillFeature, MeshPlaneCutFeature,

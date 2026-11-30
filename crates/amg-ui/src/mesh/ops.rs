@@ -198,7 +198,8 @@ impl MeshOp {
             MeshOp::Wrap => "Shrink-wrap the mesh into one watertight solid",
             MeshOp::FaceGroups => "Segment the mesh into face groups by normal and curvature",
             MeshOp::Convert => {
-                "Convert the mesh into a B-rep solid: one planar face per flat region (faceted)"
+                "Convert the mesh into a B-rep solid: fitted planes, cylinders, cones, spheres \
+                 and tori (prismatic), or one planar face per flat region (faceted)"
             }
         }
     }
@@ -1190,12 +1191,25 @@ impl OpParams {
     /// # Errors
     /// Not the Convert state.
     pub fn convert_feature(&self, body: BodyId) -> Result<MeshConvertFeature, Cow<'static, str>> {
+        self.convert_feature_with(body, ConvertMethod::Faceted)
+    }
+
+    /// The `mesh.convert` feature of `body` with `method` (MESH-25: the Convert dialog's
+    /// method choice).
+    ///
+    /// # Errors
+    /// Not the Convert state.
+    pub fn convert_feature_with(
+        &self,
+        body: BodyId,
+        method: ConvertMethod,
+    ) -> Result<MeshConvertFeature, Cow<'static, str>> {
         let OpParams::Convert { tolerance, angle } = self else {
             return Err("not a convert".into());
         };
         Ok(MeshConvertFeature {
             body,
-            method: ConvertMethod::Faceted,
+            method,
             tolerance: Expr::Inline(tolerance.trim().into()),
             angle: Expr::Inline(angle.trim().into()),
         })
