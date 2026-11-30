@@ -964,7 +964,7 @@ impl FieldsUi<'_> {
                 let r = ui
                     .horizontal(|ui| {
                         let l = ui.label(label).id;
-                        ui.text_edit_singleline(&mut s).labelled_by(l)
+                        ui.add(crate::theme::singleline(&mut s)).labelled_by(l)
                     })
                     .inner;
                 self.values.0.insert(spec.key, FieldValue::Text(s));

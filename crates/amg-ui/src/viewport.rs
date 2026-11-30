@@ -203,8 +203,10 @@ impl RenderViewport {
 
     /// The overlay (when on) and its toggle, in the viewport's top-left corner.
     fn diagnostics_ui(&mut self, ui: &mut egui::Ui, out: &egui_glue::ViewportResponse) {
-        let toggle =
-            egui::Rect::from_min_size(out.rect.min + egui::vec2(8.0, 8.0), egui::vec2(48.0, 22.0));
+        let toggle = egui::Rect::from_min_size(
+            out.rect.min + egui::vec2(8.0, 8.0),
+            egui::vec2(48.0, crate::theme::MIN_TARGET_PT),
+        );
         self.exclusions.push(toggle);
         let mut toggle_ui = ui.new_child(egui::UiBuilder::new().max_rect(toggle));
         toggle_ui

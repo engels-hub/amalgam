@@ -941,7 +941,7 @@ All lane D. Phases are proposals (roadmap not edited here; see the Refinement lo
 | UI-11 | Preferences: `prefs.toml` (versioned, unknown keys kept), pages (general, navigation presets SolidWorks/Blender/custom, shortcuts editor with conflicts, graphics), module pages | UI-02, UI-03 | P1 | Todo | 1. Every preference round-trips through `prefs.toml`, and an unknown module key survives a save. 2. Switching to the Blender preset makes middle-drag orbit and Shift+middle pan (kittest on camera deltas). 3. Assigning an in-use shortcut shows the conflict and keeps the old binding until confirmed. |
 | UI-18 | Advanced sketch tools: spline (fit/control), conic, text, insert DXF/SVG, canvas image, intersection curve, project to surface | UI-13, SK-08, SK-10, SK-11 | P1 | Todo | 1. One kittest per tool on the S03 fixtures. 2. A text block "AgB" creates 3 outer + 4 hole profiles. 3. DXF insert of a sample file shows the expected entity count. |
 | UI-24 | Descriptive command icons (owner 2026-11-29): replace the generic and repeated icons with custom ones, one per command, that show what the button does (Fusion-style pictograms: the operation's result on a small sample shape), same style, both themes; register through UI-23's `Registrar::icon` | UI-23 | P1 | Todo | 1. No two commands in any toolbar, menu or context menu share an icon; a test over the registry fails on duplicates and on commands without their own icon. 2. Each icon reads at 16, 24 and 32 px in both themes (owner visual check). 3. Hover text keeps the command name. |
-| UI-25 | Hit-target size (a11y, owner 2026-11-29): every clickable target (buttons, toggles, combo boxes, tree rows, eye icons, tabs) is at least 24 px tall at 100 % scale (WCAG 2.2 target size, minimum), through the shared theme (`spacing.interact_size`, button padding) rather than per-call fixes | UI-02 | P1 | Todo | 1. A UI test walks every panel, toolbar, dialog and the browser at 100 % scale and finds no clickable widget smaller than 24 × 24 px. 2. Layouts do not clip at 1280 × 720. |
+| UI-25 | Hit-target size (a11y, owner 2026-11-29): every clickable target (buttons, toggles, combo boxes, tree rows, eye icons, tabs) is at least 24 px tall at 100 % scale (WCAG 2.2 target size, minimum), through the shared theme (`spacing.interact_size`, button padding) rather than per-call fixes | UI-02 | P1 | Review | 1. A UI test walks every panel, toolbar, dialog and the browser at 100 % scale and finds no clickable widget smaller than 24 × 24 px. 2. Layouts do not clip at 1280 × 720. |
 | UI-26 | Drag-to-change number fields (owner 2026-11-29): every numeric and expression input can be scrubbed by dragging on it (value changes with horizontal drag; Shift fine, Ctrl coarse; units and limits respected), while clicking still edits the text and expressions stay editable | UI-05 | P1 | Todo | 1. Every numeric field in the dialog framework (UI-05) and the hand-built dialogs supports drag; a test drags each kind (length, angle, count, ratio) and checks the value, step and clamping. 2. A field holding an expression (`d1 * 2`) asks before a drag replaces it with a number. 3. Undo records one step per drag. |
 | UI-27 | Browser visibility icons (owner 2026-11-29): the eye (show/hide) and other row icons in the browser are at least 16 px icons inside a 24 px target, with a hover state | UI-07, UI-25 | P1 | Todo | 1. The browser's eye and lock icons render at ≥ 16 px with ≥ 24 px hit targets at 100 % scale. 2. Clicking them toggles visibility without selecting the row. |
 | UI-28 | Demo mesh off by default (owner 2026-11-29): the RND-01 demo icosphere is shown only with a new `--demo` flag; without it an empty design shows the grid only. `--no-demo` stays accepted (no-op) | UI-20 | P0 | Done (empty design shows the grid once RND-17 lands) | 1. `amg-app` without flags shows no demo mesh; `--demo` shows it. 2. A test of the argument parser covers both flags. |
@@ -2793,6 +2793,34 @@ profile). Done-when 2 now says so; the UI-16 tutorial test already checks all 6 
 - `amg-app` shows the RND-01 demo icosphere only with the new `--demo` flag; `--no-demo` is still accepted and does nothing (old command lines start). `parse_args_from` takes explicit arguments so the parser is unit-tested (`the_demo_mesh_is_off_unless_asked_for`, `unknown_flags_are_rejected`). No script or test used the old default.
 - Done-when 1 "an empty design shows the grid only" waits for RND-17 (ground grid); until then an empty design shows an empty viewport.
 
+### 2026-11-30 - UI-25 hit-target size, 24 pt (lane D)
+*Landed:*
+- `theme`: `MIN_TARGET_PT` (24), `apply_hit_targets` (`interact_size.y` = 24, `button_padding.x` 4 → 5), applied with the visuals. Helpers for what egui does not size from the style: `singleline` (text fields), `square_button` (one-glyph buttons), `expand_target` (clickable labels), `show_titled_window` (window close / collapse buttons).
+- Sizes: browser row 18 → 24 and arrow / eye / item columns 16 → 24 (icons stay 14 pt, UI-27); status bar 22 → 28; timeline strip 34 → 58 with nodes 20 → 24. Group brackets and the rollback marker's handle now share a 24 pt lane under the nodes (the marker was an 8 pt strip, the bracket 5 pt tall).
+- The toolbar's command row wraps (`horizontal_wrapped`). The SKETCH tab did not fit 1280 pt (Finish Sketch ended about 790 pt past the edge) and takes two rows; the SOLID tab still takes one. This closes the MESH-32 leftover.
+- The Sketch Palette is anchored above the bottom panels and drops the gap between its rows.
+- `amg-render`: the view cube's Home button target is 16 → 24 pt, the house is drawn as before.
+
+*Done when:*
+1. `tests/hit_targets.rs` reads every widget egui registered (so custom rects count) over 326 scenes: every workspace, tab, toolbar and app menu, all registered commands but `am.send_to_slicer` (it starts a slicer), sketch mode, a print setup with the machine editor, the Insert Mesh dialog, Measure, browser / timeline menus and rename fields, toasts, jobs, search, selection bar, marking menu and the nav bar. `tests/viewport_diagnostics.rs::gpu_viewport_buttons_are_hit_target_sized` covers the Stats toggle, nav bar and Home button on the real viewport (needs an adapter).
+2. The same walk runs at 1280 × 720 and fails on a target that is cut or off screen (rows cut by the edge of a scroll list excepted).
+
+*Deviations:*
+- Not counted as targets: plain selectable labels (the test switches text selection off), splitters, window resize corners and scroll bars. The view cube itself is exempt.
+- Clipping is checked for clickable targets only, not for text.
+- A single timeline group's bracket is partly under the marker handle when the marker sits at its end.
+
+*Tests changed because widgets grew:*
+- `snapshots/shell_dark.png`, `shell_light.png`: regenerated.
+- `properties_panel.rs`: `click_checkbox` scrolls to the check box (a per-body one is now below the panel's bottom).
+- `sketch_mode.rs` (`esc_with_no_sketch_tool_…`): hover and click x 70 → 55; the taller Sketch Palette covered the point.
+- `sketch_modify.rs` (fillet, chamfer): the corner click moved to (-0.01, -0.01). The new viewport size changed how the f32 screen position rounds, and `query::pick` then ranked a side nearer than the corner point by about 1e-5 mm.
+
+*Leftovers:*
+- Lane B (S03): `amg_sketch::query::pick` orders by distance to 1e-9 mm before rank, so a click at a corner can pick a side instead of the point; points should win within a tolerance.
+- Owner check in `cargo app`: the window title bar's close and collapse glyphs are drawn larger (egui scales them with the target).
+- Toolbar and dialog text at widths under 1280 pt was not checked.
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -3343,3 +3371,9 @@ pass unchanged.
 - `rasterising_happens_only_on_a_scale_change` ended by checking that the Repair icon is drawn at 2x scale. The pinned Insert Mesh button (first in MESH > Create, about 116 pt with spacing) pushes Repair off the 640 pt window that scale gives, next to the two buttons the test itself adds to Create. The assert now checks the first toolbar icon (`icons::ids::IMPORT`). Agreed with the coordinator; no framework code changed.
 - Leftover for lane D: toolbar buttons that do not fit the window width are cut off silently. Wrapping the row (`horizontal_wrapped`) was tried and reverted: it moves the viewport and fails two sketch tests.
 
+
+### 2026-11-30: UI-25 (lane D) - call sites in other lanes' `amg-ui` modules, `amg-render`
+Flagged for the owning lanes. No new third-party dependency; no behaviour change besides sizes.
+- Additive `amg-ui::theme` API: `MIN_TARGET_PT`, `apply_hit_targets`, `singleline`, `square_button`, `expand_target`, `show_titled_window`. New clickable widgets in a module must be at least 24 pt (`tests/hit_targets.rs` fails otherwise): use these for text fields, one-glyph buttons, clickable labels and windows with title bar buttons.
+- Call sites switched to them: `am::{dialogs, machine_edit, settings}`, `feature_dialog::tool`, `inspect::{measure, section_tool}`, `params`, `search`, `widgets::{expr, selection}`, `select::bar`, `sketch::palette` (also its anchor and row spacing), `timeline`, `browser`.
+- `amg-render::egui_glue` (S10): `HOME_BUTTON_PT` 16 → 24 and a new `HOME_ICON_PT` for the drawing (agreed with the coordinator).

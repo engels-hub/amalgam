@@ -703,7 +703,7 @@ impl SectionTool {
         };
         ui.horizontal(|ui| {
             let l = ui.label("Name");
-            ui.text_edit_singleline(&mut self.draft.name)
+            ui.add(crate::theme::singleline(&mut self.draft.name))
                 .labelled_by(l.id);
         });
         ui.horizontal(|ui| {
@@ -761,7 +761,9 @@ impl SectionTool {
                 self.draft.offset = v;
                 text_from_value = true;
             }
-            let minus = ui.small_button("−").on_hover_text("Offset − 1 mm");
+            let minus = ui
+                .add(crate::theme::square_button("−"))
+                .on_hover_text("Offset − 1 mm");
             minus.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Offset down")
             });
@@ -769,7 +771,9 @@ impl SectionTool {
                 self.draft.offset -= OFFSET_STEP;
                 text_from_value = true;
             }
-            let plus = ui.small_button("+").on_hover_text("Offset + 1 mm");
+            let plus = ui
+                .add(crate::theme::square_button("+"))
+                .on_hover_text("Offset + 1 mm");
             plus.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Offset up")
             });

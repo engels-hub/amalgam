@@ -22,9 +22,12 @@ use crate::theme::{Theme, ThemeTokens};
 use crate::viewport::{ViewportBackend, ViewportFrame};
 
 /// Height of the status bar, points.
-const STATUS_BAR_HEIGHT: f32 = 22.0;
+const STATUS_BAR_HEIGHT: f32 = 28.0;
 /// Height of the timeline strip, points.
-const TIMELINE_HEIGHT: f32 = 34.0;
+const TIMELINE_HEIGHT: f32 = 58.0;
+/// Height of the panels below the viewport (status bar and timeline): what floating windows
+/// anchored to the bottom stay above.
+pub(crate) const BOTTOM_PANELS_HEIGHT: f32 = STATUS_BAR_HEIGHT + TIMELINE_HEIGHT;
 /// Default browser width, points.
 const BROWSER_WIDTH: f32 = 230.0;
 
@@ -86,7 +89,7 @@ fn gpu_banner(ui: &mut egui::Ui) {
 /// The expandable job panel (bottom right, above the status bar and timeline).
 fn job_panel(app: &mut AmalgamApp, ctx: &egui::Context) {
     if app.jobs_panel_open {
-        crate::jobs::panel(ctx, &app.jobs, STATUS_BAR_HEIGHT + TIMELINE_HEIGHT + 16.0);
+        crate::jobs::panel(ctx, &app.jobs, BOTTOM_PANELS_HEIGHT + 16.0);
     }
 }
 
@@ -342,7 +345,11 @@ fn app_bar(app: &mut AmalgamApp, ui: &mut egui::Ui) {
         if let Some(d) = activate {
             app.activate(d);
         }
-        if ui.button("+").on_hover_text("New document").clicked() {
+        if ui
+            .add(crate::theme::square_button("+"))
+            .on_hover_text("New document")
+            .clicked()
+        {
             app.new_document();
         }
 
@@ -402,7 +409,10 @@ fn toolbar(app: &mut AmalgamApp, ui: &mut egui::Ui) {
             }
         }
     });
-    ui.horizontal(|ui| {
+    // Wrapped (UI-25): a tab with more buttons than fit the window gets a second row instead of
+    // cutting them off at the right edge.
+    ui.horizontal_wrapped(|ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         let groups = active_tab.map(|t| reg.groups(t)).unwrap_or_default();
         if groups.is_empty() {
             ui.weak("No tools in this tab yet");
@@ -472,15 +482,15 @@ fn status_bar(app: &mut AmalgamApp, ui: &mut egui::Ui) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label("mm");
             ui.separator();
-            // A clickable label, not a button: the status bar keeps its UI-01 metrics.
+            // A clickable label, not a button (it has no frame).
             let text = RichText::new(format!("Jobs: {jobs}"));
             let text = if app.jobs_panel_open {
                 text.strong()
             } else {
                 text
             };
-            if ui
-                .add(egui::Label::new(text).sense(egui::Sense::click()))
+            let jobs_label = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+            if crate::theme::expand_target(ui, &jobs_label)
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text("Show or hide the job panel")
                 .clicked()

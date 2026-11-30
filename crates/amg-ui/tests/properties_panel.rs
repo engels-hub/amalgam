@@ -188,6 +188,13 @@ fn open(h: &mut AppHarness) {
 
 fn click_checkbox(h: &mut AppHarness, label: &str) {
     h.kittest().step();
+    // A per-body section can sit below the bottom of the panel (rows are 24 pt, UI-25).
+    h.kittest()
+        .get_by_role_and_label(egui::accesskit::Role::CheckBox, label)
+        .scroll_to_me();
+    for _ in 0..30 {
+        h.kittest().step();
+    }
     h.kittest()
         .get_by_role_and_label(egui::accesskit::Role::CheckBox, label)
         .click();

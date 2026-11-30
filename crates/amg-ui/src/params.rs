@@ -107,14 +107,14 @@ impl AppDialog for ParametersDialog {
         let revision = cx.doc_tab().document.history().revision();
         let mut open = true;
         let mut batches = Vec::new();
-        egui::Window::new(DIALOG_TITLE)
+        let window = egui::Window::new(DIALOG_TITLE)
             .id(Id::new(("amg_parameters", cx.doc_tab().id)))
             .open(&mut open)
             .default_pos([230.0, 110.0])
-            .default_size([880.0, 440.0])
-            .show(ctx, |ui| {
-                batches = self.view.show(ui, &design, revision, cx.registry());
-            });
+            .default_size([880.0, 440.0]);
+        crate::theme::show_titled_window(ctx, window, |ui| {
+            batches = self.view.show(ui, &design, revision, cx.registry());
+        });
         if !open {
             // Closing the window keeps what was typed into the focused cell.
             batches.extend(self.view.flush(&design));
@@ -235,7 +235,7 @@ impl ParametersView {
         ui.horizontal(|ui| {
             let label = ui.label("Filter parameters").id;
             ui.add(
-                egui::TextEdit::singleline(&mut self.filter)
+                crate::theme::singleline(&mut self.filter)
                     .id(Id::new("amg_params_filter"))
                     .hint_text("name, expression or comment")
                     .desired_width(240.0),
@@ -533,7 +533,7 @@ impl Edits {
                 ui.visuals().weak_text_color()
             };
             let r = ui
-                .add(egui::Button::new(RichText::new("★").color(color)).frame(false))
+                .add(crate::theme::square_button(RichText::new("★").color(color)).frame(false))
                 .on_hover_text(if p.favorite {
                     "Remove from the favourites"
                 } else {
@@ -568,7 +568,7 @@ impl Edits {
         row.col(|ui| {
             // Model parameters go away with their feature.
             if p.kind == ParamKind::User {
-                let r = ui.small_button("Delete");
+                let r = ui.button("Delete");
                 set_label(ui, r.id, format!("Delete {name}"));
                 if r.clicked() {
                     clicks.push((id, Cell::Delete));
@@ -589,7 +589,7 @@ impl Edits {
         let widget = Id::new(("amg_params_cell", id, cell));
         let draft = self.drafts.get(&key);
         let mut text = draft.map_or_else(|| current.to_owned(), |d| d.text.clone());
-        let mut edit = egui::TextEdit::singleline(&mut text)
+        let mut edit = crate::theme::singleline(&mut text)
             .id(widget)
             .desired_width(ui.available_width());
         if draft.is_some_and(|d| d.error.is_some()) {
@@ -1008,7 +1008,7 @@ fn new_outcome(
 /// A plain text field of the add row; true if `Enter` was pressed in it.
 fn new_field(ui: &mut egui::Ui, text: &mut String, name: &str, hint: &str, width: f32) -> bool {
     let r = ui.add(
-        egui::TextEdit::singleline(text)
+        crate::theme::singleline(text)
             .id(Id::new(("amg_params_new", name)))
             .hint_text(hint)
             .desired_width(width),
