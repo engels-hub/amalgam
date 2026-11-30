@@ -3,7 +3,8 @@
 //! Everything here is pure and read-only and fits the UI thread (budget: `pick` +
 //! `snap_candidates` < 0.1 ms on a 500-entity sketch).
 //!
-//! - [`pick`]: entities within a radius of the cursor, nearest first.
+//! - [`pick`]: entities within a radius of the cursor, nearest first; points win over curves
+//!   that are about as near ([`PICK_PRIORITY_FRACTION`]).
 //! - [`snap_candidates`]: [`SnapKind`] candidates (end/centre/mid/quadrant/on-curve/
 //!   intersection points, horizontal and vertical alignment, and, with a rubber-band anchor
 //!   `from`, tangent and perpendicular points), each with the constraint the tool would add.
@@ -45,6 +46,14 @@ pub use index::QueryIndex;
 
 /// Placeholder in suggested constraints for the entity the tool is about to create.
 pub const NEW_ENTITY: EntityId = EntityId(u32::MAX);
+
+/// How much nearer than a point a curve must be to come before it in [`pick`], as a fraction of
+/// the pick radius (0.9 pt at the UI's 6 pt radius, at any zoom).
+///
+/// Without this band a click on a corner could pick a side: rounding the cursor to `f32` screen
+/// coordinates puts it some 1e-5 mm off, and a side can then be that much nearer than the
+/// corner point.
+pub const PICK_PRIORITY_FRACTION: f64 = 0.15;
 
 /// What [`pick`] considers.
 #[derive(Copy, Clone, Debug, Default)]
@@ -197,7 +206,12 @@ fn cached(sketch: &Sketch) -> Rc<QueryIndex> {
     })
 }
 
-/// Entities within `radius` mm of `p`, sorted by distance (ties: points before curves).
+/// Entities within `radius` mm of `p`, best first.
+///
+/// Hits are ordered by distance, except that a point comes before every curve that is not nearer
+/// than it by more than [`PICK_PRIORITY_FRACTION`]` * radius`. Points keep distance order among
+/// themselves, as do curves. [`PickHit::distance`] is always the true distance, so the list is
+/// not necessarily ascending in it.
 pub fn pick(sketch: &Sketch, p: Point2, radius: f64, filter: PickFilter) -> Vec<PickHit> {
     cached(sketch).pick(p, radius, filter)
 }

@@ -596,7 +596,8 @@ pub struct PickFilter { pub points: bool, pub curves: bool, pub construction: bo
 pub enum SnapKind { Endpoint, Midpoint, Center, Quadrant, OnCurve, Intersection, AlignHorizontal, AlignVertical, Tangent, Perpendicular }
 #[derive(Clone, Debug)]
 pub struct SnapCandidate { pub kind: SnapKind, pub point: Point2, pub entities: SmallVec<[EntityId; 2]>, pub suggested: Option<ConstraintKind> }
-pub fn pick(sketch: &Sketch, p: Point2, radius: f64, filter: PickFilter) -> Vec<PickHit>;   // sorted by distance
+pub const PICK_PRIORITY_FRACTION: f64 = 0.15;   // SK-24: point-over-curve band, fraction of `radius`
+pub fn pick(sketch: &Sketch, p: Point2, radius: f64, filter: PickFilter) -> Vec<PickHit>;   // by distance; points first within the band
 pub fn snap_candidates(sketch: &Sketch, p: Point2, radius: f64, from: Option<Point2>) -> Vec<SnapCandidate>;
 
 // ───────────────────────── amg_sketch::build (SK-21) ───────────────
@@ -784,7 +785,7 @@ the coordinator should add to the roadmap is in the Refinement log.
 | SK-11 | DXF/SVG import → entities (scale, units, layers → construction toggle, near-coincident endpoint merge with coincident constraints) | SK-08 | P1 | Done | 1. 10 sample files (≥ 3 DXF R12/2000+, ≥ 3 SVG with transforms) import at the correct scale (bbox within 1e-6 relative). 2. The expected profile counts are produced. |
 | SK-12 | 3D sketch: 3D points/lines/splines, 3D constraints on the shared `system` layer | SK-04, SK-19 | P2 | Done | 1. A 3D polyline with lengths/angles/coincidence to model vertices solves. 2. DOF analysis is correct on 10 3D cases. |
 | SK-23 | `detect_profiles` performance on spline boundaries (SK-06 with SK-08 spline intersectors): found by MESH-14, a closed loop of two cubic splines (tilted ellipse section) takes 264 s | SK-06, SK-08 | P1 | Done | 1. The MESH-14 `tilted_ellipse_closes_into_one_profile` case runs in < 50 ms and is un-ignored. 2. A bench of 100 spline edges in one loop is detected in < 100 ms (criterion bench). 3. SK-06 golden fixtures still pass. |
-| SK-24 | Pick priority: points win near ties (found by UI-25, 2026-11-30): `amg_sketch::query::pick` sorts candidates by distance (to 1e-9 mm) before rank, so a click exactly on a rectangle corner can pick a side instead of the corner point (f32 screen rounding makes a side nearer by ~1e-5 mm). Points (then curves) should win within a pick tolerance | SK-20 | P1 | Todo | 1. A click on a corner selects the point for every rectangle orientation and 1x/2x scale (test over sampled corners). 2. The UI-25 workaround in `amg-ui/tests/sketch_modify.rs` (`CORNER` offset) is reverted and the fillet/chamfer tests click the exact corner. 3. Existing pick tests pass. |
+| SK-24 | Pick priority: points win near ties (found by UI-25, 2026-11-30): `amg_sketch::query::pick` sorts candidates by distance (to 1e-9 mm) before rank, so a click exactly on a rectangle corner can pick a side instead of the corner point (f32 screen rounding makes a side nearer by ~1e-5 mm). Points (then curves) should win within a pick tolerance | SK-20 | P1 | Review | 1. A click on a corner selects the point for every rectangle orientation and 1x/2x scale (test over sampled corners). 2. The UI-25 workaround in `amg-ui/tests/sketch_modify.rs` (`CORNER` offset) is reverted and the fillet/chamfer tests click the exact corner. 3. Existing pick tests pass. |
 
 ## Testing
 - **Jacobians (SK-02, SK-08, SK-22).** Central-difference check for every residual row on
@@ -2042,3 +2043,28 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
 
 ### 2026-11-30: UI-26 (lane D, S11) - additive change
 - `amg_ui::sketch` (lane D UX): the modify tools' counts use `widgets::NumberField` and their sizes declare drag limits; polygon sides too; the dimension editor drags its focused field (`scrub_while_focused`) and commits on release. Typed values behave as before.
+
+### 2026-11-30 - SK-24 (pick priority, lane B)
+- **Landed** (`src/query/{mod,index}.rs`, `tests/query.rs`): `pick` orders hits by
+  `distance + rank * band` (points rank 0, curves rank 1; quantised to 1e-9 mm, then rank, then id),
+  with `band = PICK_PRIORITY_FRACTION * radius`, fraction 0.15 (0.9 pt at the UI's 6 pt radius, so
+  the same on screen at every zoom and scale). A point therefore comes first unless a curve is nearer
+  by more than the band; the band edge is inclusive. This is a total order, unlike comparing pairs
+  "within tolerance". An infinite radius gets no band. `PickHit::distance` stays the true distance,
+  so hits are no longer necessarily ascending in it (callers take the first hit; none relied on it).
+  The fraction is below 0.2 so the existing ordering test holds unchanged.
+- **Behaviour change:** within 0.9 pt of an end point a click on the curve now picks the point, in
+  every tool that takes the first hit (select, constrain, dimension, modify). Further along it picks
+  the curve as before. Curve-only filters are unaffected.
+- **Done-when evidence:**
+  1. `pick_on_a_rectangle_corner_selects_the_point`: 12 rotations x 3 origins x 3 sizes (one with
+     negative height) x 1x/2x x 4 corners x 58 clicks (exact, `f32` screen round trip, along both
+     sides and 16 directions up to 0.99 band) = 50 112 picks, all the corner point. With the fraction
+     set to 0 it fails on the first corner (click 1e-5 mm along a side returns the side).
+     `pick_prefers_a_point_only_within_the_priority_band` covers both sides of the band edge.
+  2. `CORNER` removed from `amg-ui/tests/sketch_modify.rs`; the fillet and chamfer tests click
+     `pt(0.0, 0.0)` and pass.
+  3. Existing pick tests unchanged and passing; `cargo nextest run -p amg-sketch -p amg-ui`
+     1045/1045 (2 skipped). `pick + snap` 4.3 us held / 4.5 us cached (budget 100 us).
+- **Interface changes:** additive `amg_sketch::query::PICK_PRIORITY_FRACTION`; `pick` ordering as
+  above. Outside lane B only the lane D test file `amg-ui/tests/sketch_modify.rs` (workaround revert).

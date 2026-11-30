@@ -7,7 +7,7 @@ use crate::geom::Curve2;
 use crate::ids::EntityId;
 use crate::model::{EntityKind, EntityOrigin, Sketch};
 
-use super::{PickFilter, PickHit};
+use super::{PICK_PRIORITY_FRACTION, PickFilter, PickHit};
 
 /// How a point entity is used by the curves.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -149,9 +149,18 @@ impl QueryIndex {
         })
     }
 
-    /// Entities within `radius` of `p`, nearest first (ties: points before curves, then by
-    /// id). See [`pick`](super::pick).
+    /// Entities within `radius` of `p`, best first: by distance, with points ahead of curves
+    /// that are about as near (equal keys: points before curves, then by id). See
+    /// [`pick`](super::pick).
     pub fn pick(&self, p: Point2, radius: f64, filter: PickFilter) -> Vec<PickHit> {
+        // Each rank is handicapped by one band: a hit goes behind the lower ranks unless it is
+        // nearer by more than the band. Adding to the distance (rather than comparing pairs
+        // within the band) keeps the order transitive.
+        let band = if radius.is_finite() {
+            PICK_PRIORITY_FRACTION * radius
+        } else {
+            0.0
+        };
         let mut hits: Vec<(i64, u8, PickHit)> = Vec::new();
         for i in self.near(p, radius) {
             let it = &self.items[i];
@@ -167,7 +176,8 @@ impl QueryIndex {
                 _ => continue,
             };
             if distance <= radius {
-                let key = (distance * 1e9).round() as i64;
+                // Quantised to 1e-9 mm so rounding noise does not decide between equals.
+                let key = ((distance + f64::from(rank) * band) * 1e9).round() as i64;
                 hits.push((
                     key,
                     rank,
