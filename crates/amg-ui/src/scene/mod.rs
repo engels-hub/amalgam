@@ -37,9 +37,9 @@ use amg_jobs::{JobError, JobHandle, JobSystem, SpawnOptions};
 use amg_render::{EdgeData, Layer, Material, RenderError};
 
 pub use backend::{
-    CpuSceneBackend, GpuSceneBackend, HighlightItem, HighlightLayer, InstanceDesc, InstanceSlot,
-    MeshSlot, MeshUploader, Range32, RenderSubKind, SceneAccess, SceneBackend, SceneOp,
-    UploadedMesh,
+    CpuSceneBackend, FieldSlot, GpuSceneBackend, HighlightItem, HighlightLayer, InstanceDesc,
+    InstanceSlot, MeshSlot, MeshUploader, Range32, RenderSubKind, SceneAccess, SceneBackend,
+    SceneOp, UploadedField, UploadedMesh,
 };
 pub use solid::SolidTessellator;
 pub use tess::{
@@ -72,6 +72,65 @@ pub struct BodyViews {
     /// The bodies shown, by id.
     pub bodies: BTreeMap<BodyId, BodyView>,
 }
+
+/// A finished per-vertex field upload ([`MeshUploader::upload_field`]) handed to the scene once
+/// (additive, MESH-11). Equality is identity: each upload is a new value.
+#[derive(Debug)]
+pub struct FieldUpload {
+    id: u64,
+    len: u32,
+    field: std::sync::Mutex<Option<UploadedField>>,
+}
+
+impl FieldUpload {
+    /// Wraps an upload (job threads).
+    pub fn new(field: UploadedField) -> FieldUpload {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        FieldUpload {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            len: field.len(),
+            field: std::sync::Mutex::new(Some(field)),
+        }
+    }
+
+    /// Number of values; it must equal the vertex count of the body's display mesh, else the
+    /// body shows its material.
+    pub fn len(&self) -> u32 {
+        self.len
+    }
+
+    /// Whether there are no values.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn take(&self) -> Option<UploadedField> {
+        match self.field.lock() {
+            Ok(mut g) => g.take(),
+            Err(p) => p.into_inner().take(),
+        }
+    }
+}
+
+impl PartialEq for FieldUpload {
+    fn eq(&self, other: &FieldUpload) -> bool {
+        self.id == other.id
+    }
+}
+
+/// An RND-08 scalar-field overlay of one body (additive, MESH-11: wall thickness).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BodyField {
+    /// The values, one per vertex of the body's display mesh.
+    pub upload: Arc<FieldUpload>,
+    /// Colormap, range, bands and out-of-range colours; `scalar` is filled in by the scene.
+    pub binding: amg_render::FieldBinding,
+}
+
+/// Per-body scalar-field overlays of committed bodies (additive, MESH-11). Listed bodies are
+/// drawn with `Shading::Field` while their field matches their display mesh; a
+/// [`BodyView::shading`] wins over it.
+pub type BodyFields = BTreeMap<BodyId, BodyField>;
 
 /// Per-body base colours (linear RGB) that replace the material colour while set, keeping the
 /// body's opacity (additive, INS-10: "Display component colours"). Bodies not listed keep
@@ -465,6 +524,8 @@ struct Entry {
     view_shading: Option<amg_render::Shading>,
     /// Base colour from [`BodyTints`] (INS-10).
     tint: Option<[f32; 3]>,
+    /// Scalar-field overlay from [`BodyFields`] (MESH-11): slot, binding, value count.
+    field: Option<(FieldSlot, amg_render::FieldBinding, u32)>,
 }
 
 impl std::fmt::Debug for Entry {
@@ -509,6 +570,11 @@ struct Core {
     views: Option<Arc<BodyViews>>,
     /// Per-body base colours of committed bodies (INS-10, component colours).
     tints: Option<Arc<BodyTints>>,
+    /// Per-body field overlays of committed bodies (MESH-11).
+    fields: Option<Arc<BodyFields>>,
+    /// Fields in the backend, by upload id.
+    live_fields: BTreeMap<u64, FieldSlot>,
+    next_field: u64,
 }
 
 /// The view of the document an update reads.
@@ -608,6 +674,10 @@ impl Core {
         };
         e.view_tint = view.flatten().and_then(|v| v.tint);
         e.view_shading = view.flatten().and_then(|v| v.shading.clone());
+        e.field = match set {
+            Set::Model => self.field_of(id),
+            Set::Preview => None,
+        };
         for path in src.placements.paths_of(e.component) {
             let Some(world) = src.placements.world(&path) else {
                 continue;
@@ -692,8 +762,21 @@ impl Core {
             Set::Model => Layer::Model,
             Set::Preview => Layer::Preview,
         };
+        let mut field = None;
         let shading = match set {
-            Set::Model => e.view_shading.clone().unwrap_or_default(),
+            Set::Model => match (&e.view_shading, &e.field) {
+                (Some(s), _) => s.clone(),
+                // The field shows only on the mesh it was computed for (same vertex count).
+                (None, Some((slot, binding, len)))
+                    if e.mesh
+                        .as_ref()
+                        .is_some_and(|m| m.cpu.data.positions.len() == *len as usize) =>
+                {
+                    field = Some(*slot);
+                    amg_render::Shading::Field(binding.clone())
+                }
+                (None, _) => amg_render::Shading::Material,
+            },
             Set::Preview => amg_render::Shading::Material,
         };
         for inst in &mut e.instances {
@@ -706,6 +789,7 @@ impl Core {
                 material,
                 sectioned,
                 shading: shading.clone(),
+                field,
             };
             if inst.sent.as_ref() != Some(&desc) {
                 self.ops.push(SceneOp::SetInstance {
@@ -769,6 +853,13 @@ impl Core {
         if let Some(old) = old {
             self.ops.push(SceneOp::RemoveMesh(old.slot));
         }
+    }
+
+    /// The field overlay of committed body `id`, if its upload is in the backend.
+    fn field_of(&self, id: BodyId) -> Option<(FieldSlot, amg_render::FieldBinding, u32)> {
+        let f = self.fields.as_ref()?.get(&id)?;
+        let slot = *self.live_fields.get(&f.upload.id)?;
+        Some((slot, f.binding.clone(), f.upload.len))
     }
 
     fn flush(&mut self) {
@@ -867,6 +958,9 @@ impl SceneAdapter {
                 warned_solid: false,
                 views: None,
                 tints: None,
+                fields: None,
+                live_fields: BTreeMap::new(),
+                next_field: 0,
             },
             bodies: BTreeMap::new(),
             preview: BTreeMap::new(),
@@ -1209,6 +1303,59 @@ impl SceneAdapter {
     /// The per-body base colours in force (INS-10).
     pub fn body_tints(&self) -> Option<&Arc<BodyTints>> {
         self.core.tints.as_ref()
+    }
+
+    /// Sets or clears the per-body scalar-field overlays of committed bodies (additive,
+    /// MESH-11; see [`BodyFields`]). New uploads go into the backend, instances are rewritten
+    /// (no geometry upload), and fields no longer listed are removed afterwards.
+    pub fn set_body_fields(&mut self, fields: Option<Arc<BodyFields>>) {
+        let wanted: BTreeMap<u64, &Arc<FieldUpload>> = fields
+            .as_deref()
+            .into_iter()
+            .flat_map(|f| f.values())
+            .map(|f| (f.upload.id, &f.upload))
+            .collect();
+        for (id, up) in &wanted {
+            if self.core.live_fields.contains_key(id) {
+                continue;
+            }
+            // Each upload enters the scene once; a second adapter finds it taken.
+            if let Some(field) = up.take() {
+                self.core.next_field += 1;
+                let slot = FieldSlot(self.core.next_field);
+                self.core.ops.push(SceneOp::InsertField { slot, field });
+                self.core.live_fields.insert(*id, slot);
+            }
+        }
+        let stale: Vec<u64> = self
+            .core
+            .live_fields
+            .keys()
+            .filter(|id| !wanted.contains_key(id))
+            .copied()
+            .collect();
+        self.core.fields = fields;
+        for (id, e) in &mut self.bodies {
+            e.field = self.core.field_of(*id);
+            self.core.send_instances(Set::Model, e);
+        }
+        for id in stale {
+            if let Some(slot) = self.core.live_fields.remove(&id) {
+                self.core.ops.push(SceneOp::RemoveField(slot));
+            }
+        }
+        self.flush();
+    }
+
+    /// The per-body field overlays in force (MESH-11).
+    pub fn body_fields(&self) -> Option<&Arc<BodyFields>> {
+        self.core.fields.as_ref()
+    }
+
+    /// The uploader of the backend, for jobs that upload overlay data such as fields
+    /// (additive, MESH-11).
+    pub fn uploader(&self) -> Arc<dyn MeshUploader> {
+        Arc::clone(&self.core.uploader)
     }
 
     /// The per-body view overrides in force (AM-11).
@@ -1694,6 +1841,7 @@ fn reconcile(
                 view_tint: None,
                 view_shading: None,
                 tint: None,
+                field: None,
             };
             core.spawn(set, id, &mut e, jobs);
             core.sync_instances(set, id, &mut e, src);

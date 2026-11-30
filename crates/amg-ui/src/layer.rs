@@ -36,6 +36,9 @@ pub struct LayerOut<'a> {
     /// Per-body base colours of the committed bodies (additive, INS-10): `None` (the default
     /// each frame) keeps the materials; the last layer that sets it wins.
     pub body_tints: &'a mut Option<std::sync::Arc<crate::scene::BodyTints>>,
+    /// Per-body scalar-field overlays of the committed bodies (additive, MESH-11): `None`
+    /// (the default each frame) shows none; the last layer that sets it wins.
+    pub body_fields: &'a mut Option<std::sync::Arc<crate::scene::BodyFields>>,
     /// The scene as shown (additive, CON-04: pick keys and the visible bodies' bounds for
     /// pickable overlays).
     pub scene: &'a crate::scene::SceneAdapter,

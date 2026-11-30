@@ -17,11 +17,16 @@
 //! - **Mesh Analysis panel** ([`analysis::AnalysisPanel`]): the MESH-02/19 report of the
 //!   selected mesh body as a background job, with the defective faces on the `Error`
 //!   highlight layer (RND-04) through `AppCx::set_highlight`.
+//!
+//! MESH-11: **Wall Thickness** ([`THICKNESS_CMD`], *Inspect*) opens [`thickness::ThicknessPanel`];
+//! [`thickness::ThicknessLayer`] computes the per-vertex thickness as a cancellable job (GPU
+//! when the renderer has one, else CPU) and shows it as an RND-08 field overlay with a legend.
 
 pub mod analysis;
 pub mod combine;
 pub mod convert;
 pub mod ops;
+pub mod thickness;
 pub mod tool;
 
 use crate::app::CmdEnv;
@@ -36,6 +41,10 @@ pub use analysis::{ANALYSIS_PANEL, AnalysisPanel, DefectFaces, MeshAnalysis, ana
 pub use combine::CombineTool;
 pub use convert::{ConvertMenu, ConvertTool};
 pub use ops::{MeshOp, OpParams};
+pub use thickness::{
+    THICKNESS_CMD, THICKNESS_LAYER, THICKNESS_PANEL, ThicknessLayer, ThicknessPanel,
+    ThicknessResult, ThicknessSettings,
+};
 pub use tool::MeshOpTool;
 
 inventory::submit! { UiModule { id: "mesh", register } }
@@ -165,6 +174,34 @@ pub fn register(r: &mut Registrar<'_>) {
         slot: DockSlot::Right,
         workspaces: Some(vec![DESIGN]),
         create: analysis::create_panel,
+    });
+    r.command(
+        CommandDef::new(
+            THICKNESS_CMD.0,
+            "Wall Thickness",
+            CmdAction::Run(|cx| cx.open_panel(THICKNESS_PANEL)),
+        )
+        .with_icon(crate::icons::cmd::MESH_WALL_THICKNESS)
+        .with_tooltip("Colour the mesh by its wall thickness and mark walls below a minimum")
+        .with_keywords(&["inspect", "thin", "wall", "thickness", "printability"])
+        .with_enabler(Enabler::When(has_mesh_body))
+        .placed(Placement::Toolbar {
+            group: ops::GROUP_INSPECT,
+            pinned: false,
+            order: 10,
+        }),
+    );
+    r.panel(PanelDef {
+        id: THICKNESS_PANEL,
+        title: "Wall Thickness",
+        icon: crate::module::IconId::NONE,
+        slot: DockSlot::Right,
+        workspaces: Some(vec![DESIGN]),
+        create: thickness::create_panel,
+    });
+    r.doc_layer(crate::layer::DocLayerDef {
+        id: THICKNESS_LAYER,
+        create: thickness::create_layer,
     });
     r.context_menu(Box::new(ConvertMenu));
 }

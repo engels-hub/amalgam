@@ -33,6 +33,7 @@ mod segment;
 mod selfint;
 mod smooth;
 mod spatial;
+mod thickness;
 mod weld;
 
 #[cfg(feature = "corpus")]
@@ -78,6 +79,9 @@ pub use smooth::{LaplacianWeights, SmoothMethod, SmoothOpts, smooth};
 pub use spatial::{
     Bvh, BvhNode, BvhNodeKind, BvhOpts, ClosestPoint, DEFAULT_WINDING_BETA, MeshSpatial, RayHit,
     TriFeature,
+};
+pub use thickness::{
+    ComputeBackend, ThicknessField, ThicknessOpts, wall_thickness, wall_thickness_field,
 };
 
 /// "No element" marker for `u32` indices.

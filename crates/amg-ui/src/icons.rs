@@ -284,6 +284,7 @@ command_icons! {
         MESH_SEPARATE = "mesh-separate",
         MESH_SHELL = "mesh-shell",
         MESH_SMOOTH = "mesh-smooth",
+        MESH_WALL_THICKNESS = "mesh-wall-thickness",
         MESH_WRAP = "mesh-wrap",
     }
     /// `am` (Manufacture).

@@ -9,7 +9,9 @@ publish.workspace = true
 
 [dependencies]
 amg-core.workspace = true
-amg-jobs.workspace = true
+amg-jobs = { workspace = true, features = ["gpu"] }
+# MESH-11: GPU buffer layouts of the wall-thickness kernel (already a workspace dependency).
+bytemuck.workspace = true
 rayon.workspace = true
 serde.workspace = true
 thiserror.workspace = true
@@ -99,6 +101,10 @@ harness = false
 
 [[bench]]
 name = "mesh_offset"
+harness = false
+
+[[bench]]
+name = "mesh_thickness"
 harness = false
 
 [[bench]]

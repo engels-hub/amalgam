@@ -13,8 +13,8 @@ use amg_core::Transform;
 use amg_jobs::JobCtx;
 use amg_jobs::gpu::Gpu;
 use amg_render::{
-    EdgeData, EdgesKey, FaceRange, GpuEdges, GpuMesh, Instance, InstanceKey, Layer, Material,
-    MeshKey, RenderError, RenderScene,
+    EdgeData, EdgesKey, FaceRange, FieldKey, GpuEdges, GpuField, GpuMesh, Instance, InstanceKey,
+    Layer, Material, MeshKey, RenderError, RenderScene,
 };
 
 use super::RenderEntityKey;
@@ -27,6 +27,49 @@ pub struct MeshSlot(pub u64);
 /// An instance allocated by the adapter (never reused within a session).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct InstanceSlot(pub u64);
+
+/// A per-vertex scalar field allocated by the adapter (never reused within a session;
+/// additive, MESH-11).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FieldSlot(pub u64);
+
+/// An uploaded per-vertex scalar field (RND-08 `upload_scalar_values`), or only its length for
+/// the CPU backend (additive, MESH-11).
+#[derive(Debug)]
+pub struct UploadedField {
+    gpu: Option<GpuField>,
+    len: u32,
+}
+
+impl UploadedField {
+    /// A field on the GPU.
+    pub fn gpu(field: GpuField) -> UploadedField {
+        UploadedField {
+            len: field.vertex_count(),
+            gpu: Some(field),
+        }
+    }
+
+    /// No GPU: only the value count is kept.
+    pub fn cpu(len: u32) -> UploadedField {
+        UploadedField { gpu: None, len }
+    }
+
+    /// Number of values (one per mesh vertex).
+    pub fn len(&self) -> u32 {
+        self.len
+    }
+
+    /// Whether the field has no values.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The GPU field, if this is one.
+    pub fn into_gpu(self) -> Option<GpuField> {
+        self.gpu
+    }
+}
 
 /// The result of an upload: a GPU mesh, or only its size for the CPU backend.
 #[derive(Debug)]
@@ -126,6 +169,24 @@ pub trait MeshUploader: Send + Sync + 'static {
         ctx.checkpoint()?;
         Ok(mesh.with_edges(None, polyline_count(edges)))
     }
+
+    /// Uploads one scalar per vertex of a display mesh (additive, MESH-11: analysis overlays
+    /// such as the wall thickness). Job threads. The default only records the length.
+    ///
+    /// # Errors
+    /// As [`MeshUploader::upload`].
+    fn upload_field(&self, values: &[f32], ctx: &JobCtx) -> Result<UploadedField, RenderError> {
+        ctx.checkpoint()?;
+        let len = u32::try_from(values.len())
+            .map_err(|_| RenderError::InvalidData("too many field values".into()))?;
+        Ok(UploadedField::cpu(len))
+    }
+
+    /// The device the uploads go to, for compute that feeds them (additive, MESH-11: the GPU
+    /// wall thickness runs on the renderer's device). `None` without a GPU.
+    fn gpu(&self) -> Option<Arc<Gpu>> {
+        None
+    }
 }
 
 fn polyline_count(edges: &EdgeData) -> u32 {
@@ -152,6 +213,9 @@ pub struct InstanceDesc {
     /// RND-08 shading (`Instance::shading`; additive, AM-12). Changing it rewrites the instance
     /// only, never the geometry.
     pub shading: amg_render::Shading,
+    /// The scalar field of a `Shading::Field` (additive, MESH-11): the backend puts its key in
+    /// the binding's `scalar`. `None` keeps the binding as it is.
+    pub field: Option<FieldSlot>,
 }
 
 /// Highlight layers (S10 R-S10-5).
@@ -247,6 +311,15 @@ pub enum SceneOp {
         /// Linear RGBA.
         rgba: [f32; 4],
     },
+    /// Adds a finished field upload (additive, MESH-11).
+    InsertField {
+        /// Its slot.
+        slot: FieldSlot,
+        /// The upload.
+        field: UploadedField,
+    },
+    /// Removes a field (instances were repointed before; additive, MESH-11).
+    RemoveField(FieldSlot),
 }
 
 /// Applies scene ops; owned by the [`SceneAdapter`](super::SceneAdapter). UI thread only.
@@ -285,6 +358,7 @@ pub struct CpuSceneBackend {
     highlights: [Vec<HighlightItem>; 4],
     colors: [[f32; 4]; 4],
     ops: u64,
+    fields: BTreeMap<FieldSlot, u32>,
 }
 
 impl CpuSceneBackend {
@@ -337,6 +411,16 @@ impl CpuSceneBackend {
     pub fn ops_applied(&self) -> u64 {
         self.ops
     }
+
+    /// Value count of a live field (additive, MESH-11).
+    pub fn field_len(&self, slot: FieldSlot) -> Option<u32> {
+        self.fields.get(&slot).copied()
+    }
+
+    /// Number of live fields (additive, MESH-11).
+    pub fn field_count(&self) -> usize {
+        self.fields.len()
+    }
 }
 
 impl SceneBackend for CpuSceneBackend {
@@ -370,6 +454,12 @@ impl SceneBackend for CpuSceneBackend {
                 }
                 SceneOp::Highlight { layer, items } => self.highlights[layer.index()] = items,
                 SceneOp::HighlightColor { layer, rgba } => self.colors[layer.index()] = rgba,
+                SceneOp::InsertField { slot, field } => {
+                    self.fields.insert(slot, field.len());
+                }
+                SceneOp::RemoveField(slot) => {
+                    self.fields.remove(&slot);
+                }
             }
         }
     }
@@ -419,6 +509,15 @@ impl MeshUploader for GpuUploader {
         let e = amg_render::upload_edges(&self.gpu, edges, ctx)?;
         Ok(mesh.with_edges(Some(e), n))
     }
+
+    fn upload_field(&self, values: &[f32], ctx: &JobCtx) -> Result<UploadedField, RenderError> {
+        let f = amg_render::upload_scalar_values(&self.gpu, values, ctx)?;
+        Ok(UploadedField::gpu(f))
+    }
+
+    fn gpu(&self) -> Option<Arc<Gpu>> {
+        Some(Arc::clone(&self.gpu))
+    }
 }
 
 /// Reaches the `RenderScene` for one batch of ops (egui's renderer lock, or a test mutex).
@@ -443,6 +542,7 @@ pub struct GpuSceneBackend {
     instances: HashMap<InstanceSlot, InstanceKey>,
     highlights: [Vec<HighlightItem>; 4],
     colors: [[f32; 4]; 4],
+    fields: HashMap<FieldSlot, FieldKey>,
 }
 
 impl std::fmt::Debug for GpuSceneBackend {
@@ -468,6 +568,7 @@ impl GpuSceneBackend {
             instances: HashMap::new(),
             highlights: Default::default(),
             colors: [[0.0; 4]; 4],
+            fields: HashMap::new(),
         }
     }
 
@@ -514,6 +615,11 @@ impl GpuSceneBackend {
         self.instances.get(&slot).copied()
     }
 
+    /// The `RenderScene` key of a slot's field (additive, MESH-11).
+    pub fn field_key(&self, slot: FieldSlot) -> Option<FieldKey> {
+        self.fields.get(&slot).copied()
+    }
+
     /// A highlight layer as last set (also forwarded to the `RenderScene`).
     pub fn highlight(&self, layer: HighlightLayer) -> &[HighlightItem] {
         &self.highlights[layer.index()]
@@ -551,11 +657,12 @@ impl SceneBackend for GpuSceneBackend {
         let meshes = &mut self.meshes;
         let edges = &mut self.edges;
         let instances = &mut self.instances;
+        let fields = &mut self.fields;
         let mut pending = Some(scene_ops);
         (self.access)(&mut |scene: &mut RenderScene| {
             let Some(ops) = pending.take() else { return };
             for op in ops {
-                apply_gpu(scene, meshes, edges, instances, op);
+                apply_gpu(scene, meshes, edges, instances, fields, op);
             }
         });
     }
@@ -570,6 +677,7 @@ fn apply_gpu(
     meshes: &mut HashMap<MeshSlot, SceneMesh>,
     edges: &mut HashMap<MeshSlot, EdgesKey>,
     instances: &mut HashMap<InstanceSlot, InstanceKey>,
+    fields: &mut HashMap<FieldSlot, FieldKey>,
     op: SceneOp,
 ) {
     match op {
@@ -603,6 +711,11 @@ fn apply_gpu(
             // anything without an edge set); B-rep bodies draw their edges instead.
             let edge_set = edges.get(&desc.mesh).copied();
             let mesh_wireframe = triangle_wire || edge_set.is_none();
+            // A field slot becomes the binding's scene key (MESH-11).
+            let mut desc = desc;
+            if let (Some(f), amg_render::Shading::Field(b)) = (desc.field, &mut desc.shading) {
+                b.scalar = fields.get(&f).copied();
+            }
             if let Some(inst) = instances.get(&slot).and_then(|k| scene.instance_mut(*k)) {
                 inst.mesh = Some(mesh);
                 inst.edges = edge_set;
@@ -640,6 +753,16 @@ fn apply_gpu(
         }
         SceneOp::HighlightColor { layer, rgba } => {
             scene.set_highlight_color(render_layer(layer), rgba);
+        }
+        SceneOp::InsertField { slot, field } => {
+            if let Some(f) = field.into_gpu() {
+                fields.insert(slot, scene.insert_field(f));
+            }
+        }
+        SceneOp::RemoveField(slot) => {
+            if let Some(k) = fields.remove(&slot) {
+                scene.remove_field(k);
+            }
         }
     }
 }

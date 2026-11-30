@@ -3453,3 +3453,23 @@ Flagged for the owning lanes. No new third-party dependency; no behaviour change
 - `amg_ui::am` and `amg_ui::io` (lane G): the drag widgets and Edit Machine's text fields use `widgets::NumberField` / `NumberText`.
 - `amg_ui::inspect` (lane A): the section tilt fields use `widgets::NumberField`.
 - Framework: `tool.rs` does not route `Esc` to the active tool while a field drag or its confirmation is open.
+
+### 2026-11-30 - MESH-11 (lane C): per-body scalar-field overlays in the scene adapter
+Additive framework changes, flagged for lane D; nothing existing changes behaviour.
+- `scene::backend`: `FieldSlot`, `UploadedField` (`gpu`, `cpu`, `len`, `is_empty`, `into_gpu`);
+  `MeshUploader::upload_field(&self, values: &[f32], ctx)` (default: records the length; the GPU
+  uploader calls `amg_render::upload_scalar_values`) and `MeshUploader::gpu(&self) ->
+  Option<Arc<Gpu>>` (default `None`; the GPU uploader returns its device, so compute that
+  feeds an overlay runs on the renderer's device); `SceneOp::{InsertField, RemoveField}`;
+  `InstanceDesc::field: Option<FieldSlot>` (the GPU backend writes the field's `FieldKey` into
+  `Shading::Field(b).scalar`); `CpuSceneBackend::{field_len, field_count}`,
+  `GpuSceneBackend::field_key`.
+- `scene`: `FieldUpload` (an upload handed to the scene once; equality is identity),
+  `BodyField { upload, binding }`, `BodyFields` (per body, like `BodyTints`),
+  `SceneAdapter::{set_body_fields, body_fields, uploader}`. A listed body is drawn with
+  `Shading::Field` while the field's length equals its display mesh's vertex count; a
+  `BodyView::shading` (AM-12) wins over it; preview bodies never get it. Fields no longer
+  listed are removed after the instances are repointed.
+- `layer::LayerOut::body_fields` (`None` each frame, the last layer that sets it wins), applied
+  in `tool.rs` like `body_tints`. `AmalgamApp::doc_layer_mut` (tests and scripts).
+- `icons::cmd::MESH_SET` gains `MESH_WALL_THICKNESS` (`assets/icons/cmd/mesh-wall-thickness.svg`).

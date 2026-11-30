@@ -181,6 +181,86 @@ impl MeshSpatial {
         best
     }
 
+    /// Nearest hit with `t_min < t <= t_max` whose face passes `accept(face, t)` (MESH-11:
+    /// wall thickness skips the 1-ring of the ray origin and faces seen from outside). Same
+    /// traversal and tie rule as [`MeshSpatial::ray_cast`].
+    #[allow(
+        clippy::float_cmp,
+        reason = "exact ties are broken by face id for determinism"
+    )]
+    pub(crate) fn ray_cast_filtered(
+        &self,
+        ray: &Ray3,
+        t_min: f64,
+        t_max: f64,
+        accept: &dyn Fn(u32) -> bool,
+    ) -> Option<RayHit> {
+        if self.bvh.nodes.is_empty() {
+            return None;
+        }
+        let dir = ray.dir.get();
+        let pre = RayPre::new(ray.origin, dir);
+        let inv = inv_dir(dir);
+        let mut best_t = t_max;
+        let mut best: Option<RayHit> = None;
+        let mut stack = [0u32; STACK];
+        let mut sp = 1;
+        while sp > 0 {
+            sp -= 1;
+            let i = stack[sp];
+            let n = &self.bvh.nodes[i as usize];
+            if slab(n.min64(), n.max64(), ray.origin, inv, best_t).is_none() {
+                continue;
+            }
+            if n.is_leaf() {
+                let f = n.left_or_first as usize;
+                for &prim in &self.bvh.prim_indices[f..f + n.count as usize] {
+                    let [a, b, c] = self.corners(prim);
+                    if let Some((t, bary)) = pre.hit(a, b, c) {
+                        let better = t > t_min
+                            && (t < best_t
+                                || (t == best_t && best.is_none_or(|h| prim < h.face.0)))
+                            && accept(prim);
+                        if better {
+                            best_t = t;
+                            best = Some(RayHit {
+                                t,
+                                face: FaceId(prim),
+                                bary,
+                            });
+                        }
+                    }
+                }
+            } else {
+                let (l, r) = (i + 1, n.left_or_first);
+                let tl = self.child_entry(l, ray.origin, inv, best_t);
+                let tr = self.child_entry(r, ray.origin, inv, best_t);
+                match (tl, tr) {
+                    (Some(a), Some(b)) => {
+                        if a <= b {
+                            stack[sp] = r;
+                            stack[sp + 1] = l;
+                        } else {
+                            stack[sp] = l;
+                            stack[sp + 1] = r;
+                        }
+                        sp += 2;
+                    }
+                    (Some(_), None) => {
+                        stack[sp] = l;
+                        sp += 1;
+                    }
+                    (None, Some(_)) => {
+                        stack[sp] = r;
+                        sp += 1;
+                    }
+                    (None, None) => {}
+                }
+            }
+        }
+        best
+    }
+
     #[inline]
     fn child_entry(&self, i: u32, o: Point3, inv: Vec3, t_max: f64) -> Option<f64> {
         let n = &self.bvh.nodes[i as usize];

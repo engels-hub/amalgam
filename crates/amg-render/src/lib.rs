@@ -99,7 +99,8 @@ pub use analysis::{
     Deformation, FieldBinding, FieldKind, GpuField, ISOLINE_ALPHA, ISOLINE_COLOR, LUT_SIZE, Legend,
     NAN_COLOR, OVERHANG_HIGH_COLOR, OVERHANG_LOW_COLOR, OutOfRange, Shading, ZEBRA_DARK,
     ZEBRA_LIGHT, class, colormap_lut, colormap_rgb, decode_class, draft_angle, legend,
-    overhang_class, overhang_severity, upload_scalar_field, upload_vector_field, zebra_t,
+    overhang_class, overhang_severity, upload_scalar_field, upload_scalar_values,
+    upload_vector_field, zebra_t,
 };
 pub use camera::{Camera, CameraUniform, DepthRange, Projection};
 pub use diagnostics::{Diagnostics, GpuErrorLog, SceneVram, VramUsage};

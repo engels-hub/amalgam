@@ -2209,3 +2209,12 @@ build_up, critical, plate_height, plate_tol })` per plate item through the `amg-
   `overlay::tests::append_equals_drawing_both_lists_into_one` (same items and tessellation as
   drawing both into one list). No other change; the origin uses `plane_quad` / `polyline` /
   `points` with `DepthMode::Test` and a translucent plane fill as they are.
+
+### 2026-11-30: MESH-11 (lane C, S07 wall thickness) - additive
+- `upload_scalar_values(gpu, values, ctx) -> Result<GpuField, RenderError>` (re-exported): the
+  `upload_scalar_field` upload for a mesh known only by its vertex count (`values.len()`), so a
+  host can upload a field on a job while the mesh already lives in the `RenderScene`.
+  `upload_scalar_field` now checks the length and delegates to it (same buffer, same extent).
+  A field whose length differs from the instance's mesh falls back to the material, as before.
+  No shader, pipeline or `RenderScene` change; the `amg-ui` scene adapter binds the field with
+  `insert_field` / `remove_field` and `FieldBinding::scalar` as RND-08 documents.

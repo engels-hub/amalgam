@@ -461,6 +461,7 @@ dependencies = [
  "amg-manifold-sys",
  "amg-mesh",
  "amg-testkit",
+ "bytemuck",
  "criterion 0.8.2",
  "faer",
  "obvhs",

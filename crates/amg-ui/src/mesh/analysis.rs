@@ -240,7 +240,7 @@ pub(crate) fn mesh_bodies(ev: &Evaluated) -> impl Iterator<Item = BodyId> + '_ {
 
 /// The panel's body: the first selected mesh body (or the body of a selected mesh face),
 /// else `current` while it is still a mesh body, else the first mesh body.
-fn target_body(env: &CmdEnv<'_>, current: Option<BodyId>) -> Option<BodyId> {
+pub(crate) fn target_body(env: &CmdEnv<'_>, current: Option<BodyId>) -> Option<BodyId> {
     let ev = env.evaluated;
     let selected = env
         .selection
