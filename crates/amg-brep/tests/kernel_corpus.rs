@@ -29,6 +29,13 @@
 //! `ThruSections` on the prepared wires) and assert that none of its records fails in a
 //! preprocessing class (Done-when 1; `assert_no_preprocessing_failures`).
 //!
+//! S20 KH-08: both loft runs also run the `builder` strategy (`robust::loft::build`, own engine
+//! → `ThruSections` → `MakePipeShell`). `full_loft_corpus` asserts its Done-when numbers
+//! (`assert_builder_done_when`): ≥ 98 % success without rails and centerlines, no Ok that fails
+//! BRepCheck, closure or the self-interference cross-check, sections of own and `ThruSections`
+//! results within `fit_tol`, exact-oracle volumes within 1e-6 (one documented exception);
+//! `golden_loft_smoke` asserts the BRepCheck part on the smoke subset.
+//!
 //! The worker processes are this test binary run again with `--exact worker_entry`
 //! ([`WORKER_ENV`] set), which serves the harness protocol on stdin/stdout.
 
@@ -634,6 +641,62 @@ fn assert_no_preprocessing_failures(records: &[amg_brep::robust::corpus::harness
     assert!(bad.is_empty(), "prepared preprocessing failures: {bad:#?}");
 }
 
+/// The exact-oracle case whose own skin is re-approximated by `amg_nurbs`' G1 repair at its
+/// tangent-merged seam (sections within 6.1e-7 mm, volume 2.4e-5 low; KH-08 log).
+const BUILDER_VOLUME_EXCEPTIONS: [&str; 1] = ["loft/handmade/circle-3-arcs-to-4-arcs"];
+
+/// KH-08: the `builder` records of a loft run. With `full`, Done-when 1 and 3 (the success
+/// rate excluding rails and centerlines, section and volume accuracy); always Done-when 2: no
+/// `Ok` with a problem other than an excepted volume.
+fn assert_builder_done_when(records: &[amg_brep::robust::corpus::harness::CaseRecord], full: bool) {
+    use amg_brep::robust::loft::LoftEngine;
+    let builder: Vec<_> = records
+        .iter()
+        .filter(|r| r.strategy == Strategy::Builder)
+        .collect();
+    let invalid: Vec<String> = builder
+        .iter()
+        .filter(|r| r.verdict == Verdict::InvalidOk)
+        .filter(|r| {
+            !(BUILDER_VOLUME_EXCEPTIONS.contains(&r.id.as_str())
+                && r.problems.iter().all(|p| p.starts_with("volume ")))
+        })
+        .map(|r| format!("{}: {}", r.id, r.problems.join("; ")))
+        .collect();
+    assert!(invalid.is_empty(), "invalid builder Ok: {invalid:#?}");
+    if !full {
+        return;
+    }
+    let scope: Vec<_> = builder
+        .iter()
+        .filter(|r| r.expect == ExpectOutcome::Success)
+        .filter(|r| !r.has_tag("loft_rails") && !r.has_tag("rails"))
+        .filter(|r| !r.has_tag("loft_centerline") && !r.has_tag("centerline"))
+        .collect();
+    let passed = scope.iter().filter(|r| r.passed).count();
+    #[allow(clippy::cast_precision_loss, reason = "case counts")]
+    let rate = passed as f64 / scope.len() as f64;
+    eprintln!(
+        "builder without rails/centerline: {passed} / {} = {:.1} %",
+        scope.len(),
+        100.0 * rate
+    );
+    assert!(rate >= 0.98, "builder success {rate}");
+    for r in &builder {
+        let Some(engine) = r.engine else { continue };
+        let dev = r.section_dev.unwrap_or(0.0);
+        if matches!(engine, LoftEngine::Own | LoftEngine::OcctThruSections) {
+            assert!(dev <= 1e-5, "{}: section deviation {dev}", r.id);
+        }
+        if let Some(v) = r.volume_dev
+            && r.has_tag("exact")
+            && !BUILDER_VOLUME_EXCEPTIONS.contains(&r.id.as_str())
+        {
+            assert!(v.abs() <= 1e-6, "{}: volume deviation {v}", r.id);
+        }
+    }
+}
+
 /// KH-06, S20 Open question 5: the angles at every segment joint of every loft corpus section,
 /// to place the tangent-merge threshold (`robust::loft::MERGE_ANGLE`) in the gap between G1
 /// joints and corners.
@@ -723,6 +786,7 @@ fn golden_loft_smoke() {
         );
     }
     assert_no_preprocessing_failures(&report.cases);
+    assert_builder_done_when(&report.cases, false);
     let base = Baseline::load(&loft_baseline_path()).unwrap();
     let regressions = base.regressions(&report.cases);
     assert!(
@@ -844,6 +908,7 @@ fn full_loft_corpus() {
         );
     }
     assert_no_preprocessing_failures(&report.cases);
+    assert_builder_done_when(&report.cases, true);
     for r in &report.cases {
         assert_ne!(r.verdict, Verdict::SetupError, "{}: {:?}", r.id, r.message);
         assert!(
@@ -875,7 +940,8 @@ fn full_loft_corpus() {
 const LOFT_BASELINE_HEADER: &str = "\
 # KH-05 loft regression baseline: the case ids each strategy passes (raw = OCCT ThruSections,
 # pipe_shell = OCCT MakePipeShell through every section, prepared = OCCT ThruSections on the
-# sections prepared by robust::loft::prepare, KH-06). Regenerate after a run on the full
+# sections prepared by robust::loft::prepare, KH-06; builder = the loft builder
+# robust::loft::build, KH-08). Regenerate after a run on the full
 # corpus with the ignored test `kernel_corpus::full_loft_corpus` and AMG_HARNESS_WRITE_BASELINE=1,
 # or `kernel-harness run --loft --write-baseline <this file>`.
 # Never drop an id to make a regression pass.

@@ -74,9 +74,11 @@ impl FailureClass {
     /// (`"RadiusTooLarge: …"`, [`crate::robust::fillet::FilletFailure::to_kernel_error`]); `None`
     /// for any other message (OCCT's own start with `contour`, `a corner`, `NotDone`, ...).
     pub fn tagged(message: &str) -> Option<FailureClass> {
-        const TAGGED: [FailureClass; 11] = [
+        const TAGGED: [FailureClass; 13] = [
             FailureClass::InvalidInput,
             FailureClass::SectionPreprocess,
+            FailureClass::SurfaceConstruction,
+            FailureClass::SewingFailed,
             FailureClass::SelfInterference,
             FailureClass::RadiusTooLarge,
             FailureClass::VertexBlend,

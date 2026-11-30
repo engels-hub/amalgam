@@ -38,7 +38,8 @@ use crate::capture::FailureClass;
 use crate::config::{KernelConfig, Validate};
 use crate::error::KernelError;
 use crate::kernel::{BrepKernel, OcctKernel};
-use crate::robust::{HardenedKernel, Rejection, RetryPolicy, Validation, validate};
+use crate::robust::loft::LoftEngine;
+use crate::robust::{HardenedKernel, Rejection, RetryPolicy, RobustCtx, Validation, validate};
 use crate::shape::{Shape, SubKind, SubShape};
 
 /// The report JSON schema.
@@ -84,20 +85,31 @@ pub enum Strategy {
     /// `ThruSections` on the prepared wires ([`super::loft::to_prepared`]; KH-08's builder
     /// stubbed). A preprocessing error is the case's result. Other cases are setup errors.
     Prepared,
+    /// Loft cases only (KH-08): the loft builder `robust::loft::build` (own engine →
+    /// `ThruSections` → `MakePipeShell`, its own validation gate) under
+    /// `RetryPolicy::recompute()`, on the case's sections with its rails or centerline as the
+    /// guide ([`super::loft::loft_spec`]). Other cases are setup errors.
+    Builder,
 }
 
 impl Strategy {
     /// The strategies the fillet corpus runs (`--strategy all`).
     pub const ALL: [Strategy; 2] = [Strategy::Raw, Strategy::Hardened];
     /// The strategies the loft corpus runs: raw `ThruSections` and raw `MakePipeShell` (KH-05),
-    /// `ThruSections` on prepared sections (KH-06).
-    pub const LOFT: [Strategy; 3] = [Strategy::Raw, Strategy::PipeShell, Strategy::Prepared];
+    /// `ThruSections` on prepared sections (KH-06), the loft builder (KH-08).
+    pub const LOFT: [Strategy; 4] = [
+        Strategy::Raw,
+        Strategy::PipeShell,
+        Strategy::Prepared,
+        Strategy::Builder,
+    ];
     /// Every strategy.
-    pub const EVERY: [Strategy; 4] = [
+    pub const EVERY: [Strategy; 5] = [
         Strategy::Raw,
         Strategy::Hardened,
         Strategy::PipeShell,
         Strategy::Prepared,
+        Strategy::Builder,
     ];
 
     /// Its name.
@@ -107,6 +119,7 @@ impl Strategy {
             Strategy::Hardened => "hardened",
             Strategy::PipeShell => "pipe_shell",
             Strategy::Prepared => "prepared",
+            Strategy::Builder => "builder",
         }
     }
 
@@ -214,6 +227,13 @@ pub struct CaseRecord {
     /// wires and the trial loft on the merged form, `loft::to_prepared`), ms (KH-06).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepare_millis: Option<f64>,
+    /// The `builder` strategy: the engine that built the accepted result (KH-08).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<LoftEngine>,
+    /// The `builder` strategy: the builder's own section deviation (`LoftOutput::
+    /// max_section_error`), mm (KH-08).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_section_error: Option<f64>,
     /// Wall time of the op alone (not the input build or the judging), ms; for crashes and
     /// timeouts the time until the parent noticed.
     pub millis: f64,
@@ -244,6 +264,8 @@ impl CaseRecord {
             loft_failure: None,
             loft_stage: None,
             prepare_millis: None,
+            engine: None,
+            build_section_error: None,
             millis: 0.0,
         }
     }
@@ -345,6 +367,12 @@ pub fn run_case_phased(
         }
     };
     rec.expect = prepared.expect.outcome;
+    if strategy == Strategy::Builder {
+        run_builder(k, &prepared, &mut rec, phase);
+        rec.passed = passes(rec.expect, rec.verdict);
+        loft::label_record(&mut rec);
+        return rec;
+    }
     let prepared = if matches!(strategy, Strategy::PipeShell | Strategy::Prepared) {
         if !loft::is_loft_op(&prepared.op) {
             rec.message = Some(format!("{} runs loft cases only", strategy.name()));
@@ -400,6 +428,70 @@ pub fn run_case_phased(
     rec.passed = passes(rec.expect, rec.verdict);
     loft::label_record(&mut rec);
     rec
+}
+
+/// The `builder` strategy's op (KH-08): `robust::loft::build` on [`loft::loft_spec`], judged
+/// like every loft result against the case's own sections.
+fn run_builder(
+    k: &dyn BrepKernel,
+    prepared: &Prepared,
+    rec: &mut CaseRecord,
+    phase: &mut dyn FnMut(&'static str),
+) {
+    if !loft::is_loft_op(&prepared.op) {
+        rec.message = Some("builder runs loft cases only".to_owned());
+        return;
+    }
+    let spec = match loft::loft_spec(prepared) {
+        Ok(s) => s,
+        Err(e) => {
+            rec.message = Some(e.to_string());
+            return;
+        }
+    };
+    phase("op");
+    let ctx = JobCtx::detached();
+    let cx = RobustCtx::new(&ctx);
+    let policy = RetryPolicy::recompute();
+    let start = Instant::now();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        crate::robust::loft::build(k, &spec, &policy, &cx)
+    }));
+    rec.millis = millis(start.elapsed());
+    match result {
+        Err(payload) => panicked(rec, payload.as_ref()),
+        Ok(Err(e)) => {
+            failed(rec, &e.to_kernel_error(), prepared.expect.failure_class);
+            // The engines' attempts say why (the error itself only says "every engine").
+            if let crate::robust::loft::LoftError::AllEnginesFailed { report, .. } = &e {
+                let attempts: Vec<String> = report
+                    .dump_attempts()
+                    .into_iter()
+                    .map(|a| format!("{}: {}", a.strategy, a.outcome))
+                    .collect();
+                rec.message = Some(format!("{e}: {}", attempts.join(" | ")));
+            }
+        }
+        Ok(Ok(out)) => {
+            rec.outcome = Outcome::Ok;
+            rec.engine = Some(out.engine);
+            rec.build_section_error = Some(out.max_section_error);
+            judge(k, prepared, Some(&out.result.shape), rec);
+            // The own engine checks self-interference on its sampled patches: cross-check it on
+            // OCCT's tessellation (an independent discretisation).
+            if out.engine == LoftEngine::Own
+                && let Ok(hits) =
+                    crate::robust::loft::mesh_self_interference(k, &out.result.shape, &ctx)
+                && !hits.is_empty()
+            {
+                rec.problems.push(format!(
+                    "self-interference on the tessellation at {} point(s)",
+                    hits.len()
+                ));
+                rec.verdict = Verdict::InvalidOk;
+            }
+        }
+    }
 }
 
 /// Runs an injected fault: ends or blocks the process, panics, or returns the injected error.
@@ -546,7 +638,9 @@ impl Kernels {
     /// The kernel of `s`.
     pub fn get(&self, s: Strategy) -> &dyn BrepKernel {
         match s {
-            Strategy::Raw | Strategy::PipeShell | Strategy::Prepared => self.raw.as_ref(),
+            Strategy::Raw | Strategy::PipeShell | Strategy::Prepared | Strategy::Builder => {
+                self.raw.as_ref()
+            }
             Strategy::Hardened => self.hardened.as_ref(),
         }
     }
