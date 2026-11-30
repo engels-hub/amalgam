@@ -22,7 +22,7 @@ pub use bvh::{Bvh, BvhNode, BvhNodeKind, BvhOpts};
 pub use tri::TriFeature;
 
 use bvh::STACK;
-use tri::{RayPre, closest_on_tri, solid_angle_over_4pi};
+use tri::{RayPre, closest_on_tri, closest_on_tri_robust, is_sliver, solid_angle_over_4pi};
 use winding::WindingTree;
 
 use crate::FaceId;
@@ -66,6 +66,9 @@ const SLAB_PAD: f64 = 1.0 + 2.0 * (3.0 * f64::EPSILON * 0.5) / (1.0 - 3.0 * f64:
 pub struct MeshSpatial {
     mesh: Arc<IndexedMesh>,
     bvh: Bvh,
+    /// Bit `k` set when face `bvh.prim_indices[k]` is a sliver (MESH-30): its closest point
+    /// goes through the robust kernel. Indexed in leaf order so a leaf reads adjacent bits.
+    sliver: Vec<u64>,
     winding: OnceLock<WindingTree>,
 }
 
@@ -86,9 +89,21 @@ impl MeshSpatial {
             .collect();
         ctx.checkpoint()?;
         let bvh = Bvh::build(&bounds, opts, ctx)?;
+        let sliver: Vec<u64> = bvh
+            .prim_indices
+            .par_chunks(64)
+            .map(|chunk| {
+                chunk.iter().enumerate().fold(0u64, |w, (k, &f)| {
+                    let [a, b, c] = m.tris[f as usize].map(|i| m.positions[i as usize]);
+                    w | (u64::from(is_sliver(a, b, c)) << k)
+                })
+            })
+            .collect();
+        ctx.checkpoint()?;
         Ok(Self {
             mesh,
             bvh,
+            sliver,
             winding: OnceLock::new(),
         })
     }
@@ -101,6 +116,13 @@ impl MeshSpatial {
     /// The hierarchy (primitive `i` is face `i`).
     pub fn bvh(&self) -> &Bvh {
         &self.bvh
+    }
+
+    /// Whether the primitive at leaf position `k` (an index into `bvh.prim_indices`) is a
+    /// sliver.
+    #[inline]
+    fn is_sliver_at(&self, k: usize) -> bool {
+        (self.sliver[k >> 6] >> (k & 63)) & 1 != 0
     }
 
     #[inline]
@@ -331,9 +353,16 @@ impl MeshSpatial {
             let n = &self.bvh.nodes[i as usize];
             if n.is_leaf() {
                 let f = n.left_or_first as usize;
-                for &prim in &self.bvh.prim_indices[f..f + n.count as usize] {
+                for (k, &prim) in self.bvh.prim_indices[f..f + n.count as usize]
+                    .iter()
+                    .enumerate()
+                {
                     let [a, b, c] = self.corners(prim);
-                    let (q, bary, feature) = closest_on_tri(p, a, b, c);
+                    let (q, bary, feature) = if self.is_sliver_at(f + k) {
+                        closest_on_tri_robust(p, a, b, c)
+                    } else {
+                        closest_on_tri(p, a, b, c)
+                    };
                     let d = (q - p).length_squared();
                     if d < best_d2 || (d == best_d2 && best.is_none_or(|h| prim < h.face.0)) {
                         best_d2 = d;
@@ -383,7 +412,9 @@ impl MeshSpatial {
         out[start..].sort_unstable();
     }
 
-    /// Builds the winding-number tree now (cancellable); a no-op when it already exists.
+    /// Builds the winding-number tree now (cancellable, parallel); a no-op when it already
+    /// exists. No lock is held while building, so this may be called from anywhere, including
+    /// inside a rayon task; when two callers race, the first tree stored wins.
     ///
     /// # Errors
     /// [`crate::MeshError::Cancelled`].
@@ -396,10 +427,25 @@ impl MeshSpatial {
         Ok(())
     }
 
+    /// The winding-number tree, built on first use (MESH-30).
+    ///
+    /// Outside a rayon worker the tree is built in parallel without holding the `OnceLock`
+    /// (as [`MeshSpatial::prepare_winding`]). On a rayon worker it is built sequentially
+    /// inside `get_or_init`: a parallel build there could steal a sibling task that queries
+    /// the same `MeshSpatial` and re-enter the initialisation on the same thread (a panic or
+    /// deadlock), and workers blocked on the lock could starve the build of threads. The
+    /// sequential build uses no rayon, so it always finishes.
     fn winding_tree(&self) -> &WindingTree {
-        self.winding.get_or_init(|| {
+        if let Some(t) = self.winding.get() {
+            return t;
+        }
+        let detached = JobCtx::detached();
+        if rayon::current_thread_index().is_none() {
             // A detached context is never cancelled, so this cannot fail.
-            WindingTree::build(&self.bvh, &self.mesh, &JobCtx::detached())
+            let _ = self.prepare_winding(&detached);
+        }
+        self.winding.get_or_init(|| {
+            WindingTree::build_sequential(&self.bvh, &self.mesh, &detached)
                 .unwrap_or_else(|_| unreachable!("detached context cannot be cancelled"))
         })
     }
