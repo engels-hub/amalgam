@@ -358,6 +358,7 @@ command_icons! {
         SOLID_DRAFT = "solid-draft",
         SOLID_EXTRUDE = "solid-extrude",
         SOLID_FILLET = "solid-fillet",
+        SOLID_LOFT = "solid-loft",
         SOLID_MIRROR = "solid-mirror",
         SOLID_MOVE = "solid-move",
         SOLID_OFFSET_FACE = "solid-offset-face",

@@ -22,6 +22,8 @@
 //! - [`draft`]: `solid.draft` (SOL-06).
 //! - [`transform`]: `solid.scale` (SOL-06).
 //! - [`sweep`]: `solid.sweep` (SOL-10).
+//! - [`loft`]: `solid.loft` (SOL-11) on S20's loft builder, and the corpus-harness entry point
+//!   [`loft::harness::run_loft`].
 //!
 //! Without the `occt` feature every kernel call fails with "geometry kernel is not available
 //! in this build", so solid features compute to a clear `Kernel` error.
@@ -35,6 +37,7 @@ pub mod extent;
 pub mod extrude;
 pub mod face_ops;
 pub mod fillet;
+pub mod loft;
 pub mod moves;
 pub mod pattern;
 pub mod primitive;
@@ -59,6 +62,7 @@ pub use fillet::{
     BodyEdges, Chamfer, ChamferKind, ChamferSet, CornerType, Fillet, FilletRadius, FilletSet,
     PlannedEdge, VarRadius,
 };
+pub use loft::{Loft, LoftEnd, LoftGuide, LoftMapPoint, LoftSection};
 pub use moves::{Align, Move, MoveSpec};
 pub use pattern::{
     AngleSpan, ComputeType, Mirror, PathOrientation, Pattern, PatternDir, PatternKind,

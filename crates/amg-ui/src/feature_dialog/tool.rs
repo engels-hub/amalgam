@@ -8,8 +8,8 @@ use amg_doc::{
     ParamTable, UnitPrefs,
 };
 use amg_features::dialog::{
-    DialogInit, DialogRegistration, DialogSchema, FieldKey, FieldKind, FieldSpec, FieldValue,
-    FieldValues, ManipAnchor, ManipKind,
+    DialogGuides, DialogInit, DialogRegistration, DialogSchema, FieldKey, FieldKind, FieldSpec,
+    FieldValue, FieldValues, ManipAnchor, ManipKind,
 };
 
 use super::profiles;
@@ -81,6 +81,10 @@ struct FieldDrag {
     pos: egui::Pos2,
 }
 
+/// Live guide lines of a registration's [`DialogGuides`] (S04 SOL-11: the loft's
+/// correspondence lines), linear RGBA.
+const GUIDE_COLOR: [f32; 4] = [1.0, 0.55, 0.05, 1.0];
+
 /// Offset of the heads-up value from the cursor, points.
 const HEADS_UP_OFFSET: egui::Vec2 = egui::vec2(18.0, 18.0);
 
@@ -106,6 +110,8 @@ pub struct GenericFeatureTool {
     manips: Manipulators,
     bindings: Vec<Binding>,
     field_drag: Option<FieldDrag>,
+    /// The registration's live guides (S04 SOL-11) and the values they were computed for.
+    guides: Option<(FieldValues, DialogGuides)>,
 }
 
 impl std::fmt::Debug for GenericFeatureTool {
@@ -260,6 +266,7 @@ impl GenericFeatureTool {
             manips: Manipulators::new(),
             bindings: Vec::new(),
             field_drag: None,
+            guides: None,
         })
     }
 
@@ -317,6 +324,11 @@ impl GenericFeatureTool {
         let id = self.bindings.iter().position(|b| b.field.0 == key)?;
         let id = u32::try_from(id).ok()?;
         self.manips.gizmos().into_iter().find(|g| g.id() == id)
+    }
+
+    /// The registration's live guides for the current values (S04 SOL-11), if it has any.
+    pub fn guides(&self) -> Option<&DialogGuides> {
+        self.guides.as_ref().map(|(_, g)| g)
     }
 
     /// The field a manipulator drag is changing, if one is in progress.
@@ -1095,15 +1107,31 @@ impl Tool for GenericFeatureTool {
         let sel = cx.selection().clone();
         self.mirror_selection(&sel);
         self.sync_values();
-        let (cmd, ok) = {
+        let (cmd, ok, guides) = {
             let env = cx.env();
             let checked = self.check(&env, &self.values);
+            // Live guides (S04 SOL-11) when the values changed: cheap by contract.
+            let stale = self.guides.as_ref().map(|(v, _)| v) != Some(&self.values);
+            let guides = match (
+                amg_features::dialog::guides(self.reg.kind),
+                &checked.feature,
+            ) {
+                (Some(g), Some(f)) if stale => Some(Some((
+                    self.values.clone(),
+                    (g.guides)(f.get(), env.design, env.evaluated, env.active_component),
+                ))),
+                (Some(_), None) => Some(None),
+                _ => None,
+            };
             let ok = match checked.reason {
                 Some(r) => Enablement::Disabled(r.into()),
                 None => Enablement::Enabled,
             };
-            (self.preview_command(&env), ok)
+            (self.preview_command(&env), ok, guides)
         };
+        if let Some(g) = guides {
+            self.guides = g;
+        }
         self.ok = ok;
         self.refresh_manipulators(cx);
         if self.manips.dragging().is_some() {
@@ -1162,6 +1190,11 @@ impl Tool for GenericFeatureTool {
             None => Enablement::Enabled,
         };
         let computing = matches!(state, PreviewState::Pending | PreviewState::Computing);
+        let notes: Vec<String> = self
+            .guides
+            .as_ref()
+            .map(|(_, g)| g.notes.clone())
+            .unwrap_or_default();
         let mut fields = FieldsUi {
             schema: self.schema,
             values: &mut self.values,
@@ -1177,6 +1210,9 @@ impl Tool for GenericFeatureTool {
             .ok_enabled(ok)
             .show_inside(ui, |ui| {
                 fields.all(ui);
+                for n in &notes {
+                    ui.label(egui::RichText::new(n.as_str()).small());
+                }
                 if computing {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -1230,6 +1266,17 @@ impl Tool for GenericFeatureTool {
     fn overlay(&mut self, out: &mut amg_render::OverlayList, cx: &ToolCx<'_>) {
         if let Some(cam) = cx.camera() {
             self.manips.draw(out, cam);
+        }
+        if let Some((_, g)) = &self.guides {
+            let style = amg_render::LineStyle {
+                width_px: 1.5,
+                color: GUIDE_COLOR,
+                dash: Some((6.0, 4.0)),
+                depth: amg_render::DepthMode::AlwaysOnTop,
+            };
+            for (a, b) in &g.lines {
+                out.polyline(&[*a, *b], style, None);
+            }
         }
         if !self.shows_profiles() {
             return;

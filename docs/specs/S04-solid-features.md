@@ -673,7 +673,7 @@ note §5.2 checked by at least one edit-and-resolve test per feature.
 | SOL-08 | Pattern (rectangular, circular; bodies and features; suppressed instances; identical compute) + mirror (bodies new/join, features) on `SolidTool` and `mirrored` (R-S04-6) | SOL-01, SOL-02, CON-03, BREP-14 | P0 | Done | 1. 3×4 rectangular and 6-instance circular body patterns (incl. symmetric and 2 suppressed instances): body count and total volume exact. 2. A 10×10 feature pattern of a Ø3 cut-extrude in a 100×100×5 plate: analytic volume within 1e-9 relative, **one** boolean call (kernel call counter), instances share TShapes (`Shape::transformed` only), full recompute < 300 ms (`budget/sol-pattern-100`). 3. Mirror of a body and of an extrude boss: mirrored volume equal, BRepCheck valid (orientation). 4. TNP-17 and TNP-18 meet their `expect`. |
 | SOL-09 | Move/copy (free, translate, rotate, point-to-point), align, offset face (R-S04-5), replace face, delete face (heal / remove), press-pull dispatch | SOL-01, BREP-07, BREP-16, CON-03 | P0 | Done | 1. Move keeps names: a fillet ref on a moved body resolves `Exact`; a copy is a new body named `instanced(self, slot)`. 2. Align face-to-face makes the faces coplanar within 1e-9 mm. 3. Offset of a box top by +2 mm changes the height by 2 within 1e-9; a cylinder face +1 mm changes the radius by 1 within 1e-9. 4. Replace face onto an offset plane matches the analytic volume. 5. Delete of a fillet face with heal gives the pre-fillet volume within 1e-6; without heal gives an open body with the expected free edges. 6. `dispatch` maps a face, an edge and a profile selection to `solid.offset_face`, `solid.fillet` and `solid.extrude`. |
 | SOL-10 | Sweep: path (chain), guide rail (none/scale/stretch), guide surface (R-S04-7), distance, taper, twist, orientation | SOL-01, BREP-15, CON-03 | P1 | Done | 1. Circle swept along a line and along an arc within 1e-6 of the analytic volume; along a 3D spline within 0.1 % of the reference. 2. Twist 90° and taper 5° match reference volumes within 1e-4 relative. 3. Guide-rail scale vs stretch give the reference volumes; a guide-surface sweep stays normal to the surface (sampled angle < 0.1°). 4. Distance 0.5 gives half the length (volume within 1e-6). 5. A self-intersecting sweep fails with a clean error. 6. Lateral faces of a multi-edge path have the naming-note names (`Split{self, i, m}` or spine tags). |
-| SOL-11 | Loft feature + dialog (profiles, rails, centerline, end conditions, point mapping) on the S20 loft builder (`robust::loft::build`), not raw `ThruSections`; live correspondence lines from `loft::prepare`; `LoftDiagnostics` in the dialog | SOL-01, KH-08, KH-18, SK-06 | P1 | Todo | 1. ≥ 98 % success on the loft corpus (KH-05) driven through `solid.loft` (matches KH-18 Done-when 1). 2. Preview uses `RetryPolicy::interactive()`; correspondence lines come from `prepare` in < 20 ms on corpus median. 3. Warnings (`HighTwist`, `CrossingCorrespondence`) appear as feature warnings. 4. TNP-X4 meets its `expect`. |
+| SOL-11 | Loft feature + dialog (profiles, rails, centerline, end conditions, point mapping) on the S20 loft builder (`robust::loft::build`), not raw `ThruSections`; live correspondence lines from `loft::prepare`; `LoftDiagnostics` in the dialog | SOL-01, KH-08, KH-18, SK-06 | P1 | Review | 1. ≥ 98 % success on the loft corpus (KH-05) driven through `solid.loft` (matches KH-18 Done-when 1). 2. Preview uses `RetryPolicy::interactive()`; correspondence lines come from `prepare` in < 20 ms on corpus median. 3. Warnings (`HighTwist`, `CrossingCorrespondence`) appear as feature warnings. 4. TNP-X4 meets its `expect`. |
 | SOL-12 | Hole: placements (sketch points, on face with two edge distances, at point), types (simple, counterbore, countersink), tap types (simple, clearance, tapped, taper tapped), drill point, extents; ISO metric coarse + fine table (`standards`); cosmetic threads (`cosmetic_threads`) and modeled tapped threads via the BREP-11 helper | SOL-02, BREP-11 | P1 | Todo | 1. Golden cases for every hole type × {simple, clearance, tapped} × {flat, 118°}, on distance, to-object and all extents, within 1e-9 relative (analytic). 2. Holes at 3 sketch points; deleting point 1 keeps the names of the others (TNP-X5 meets its `expect`). 3. The ISO metric table covers ISO 261 M1.6–M64 coarse and fine; the test recomputes D1, D2, d3 from ISO 68-1 within 1e-3 mm and checks tap drills and ISO 273 clearances against the source table. 4. A modeled M6 tapped hole is valid and its minor diameter measures 4.917 ± 1e-3 mm. 5. `cosmetic_threads` lists a tapped hole with its size and length. 6. `clearance` = 0.2 on an M6 clearance hole and a modeled thread enlarges the hole radius / thread diameters by exactly 0.2 mm (measured); a parameter-driven `clearance` recomputes; default 0 reproduces pure ISO values (QUESTIONS #53). |
 | SOL-13 | Rib and web: open sketch curves, thickness and side, depth to next or distance, normal-to-sketch and parallel-to-sketch modes (parallel: lines only), curve ends extended to the body | SOL-18, CON-03 | P1 | Todo | 1. A straight rib between two walls of a U-channel fills to the floor (to next): analytic volume within 1e-9. 2. A curved rib in normal mode, 2 mm thick, matches the reference within 1e-6. 3. A web of 3 crossing lines gives one fused body with the expected face count. 4. Parallel mode with an arc fails with a clear `Invalid` error. |
 | SOL-14 | Boundary fill: tools (bodies, planes, faces), cell enumeration (`split` of all tools), cell selection by fingerprint (`CellRef`), `OpTarget`, remove tools | SOL-07 | P1 | Todo | 1. Three intersecting cylinders give the expected cell count; filling the common cell gives the analytic Steinmetz volume within 1e-6. 2. A cell selection survives a 10 % tool dimension edit (fingerprint match, warning only above the naming thresholds). 3. A cell that no longer exists gives a clear error. |
@@ -2176,7 +2176,157 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
 ### 2026-11-29 - Owner decision (SOL-10 sweep taper)
 - The owner wants the sweep taper to behave like Fusion's. Fusion's documentation only says "taper angle"; it does not say whether the profile is scaled or offset, nor what happens to holes. SOL-10's linear scale about the path stays, and SOL-10 is Done. New WP **SOL-31** (P2) compares it with Fusion reference sweeps the owner exports and changes the law if they differ.
 
+### 2026-11-30 - SOL-11 loft feature and dialog on S20's builder (lane A)
+- **Landed** (`amg_features::solid::loft`): `solid.loft` v1 with the Interfaces' types (`Loft`,
+  `LoftSection`, `LoftEnd`, `LoftGuide`, `LoftMapPoint`), `register_tool!`, the dialog
+  registration (`loft/dialog.rs`, SOLID ▸ CREATE, order 35, not pinned, icon `solid-loft`) and
+  a live-guide registration. Modules: `section` (inputs → S20 sections and guides), `naming`,
+  `dialog`, `harness` (public corpus entry point). New public items are listed under Interface
+  changes.
+- **Behaviour.**
+  - Kernel: `amg_brep::robust::loft::build` only (own skin builder → `ThruSections` →
+    `MakePipeShell`, Gordon patches for rails), never raw `ThruSections`. Full compute uses
+    `RetryPolicy::recompute()`; preview uses `RetryPolicy::interactive()` with BRepCheck off
+    (`loft_policy`).
+  - Sections, in order, one per pick:
+    - a sketch profile (its region's outer loop);
+    - a body face (planar or not; its outer wire);
+    - a sketch curve chain (the pick grown over curves where exactly two meet);
+    - a body edge chain (grown through vertices with exactly two edges, so a wire body gives
+      its whole wire);
+    - a sketch point or vertex, first or last only.
+
+    Holes of a profile or face are ignored with a warning. `LoftSection::more` holds chain
+    curves that chain selection does not reach. Rails and the centerline are one connected
+    curve each, built from sketch curves or edges. The centerline uses
+    `CENTERLINE_PER_GAP = 1` intermediate section per gap (the corpus value).
+  - End conditions apply to the first and last section of an open loft. `validate` rejects
+    them on middle sections and on closed lofts.
+    - Direction: an angle below 90° and a weight.
+    - Tangent / Smooth: G1/G2 to the one body face that borders the section, excluding the
+      section's own face and planar faces holding the whole section. Examples: a cylinder's
+      end face → its side; a sheet's boundary edges → the sheet. Zero or several candidates
+      is an error.
+    - Point tangent: point sections only. The normal points from the neighbour's centre to
+      the apex.
+  - Mapping points map to S20 `MapPoint`s. The dialog keeps them, and extra chain curves,
+    from the edited feature while the sections are unchanged.
+  - Open sections give a surface body (new body only). Closed sections go through
+    `apply_body_op` (new body, join, cut, intersect, new component).
+  - Warnings: `HighTwist`, `CrossingCorrespondence`, `Approximated` and `NonPlanarCap` become
+    feature warnings (`warning_message`; sections numbered from 1) whose entities are the
+    sections of the gap. A fallback engine adds one more warning.
+  - Failures:
+    - section problems, `RailMiss` and guide errors are `InvalidValue` errors with S20's hint
+      and the section / rail highlighted;
+    - `AllEnginesFailed` is a `Kernel` error that names the warnings and self-interference
+      and highlights `offending_section`.
+  - Live correspondence: `Loft::correspondence` runs S20 `prepare` alone. Through
+    `dialog::GuideRegistration`, the generic dialog draws the lines in the viewport and lists
+    "Twist i → j: x°" and the warnings under the fields (S11 framework change, see S11
+    Interface changes).
+  - Naming (naming note §5.2): `Lateral#k` from the source of section 0's curve that prepared
+    segment `k` lies on; `LoftCap#0` / `LoftCap#1` from the first / last section's cap source.
+    - Lateral sources: sketch curve, body edge name, or `Sel(r)`.
+    - Cap sources: `Region(p)`, `Sel(r)`, or `Profile { sketch, curves }` for a curve chain.
+
+    S20's history relates no section edge to a face (KH-08 leftover), so every edge of a
+    lateral face is matched geometrically to the guide-free prepared segment its midpoint
+    lies on (closest point within 1e-3 · (1 + diagonal)), and the face takes the most common
+    column. Caps come from the builder's roles. Faces that match nothing get a role-only
+    `LoftFace#n` (not seen in the tests).
+- **Done-when evidence** (`crates/amg-features/tests/solid_loft.rs` + `solid_loft/occt.rs`,
+  16 tests, 1 ignored; `crates/amg-ui/tests/solid_loft.rs`; goldens
+  `tests/golden/solid/sol11_{ruled_frustum,square_to_circle}.toml`; OCCT 8.0.1):
+  1. Met. `sol11_full_loft_corpus_through_the_feature` (ignored; run explicitly) drives the
+     whole S20 loft corpus through `solid.loft`. Each case's sections, rails and centerline
+     become bodies of a design, referenced like user picks (`loft::harness::run_loft`). The
+     results are judged exactly like KH-08's `builder` strategy (new
+     `harness::run_loft_with`).
+     - 160 / 162 = **98.8 %** of the cases expecting success, the same as KH-18. Clean
+       failures 2 / 2.
+     - Not passing: `loft_random_stack-0019` (self-intersects with every engine, as for the
+       builder) and the excepted `circle-3-arcs-to-4-arcs` volume (2.4e-5).
+     - Engines: own 153, `ThruSections` 6, `MakePipeShell` 1.
+     - 0 cases lost against the builder baseline. 164 cases in 114 s.
+
+     `golden_sol11_loft_corpus_smoke_through_the_feature` runs on every test run: 32 / 33 smoke
+     cases (only the volume exception fails), 0 lost.
+  2. Met.
+     - `dw2_previews_use_the_interactive_policy_without_brepcheck`: the preview policy is
+       `interactive()` (deadline, attempts) with BRepCheck off.
+     - A preview compute builds the square → circle loft with the own engine.
+     - Correspondence through the feature (sections resolved + `prepare`) over the 162 corpus
+       cases: median **1.48 ms**, p90 4.90 ms, max 8.89 ms (budget 20 ms). Smoke subset:
+       median 1.18 ms, asserted below 20 ms on every run.
+     - In the app (`amg-ui` test): picking a square and a circle shows 4 correspondence lines
+       and the twist read-out; the preview arrives and OK adds one `solid.loft`.
+  3. Met. `dw3_high_twist_and_crossing_correspondence_are_feature_warnings`: two 20 mm
+     squares 40 mm apart, with a mapping of corner 0 to a third of the way round (≈ 120°).
+     - Health is `Warning` with "Sections 1 and 2 twist by …" (both sections as entities) and
+       "Correspondence lines … cross". The solid is still valid.
+     - The dialog guides list the same.
+     - Without the mapping: no warning.
+  4. Met. `dw4_tnp_x4_fillet_on_a_lateral_cap_edge_after_square_to_pentagon`: a square →
+     circle loft and a fillet on the edge between `Lateral#2` and `LoftCap#0`.
+     - The square's bottom line is replaced by two lines through a new corner (a pentagon),
+       and the loft re-picks the region.
+     - The loft gets `Lateral#0..4` and the fillet resolves with **Warning
+       (`FingerprintOnly`)**. `Lateral#2` now comes from a different line, so the name no
+       longer matches: the "Error NotFound or Warning" of the note.
+- **Other tests.**
+  - Ruled square frustum: volume 7000 exact (rel 1e-9), 6 faces.
+  - Circle → sketch point ruled cone: π r² h / 3 within 1e-6.
+  - Square → circle: 6 faces; `Lateral#0..3` come one each from the 4 sketch lines;
+    `LoftCap#0/1`; no warning.
+  - Tangent end from a cylinder's top face: own engine, no warning. A direction end also
+    computes.
+  - Coincident sections fail with "section 2: …" and highlight that profile.
+  - A join onto a plate works.
+  - Dialog round trips, conditions and labels; data serde (old files without the additive
+    fields read with defaults); `validate`.
+- **Deviations.**
+  - `LoftSection::more` is additive to the Interfaces, for edge chains on solids, where every
+    vertex has three edges.
+  - Lateral names are matched geometrically, because the builder's history does not relate
+    section edges to faces. A lateral face split by a rail's C0 knots gives several faces with
+    one name (dedup `Split` hints).
+  - Tangent / Smooth continue one adjacent face. A section bordered by several faces (a box's
+    top face) is an error; that needs a multi-face field in S20.
+  - The centerline uses 1 intermediate section per gap, fixed (no field).
+  - Point mapping has no dialog widget yet: mapping points are kept from the edited feature.
+  - The dialog computes the guides synchronously on the UI thread (S20 `prepare`, median
+    1.5 ms, max 8.9 ms on the corpus).
+  - `cargo fmt --all --check` still fails with os error 206 on this machine (as KH-06 noted).
+    `cargo fmt -p` for the three touched crates and `rustfmt --check` over every workspace
+    `.rs` file are clean.
+- **Interface changes elsewhere** (all additive):
+  - S20: `amg-brep` `harness::run_loft_with`;
+  - S11: the generic dialog's guide hook and the `SOLID_LOFT` icon;
+  - S04: `amg_features::dialog` guides, `sweep::path` crate-visible.
+
+  No new dependency.
+- **Leftovers.**
+  - A point-mapping widget (drag a correspondence line's end along its section; UI-06).
+  - Tangent / Smooth to several adjacent faces (S20 multi-face `FaceField`).
+  - Draw `centerline_skin_sections` and rail crossings in the dialog.
+  - Occurrence-path (`InContext`) section picks.
+  - Lateral names from builder history once S20 records section-edge → face history.
+
 ## Interface changes
 
 ### 2026-11-30: UI-26 (lane D, S11) - additive change in `amg_features::dialog`
 - `FieldSpec` gains `drag_range: Option<DragRange>`: the values a drag-to-change on an expression field may reach (canonical units; `integer` for counts). Set for the pattern counts and path start, the fillet / chamfer radii and distances, shell and thicken thickness, the scale factors and (S05) the construction path fraction. Schema consumers that only read fields need no change; feature validation is unchanged.
+
+### 2026-11-30: SOL-11 (lane A) - additive changes for the loft dialog
+- `amg_features::dialog` (S04-owned, consumed by S11): `DialogGuides { lines, points, notes }`,
+  `GuideRegistration { kind, guides }` (inventory) and `guides(kind)`. A feature kind may
+  register live viewport guides for its open dialog; `solid.loft` registers its correspondence
+  lines and twist read-out. Existing registrations need no change.
+- `amg_features::solid::sweep::path` is `pub(crate)` (was private) so the loft reuses its curve
+  resolution (`Seg`, `Chain`, `resolve_curves`). No behaviour change.
+- Loft data: `LoftSection` gains `more: Vec<EntityRef>` (serde default, skipped when empty):
+  further curves of a chain section that chain selection does not reach. The other Interfaces
+  types are as specified; `LoftSection::of`, `Loft::through`, `Loft::correspondence`,
+  `Loft::compute_classified`, `loft::{loft_policy, warning_message, CENTERLINE_PER_GAP}` and
+  `loft::harness::{run_loft, correspondence, LoftRun, LoftRunError}` are new public items.
