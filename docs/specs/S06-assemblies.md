@@ -938,3 +938,7 @@ owning agent; all additive except where marked):
   `Registrar::position_guard`; the timeline's marker, reorder and edit go through it while moves
   are pending) and `AppCx::set_placement_overlay`. No change to `amg-doc` or `amg-features`.
 Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs".
+
+### 2026-11-30 - UI-24 command icons (S11, lane D)
+
+- `amg-ui::assembly` registers `icons::cmd::ASSEMBLY_SET`; the 11 commands and the two timeline infos use their own `icons::cmd::ASSEMBLY_*` pictograms (browser markers keep `icon_ids`; no behaviour change).

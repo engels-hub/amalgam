@@ -85,10 +85,11 @@ pub fn group_of(meta: &CommandMeta) -> GroupId {
     )))
 }
 
-/// The icon id of a registration: its own SVG under `feature.<kind>`, else [`FALLBACK_ICON`].
+/// The icon id of a registration: its own SVG under `feature.<kind>`, else the framework's
+/// pictogram of the kind (UI-24, [`crate::icons::cmd::FEATURE_SET`]), else [`FALLBACK_ICON`].
 pub fn icon_of(kind: &str, meta: &CommandMeta) -> IconId {
     if meta.icon_svg.is_empty() {
-        FALLBACK_ICON
+        crate::icons::icon_for(crate::icons::cmd::FEATURE_SET, kind).unwrap_or(FALLBACK_ICON)
     } else {
         IconId(intern(format!("{COMMAND_PREFIX}{kind}")))
     }
@@ -157,6 +158,11 @@ pub(crate) fn register_generic(reg: &mut UiRegistry) {
         reg,
         module: MODULE,
     };
+    for &(id, svg) in crate::icons::cmd::FEATURE_SET {
+        if !r.reg.has_icon(id) {
+            r.icon(id, svg);
+        }
+    }
     for d in dialog::registrations() {
         let cmd = command_id(d.kind);
         let icon = icon_of(d.kind, &d.command);

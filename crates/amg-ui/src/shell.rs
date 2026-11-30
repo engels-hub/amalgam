@@ -177,9 +177,8 @@ fn command_button(
     }
     let resp = ui.add_enabled(enablement.is_enabled(), button);
     let resp = match enablement.reason() {
-        Some(reason) => resp.on_disabled_hover_text(reason),
-        None if !def.tooltip.is_empty() => resp.on_hover_text(def.tooltip.as_ref()),
-        None => resp,
+        Some(reason) => resp.on_disabled_hover_text(def.hover_text(reason)),
+        None => resp.on_hover_text(def.hover_text(&def.tooltip)),
     };
     resp.clicked()
 }
@@ -312,7 +311,7 @@ fn app_bar(app: &mut AmalgamApp, ui: &mut egui::Ui) {
         if ui
             .add_enabled(
                 can_undo,
-                crate::icons::button(ui, crate::icons::ids::UNDO, "Undo", can_undo),
+                crate::icons::button(ui, crate::icons::cmd::EDIT_UNDO, "Undo", can_undo),
             )
             .on_hover_text(undo_tip)
             .on_disabled_hover_text("Nothing to undo")
@@ -323,7 +322,7 @@ fn app_bar(app: &mut AmalgamApp, ui: &mut egui::Ui) {
         if ui
             .add_enabled(
                 can_redo,
-                crate::icons::button(ui, crate::icons::ids::REDO, "Redo", can_redo),
+                crate::icons::button(ui, crate::icons::cmd::EDIT_REDO, "Redo", can_redo),
             )
             .on_hover_text(redo_tip)
             .on_disabled_hover_text("Nothing to redo")

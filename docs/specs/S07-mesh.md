@@ -1787,3 +1787,7 @@ Code: `crates/amg-features/src/mesh/` (`mod.rs`, `base.rs` OutputMode + input/em
 
 ### 2026-11-30: UI-26 (lane D, S11) - additive change
 - `amg_ui::mesh::ops`: the expression fields declare drag limits (the ranges the mesh features accept); counts use the shared `IntField` drag. Typed values behave as before.
+
+### 2026-11-30 - UI-24 command icons (S11, lane D)
+
+- `amg-ui::mesh` registers `icons::cmd::MESH_SET`; `MeshOp::icon()` and Mesh Analysis return `icons::cmd::MESH_*` (one pictogram per op; no behaviour change).

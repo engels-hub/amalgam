@@ -183,7 +183,7 @@ fn marking_menu_wedges_draw_their_icon() {
     h.drive_until_idle();
     assert!(h.app().marking_menu().is_some());
     // The framework's default W wedge is Undo.
-    assert!(drawn(&mut h, ids::UNDO), "undo wedge icon");
+    assert!(drawn(&mut h, icons::cmd::EDIT_UNDO), "undo wedge icon");
     assert!(
         h.kittest().query_all_by_label("Undo").count() >= 1,
         "the wedge label stays"
@@ -237,7 +237,7 @@ fn rasterising_happens_only_on_a_scale_change() {
     let n3 = cache(&mut h).raster_count();
     assert!(n3 > n2);
     // The first toolbar button (Insert Mesh, MESH-32): later ones can be off the 640 pt window.
-    assert!(drawn(&mut h, ids::IMPORT));
+    assert!(drawn(&mut h, icons::cmd::IO_INSERT_MESH));
 }
 
 #[test]
@@ -279,7 +279,12 @@ fn rasterising_every_icon_cold_is_fast() {
     let reg = UiRegistry::build();
     let ctx = egui::Context::default();
     let cache = IconCache::new(&reg);
-    let ids: Vec<IconId> = icons::BUILTIN.iter().map(|(i, _)| *i).collect();
+    // UI-24: the command pictograms are part of the cold start too.
+    let ids: Vec<IconId> = icons::BUILTIN
+        .iter()
+        .chain(icons::cmd::ALL_SETS.iter().flat_map(|s| s.iter()))
+        .map(|(i, _)| *i)
+        .collect();
     let t = Instant::now();
     for id in &ids {
         assert!(

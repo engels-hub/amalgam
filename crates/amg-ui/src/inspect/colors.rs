@@ -131,7 +131,7 @@ pub(crate) fn register(r: &mut Registrar<'_>) {
             "display component colors",
             "assembly",
         ])
-        .with_icon(crate::icons::ids::COMPONENT)
+        .with_icon(crate::icons::cmd::INSPECT_COMPONENT_COLORS)
         .with_shortcut("Shift+N")
         .with_enabler(Enabler::When(enabled))
         .placed(Placement::Toolbar {

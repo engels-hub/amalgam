@@ -1375,3 +1375,7 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
 
 ### 2026-11-30: UI-26 (lane D, S11) - additive change
 - `amg_ui::am`: Move/Rotate and Overhang Settings use `widgets::NumberField`; Edit Machine's text fields are `widgets::NumberText` (drag or type). Typed values behave as before.
+
+### 2026-11-30 - UI-24 command icons (S11, lane D)
+
+- `amg-ui::am` registers `icons::cmd::AM_SET`; the `Cmd::icon` fields of the 15 Manufacture commands use `icons::cmd::AM_*` (Edit Machine and Send to Slicer no longer share the printer glyph; browser nodes unchanged; no behaviour change).

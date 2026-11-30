@@ -59,6 +59,7 @@ inventory::submit! { UiModule { id: "params", register } }
 
 /// Registers the module's command.
 pub fn register(r: &mut Registrar<'_>) {
+    crate::icons::register_set(r, crate::icons::cmd::PARAMS_SET);
     let placed = |group| Placement::Toolbar {
         group: GroupId(group),
         pinned: false,
@@ -66,7 +67,7 @@ pub fn register(r: &mut Registrar<'_>) {
     };
     r.command(
         CommandDef::new(PARAMETERS_CMD.0, "Change Parameters", CmdAction::Run(open))
-            .with_icon(crate::icons::ids::ADJUSTMENTS)
+            .with_icon(crate::icons::cmd::PARAMS_SHOW)
             .with_tooltip("Edit the user and model parameters of the design")
             .with_keywords(&["parameters", "variables", "expressions", "dimensions"])
             .placed(placed("design.solid.modify"))

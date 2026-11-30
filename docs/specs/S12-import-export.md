@@ -1525,3 +1525,7 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
 
 ### 2026-11-30: UI-26 (lane D, S11) - additive change
 - `amg_ui::io::export`: the custom refinement deviations use `widgets::NumberField`. Typed values behave as before.
+
+### 2026-11-30 - UI-24 command icons (S11, lane D)
+
+- `amg-ui::io` registers `icons::cmd::IO_SET`; Insert Mesh and Export use `icons::cmd::{IO_INSERT_MESH, IO_EXPORT}` (no behaviour change).

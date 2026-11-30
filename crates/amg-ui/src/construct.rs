@@ -36,7 +36,6 @@ use crate::app::{AppCx, CmdEnv, CommitBatch};
 use crate::browser::{BrowserAnchor, BrowserNode, BrowserProvider, NodeKey, visibility};
 use crate::command::{CmdAction, CmdId, CommandDef, Placement};
 use crate::feature_dialog::{self, GenericFeatureTool};
-use crate::icons::ids;
 use crate::layer::{DocLayer, DocLayerDef, LayerOut};
 use crate::module::{GroupId, IconId, Registrar, UiModule};
 use crate::pick::PickTarget;
@@ -201,12 +200,13 @@ pub fn command(id: CmdId) -> Option<&'static ConstructCommand> {
     COMMANDS.iter().find(|c| c.id == id)
 }
 
-fn icon_of(kind: &str) -> IconId {
-    match kind {
-        PLANE_KIND => ids::RECT_3PT,
-        AXIS_KIND => ids::ORIGIN,
-        _ => ids::POINT,
-    }
+/// The command's own pictogram (UI-24), else the generic one of its kind.
+fn icon_of(c: &ConstructCommand) -> IconId {
+    crate::icons::icon_for(crate::icons::cmd::CONSTRUCT_SET, c.id.0).unwrap_or(match c.kind {
+        PLANE_KIND => crate::icons::cmd::CONSTRUCT_PLANE,
+        AXIS_KIND => crate::icons::cmd::CONSTRUCT_AXIS,
+        _ => crate::icons::cmd::CONSTRUCT_POINT,
+    })
 }
 
 /// The `StartTool` factory of every construction command: the dialog of its kind on its
@@ -237,6 +237,7 @@ fn start(init: &ToolInit<'_>) -> Box<dyn Tool> {
 
 /// Registers the commands, the display layer and the browser row menu.
 pub fn register(r: &mut Registrar<'_>) {
+    crate::icons::register_set(r, crate::icons::cmd::CONSTRUCT_SET);
     for (order, c) in (0..).zip(&COMMANDS) {
         let label = schema::variant(c.kind, c.variant).map_or(c.id.0, |v| v.label);
         let place = |group| Placement::Toolbar {
@@ -247,7 +248,7 @@ pub fn register(r: &mut Registrar<'_>) {
         };
         r.command(
             CommandDef::new(c.id.0, label, CmdAction::StartTool(start))
-                .with_icon(icon_of(c.kind))
+                .with_icon(icon_of(c))
                 .with_tooltip(label)
                 .with_keywords(c.keywords)
                 .placed(place("design.solid.construct"))
