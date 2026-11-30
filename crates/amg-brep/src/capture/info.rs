@@ -69,12 +69,14 @@ impl FailureClass {
         }
     }
 
-    /// The class a `LocalOpFailed` message from KH-03's fillet chain starts with
+    /// The class a `LocalOpFailed` message from KH-03's fillet chain or KH-06's loft
+    /// preprocessing ([`crate::robust::loft::LoftError::to_kernel_error`]) starts with
     /// (`"RadiusTooLarge: …"`, [`crate::robust::fillet::FilletFailure::to_kernel_error`]); `None`
     /// for any other message (OCCT's own start with `contour`, `a corner`, `NotDone`, ...).
     pub fn tagged(message: &str) -> Option<FailureClass> {
-        const TAGGED: [FailureClass; 10] = [
+        const TAGGED: [FailureClass; 11] = [
             FailureClass::InvalidInput,
+            FailureClass::SectionPreprocess,
             FailureClass::SelfInterference,
             FailureClass::RadiusTooLarge,
             FailureClass::VertexBlend,

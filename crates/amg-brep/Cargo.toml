@@ -86,6 +86,11 @@ required-features = ["occt"]
 name = "capture"
 harness = false
 
+# S20 KH-06: loft section preprocessing (pure Rust; budget 5 ms for 6 sections x 32 segments).
+[[bench]]
+name = "loft_prepare"
+harness = false
+
 [[bench]]
 name = "brep_io"
 harness = false

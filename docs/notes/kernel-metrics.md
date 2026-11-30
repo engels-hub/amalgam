@@ -571,3 +571,84 @@ machine): `robust` (`fillet`) now matches `robust-direct` (`chain_only`): cube-4
 4.87 vs 4.99 ms (raw 2.73, raw+gate 4.75), cube-12-edges 14.2 vs 16.2 ms (raw 6.74), inside each
 other's noise. `fast-path` (`analytic_only`, the fast path alone) on cube-4-vertical: 12.4 ms;
 that cost is now paid only where `MakeFillet` failed.
+
+## 2026-11-30 — KH-06: loft section preprocessing (`robust::loft::prepare`), before/after
+
+Source: `kernel_corpus::full_loft_corpus` (OCCT 8.0.1, `--features occt`, 4 workers), which since
+KH-06 also runs the strategy `prepared`: `robust::loft::prepare` on the sections, then raw
+`ThruSections` on the prepared wires. This stubs KH-08's builder with OCCT, so failures that
+remain are surface, sewing or validity failures of `ThruSections`.
+
+The stub (`corpus::loft::to_prepared`) needed two adjustments:
+- A prepared segment that lies on the curve of one input edge is rebuilt on that edge's own
+  curve (line, circle, ellipse, B-spline) over the matching parameter range. Only merged chains
+  stay B-splines. Converting the circle and ellipse edges of a stack to their exact rational
+  B-spline copies alone, with no other change, already made `ThruSections` fail (`NotDone`) on
+  4 of 4 probed random stacks.
+- The merged form (tangent chains joined into one curve) is tried first. When `ThruSections`
+  returns an error on it, the stub uses the unmerged preparation. Without merging, 5
+  tangent-chain cases broke G1 (up to 0.10 rad). With merging only, 13 random stacks gave
+  `NotDone`.
+
+| set | cases | valid Ok / expecting success | clean failures / expecting one | invalid Ok | crashes | timeouts | p50 ms | p95 ms |
+|---|---|---|---|---|---|---|---|---|
+| all, raw | 164 | 146 / 162 (90.1 %) | 1 / 2 | 14 | 0 | 0 | 4.90 | 296.16 |
+| all, pipe_shell | 164 | 111 / 162 (68.5 %) | 2 / 2 | 43 | 0 | 4 | 8.57 | 662.77 |
+| all, prepared | 164 | 148 / 162 (91.4 %) | 2 / 2 | 14 | 0 | 0 | 2.89 | 26.38 |
+| `orientation`, prepared | 23 | 22 / 23 (95.7 %) | 0 / 0 | 1 | 0 | 0 | 14.22 | 36.94 |
+| `start_vertex`, prepared | 47 | 46 / 47 (97.9 %) | 0 / 0 | 1 | 0 | 0 | 10.40 | 31.50 |
+| `edge_count`, prepared | 49 | 48 / 49 (98.0 %) | 0 / 0 | 1 | 0 | 0 | 9.37 | 31.50 |
+| `tangent_chain`, prepared | 79 | 76 / 79 (96.2 %) | 0 / 0 | 3 | 0 | 0 | 4.52 | 31.49 |
+| `point_section`, prepared | 19 | 19 / 19 (100.0 %) | 0 / 0 | 0 | 0 | 0 | 1.75 | 7.54 |
+| `coincident`, prepared | 3 | 2 / 2 (100.0 %) | 1 / 1 | 0 | 0 | 0 | 1.60 | 1.85 |
+| `open_closed`, prepared | 1 | 0 / 0 (100.0 %) | 1 / 1 | 0 | 0 | 0 | 0.00 | 0.00 |
+
+(The raw and pipe_shell rows are this run's; their passing sets equal `loft-baseline.toml`.
+The p50/p95 of `prepared` time only the `ThruSections` op. The rewrite before it, which runs
+`prepare`, builds the wires and makes the trial loft of the merged form, took p50 5.2 ms, p95
+25.1 ms and at most 46.3 ms.)
+
+Failure taxonomy (KH-06 Done-when 1: zero `preprocessing:*` failures for `prepared`):
+
+| class | stage | raw | pipe_shell | prepared |
+|---|---|---|---|---|
+| `preprocessing:coincident` | preprocessing | 1 | 0 | 0 |
+| `preprocessing:orientation` | preprocessing | 0 | 17 | 0 |
+| `preprocessing:edge_count` | preprocessing | 3 | 13 | 0 |
+| `preprocessing:start_vertex` | preprocessing | 0 | 1 | 0 |
+| `preprocessing:point_section` | preprocessing | 0 | 8 | 0 |
+| `surface` | surface | 13 | 12 | 13 |
+| `validity` | validity | 0 | 0 | 1 |
+
+For `prepared`, a failure is labelled with the case's hazard only when `prepare` itself
+reported it. A failure of `ThruSections` on prepared wires gets its observed stage. What fails:
+- the 11 rail cases and 2 centerline cases, as with raw (KH-18);
+- `loft_random_stack-0021`: an invalid `Ok` (`InvalidPointOnCurve`) on both the merged and the
+  unmerged preparation. Raw passes this case. It is tagged `orientation`, `edge_count`,
+  `start_vertex` and `tangent_chain`, so the strict count of hazard-tagged `prepared` failures
+  is 1.
+
+Fixed against raw: the 3 mixed-segment `NotDone`s (`loft_random_stack-0007`, `-0009`, `-0030`)
+and `handmade/coincident-sections`, which is now a classified `SectionPreprocess` failure and
+not an open shell. Both clean-failure cases now report the expected class (2 of 2
+`class_matches`; raw had 0 of 2).
+
+Accuracy of the valid `prepared` results:
+- largest section deviation 1.1e-7 mm;
+- volume deviation where an exact oracle exists: p50 2.7e-15, max 3.5e-3 (the Pappus cases,
+  slack 5e-3);
+- the 17 `g1` cases have no smooth lateral edge left: merged chains give one lateral face per
+  chain.
+
+**Tangent-merge threshold (S20 Open question 5, `loft_corpus_joint_angles`).** The corpus has 2827
+section joints. 1316 of them are G1 to within 2.1e-14 rad, and the smallest corner is 0.162 rad.
+Nothing lies between 1e-12 and 1e-3 rad. `MERGE_ANGLE` stays at the design note's 1e-6 rad
+(`1e3 × Tolerance::angular`). The corpus has no DXF-imported sketches; the looser 1e-4 rad
+suggested for those is still unmeasured.
+
+**Speed** (Done-when 4, `benches/loft_prepare.rs`, release, on a machine shared with another
+build):
+- `budget/loft-prepare-6x32`: 6 irregular 32-gons, median 1.65 ms (budget 5 ms);
+- `loft-prepare/6x32-mixed`: every other section a circle of 32 arcs (merged, free seams),
+  median 3.86 ms;
+- `loft_prepare::prepare_is_fast_enough` at the test profile (opt-level 1): median 1.8–2.9 ms.

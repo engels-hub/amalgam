@@ -5,7 +5,9 @@
 //! sections (and a centerline or rails) without a kernel, so tags, hazards and the expectation
 //! are known when the corpus is loaded, and [`LoftGenCase::build`] builds the wires on a kernel.
 //! A loft case's op is always the raw [`KernelOp::ThruSections`]; the `pipe_shell` strategy
-//! rewrites it into a multi-section [`KernelOp::Pipe`] ([`to_pipe`]).
+//! rewrites it into a multi-section [`KernelOp::Pipe`] ([`to_pipe`]), the `prepared` strategy
+//! (KH-06) into a `ThruSections` on the sections prepared by `robust::loft::prepare`
+//! ([`to_prepared`]).
 //!
 //! | generator | sections | oracle |
 //! |---|---|---|
@@ -30,13 +32,19 @@
 //! or the result misses a section or a rail), `sewing` (the result is not a closed solid: open
 //! shells, free edges, several solids) or `validity` (BRepCheck problems, the volume outside the
 //! oracle). The observed stage is recorded as well ([`CaseRecord::loft_stage`]).
+//!
+//! The `prepared` strategy (KH-06) is labelled by what failed: a preprocessing error
+//! (`SectionPreprocess`) gets the case's hazard (or `preprocessing:input`), while a failure of
+//! the op on the prepared wires is labelled by its observed stage only, since the sections were
+//! prepared (the KH-05 hypothesis: a failure that stays after preparation is not a preprocessing
+//! failure). A G1 break on a `tangent_chain` case stays `preprocessing:tangent_chain`.
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use amg_core::{Dir3, Plane, Point2, Point3, Tolerance, Vec2, Vec3};
 
 use super::case::{Expect, Prepared};
-use super::harness::{CaseRecord, Verdict};
+use super::harness::{CaseRecord, Strategy, Verdict};
 use super::{int, uniform};
 use crate::capture::{FailureClass, InputRef, KernelOp};
 use crate::error::{KResult, KernelError};
@@ -2070,6 +2078,245 @@ pub fn to_pipe(k: &dyn BrepKernel, p: Prepared) -> KResult<Prepared> {
     })
 }
 
+/// Rewrites a loft case into the `prepared` strategy's op (KH-06): the sections go through
+/// [`crate::robust::loft::prepare`] (a closed loft repeats its first wire last, as in the case
+/// ops; merged tangent chains first, unmerged when OCCT fails on the merged form), each
+/// prepared segment becomes an edge on its input
+/// edge's curve where it lies on one ([`prepared_seg`]; a B-spline otherwise), and the case's
+/// `ThruSections` options run on those wires (KH-08's builder stubbed by OCCT).
+///
+/// # Errors
+/// `InvalidInput { what: "strategy" }` for a non-loft op; the preprocessing error as
+/// [`crate::robust::loft::LoftError::to_kernel_error`] (class `SectionPreprocess`); the
+/// kernel's errors building the wires.
+pub fn to_prepared(k: &dyn BrepKernel, p: Prepared) -> KResult<Prepared> {
+    use crate::robust::loft::{LoftSpec, SectionInput};
+    let KernelOp::ThruSections {
+        wires,
+        sections,
+        opts,
+    } = &p.op
+    else {
+        return Err(KernelError::InvalidInput {
+            what: "strategy",
+            reason: "prepared runs loft cases only".to_owned(),
+            offending: Vec::new(),
+        });
+    };
+    let mut inputs = Vec::with_capacity(sections.len());
+    let mut originals: Vec<Vec<Original>> = Vec::with_capacity(sections.len());
+    let mut used: Vec<usize> = Vec::new();
+    let mut closed = false;
+    for (n, s) in sections.iter().enumerate() {
+        match s {
+            LoftSection::Wire(i) => {
+                if used.first() == Some(i) && n + 1 == sections.len() {
+                    closed = true;
+                    continue;
+                }
+                used.push(*i);
+                let r = wires
+                    .get(*i)
+                    .ok_or_else(|| corpus_error("section index out of range"))?;
+                let w = p
+                    .inputs
+                    .get(r.0 as usize)
+                    .ok_or_else(|| corpus_error("input out of range"))?;
+                inputs.push(SectionInput::Wire(w.clone()));
+                originals.push(originals_of(w));
+            }
+            LoftSection::Point(pt) => {
+                inputs.push(SectionInput::Point(*pt));
+                originals.push(Vec::new());
+            }
+        }
+    }
+    let mut spec = LoftSpec::new(inputs);
+    spec.closed = closed;
+    spec.ruled = opts.ruled;
+    spec.solid = opts.solid;
+    // Merged tangent chains first (one lateral face per chain, G1 by construction). OCCT's
+    // `ThruSections` fails (`NotDone`) on some stacks whose merged chains are rational
+    // B-splines with C0 knots at the joints; then the unmerged preparation is used (KH-06 log).
+    // This stands in for KH-08's engine fallback.
+    let merged = prepared_op(k, &spec, &originals, opts, closed)?;
+    let ctx = amg_jobs::JobCtx::detached();
+    let (op, inputs) = if merged.0.run(k, &merged.1, &ctx).is_ok() {
+        merged
+    } else {
+        spec.merge_tangent_edges = false;
+        prepared_op(k, &spec, &originals, opts, closed).unwrap_or(merged)
+    };
+    Ok(Prepared {
+        op,
+        inputs,
+        expect: p.expect,
+        spine: p.spine,
+        rails: p.rails,
+    })
+}
+
+/// `prepare` on `spec`, then the `ThruSections` op on the prepared wires and those wires.
+fn prepared_op(
+    k: &dyn BrepKernel,
+    spec: &crate::robust::loft::LoftSpec,
+    originals: &[Vec<Original>],
+    opts: &ThruSectionsOpts,
+    closed: bool,
+) -> KResult<(KernelOp, Vec<Shape>)> {
+    use amg_nurbs::skin::Section as Prep;
+    let (prepared, _) = crate::robust::loft::prepare(k, spec, &Tolerance::DEFAULT)
+        .map_err(|e| e.to_kernel_error())?;
+    let mut out_wires = Vec::new();
+    let mut out_sections = Vec::with_capacity(prepared.len() + usize::from(closed));
+    for (s, orig) in prepared.iter().zip(originals) {
+        match s {
+            Prep::Point(pt) => out_sections.push(LoftSection::Point(*pt)),
+            Prep::Chain(chain) => {
+                let segs: Vec<CurveSeg> = chain
+                    .iter()
+                    .zip(900u64..)
+                    .map(|(c, tag)| prepared_seg(c, orig, Tag(tag)))
+                    .collect();
+                out_sections.push(LoftSection::Wire(out_wires.len()));
+                out_wires.push(k.make_wire(&segs, &Tolerance::DEFAULT)?.shape);
+            }
+        }
+    }
+    if closed {
+        out_sections.push(LoftSection::Wire(0));
+    }
+    #[allow(clippy::cast_possible_truncation, reason = "a handful of sections")]
+    let refs = (0..out_wires.len()).map(|i| InputRef(i as u32)).collect();
+    Ok((
+        KernelOp::ThruSections {
+            wires: refs,
+            sections: out_sections,
+            opts: opts.clone(),
+        },
+        out_wires,
+    ))
+}
+
+/// An edge of an input section: its curve and, for B-splines, its exact NURBS.
+type Original = (Curve3, Option<amg_nurbs::NurbsCurve3>);
+
+fn originals_of(w: &Shape) -> Vec<Original> {
+    w.edges()
+        .filter_map(|e| {
+            let (c, _, _) = w.curve(e)?;
+            let n = match &c {
+                Curve3::BSpline(_) => crate::nurbs_conv::edge_to_nurbs(w, e).ok(),
+                _ => None,
+            };
+            Some((c, n))
+        })
+        .collect()
+}
+
+/// The parameter of `p` on `c` and the point of `c` there (`None` for curves without a closed
+/// form here).
+fn on_curve(c: &Original, p: Point3) -> Option<(f64, Point3)> {
+    match &c.0 {
+        Curve3::Line { origin, dir } => {
+            let t = (p - *origin).dot(dir.get());
+            Some((t, *origin + dir.get() * t))
+        }
+        Curve3::Circle { frame, radius } => {
+            let d = p - frame.origin;
+            let t = d.dot(frame.y.get()).atan2(d.dot(frame.x.get()));
+            Some((
+                t,
+                frame.origin + (frame.x.get() * t.cos() + frame.y.get() * t.sin()) * *radius,
+            ))
+        }
+        Curve3::Ellipse {
+            frame,
+            major_radius,
+            minor_radius,
+        } => {
+            let d = p - frame.origin;
+            let t =
+                (d.dot(frame.y.get()) / minor_radius).atan2(d.dot(frame.x.get()) / major_radius);
+            Some((
+                t,
+                frame.origin
+                    + frame.x.get() * (major_radius * t.cos())
+                    + frame.y.get() * (minor_radius * t.sin()),
+            ))
+        }
+        Curve3::BSpline(_) => {
+            let cp = c.1.as_ref()?.closest_point(p, &Tolerance::DEFAULT);
+            Some((cp.t, cp.point))
+        }
+        Curve3::Other => None,
+    }
+}
+
+/// The `prepared` strategy's edge for a prepared segment `c`: when `c` lies on the curve of one
+/// input edge (a whole edge, a piece of one, or a merged run of edges on one line or circle),
+/// that curve over the matching parameter range; otherwise `c` as a B-spline. OCCT's
+/// `ThruSections` fails on some loft stacks whose circle and ellipse edges are given as their
+/// (exact, rational) B-spline copies, while the analytic originals loft (KH-06 log), so the stub
+/// keeps the input geometry wherever it can.
+fn prepared_seg(c: &amg_nurbs::NurbsCurve3, originals: &[Original], tag: Tag) -> CurveSeg {
+    let (a, b) = c.domain();
+    let probes: Vec<Point3> = (0..=8)
+        .map(|i| c.eval(a + (b - a) * f64::from(i) / 8.0))
+        .collect();
+    let close = 1e-7;
+    for o in originals {
+        let Some(params) = probes
+            .iter()
+            .map(|p| {
+                on_curve(o, *p)
+                    .filter(|(_, q)| q.distance(*p) <= close)
+                    .map(|x| x.0)
+            })
+            .collect::<Option<Vec<f64>>>()
+        else {
+            continue;
+        };
+        let (ps, pq, pe) = (params[0], params[2], params[8]);
+        let (t0, t1) = match o.0 {
+            Curve3::Circle { .. } | Curve3::Ellipse { .. } => {
+                let wrap = |x: f64| (x + PI).rem_euclid(TAU) - PI;
+                let sign = wrap(pq - ps).signum();
+                let mut span = (sign * (pe - ps)).rem_euclid(TAU);
+                if span < 1e-9 {
+                    span = TAU;
+                }
+                (ps, ps + sign * span)
+            }
+            _ => (ps, pe),
+        };
+        let seg = CurveSeg {
+            curve: o.0.clone(),
+            t0,
+            t1,
+            tag,
+        };
+        if let Ok(n) = crate::nurbs_conv::curve_seg_to_nurbs(&seg)
+            && n.start().distance(probes[0]) <= close
+            && n.end().distance(probes[8]) <= close
+            && [0.25, 0.5, 0.75].iter().all(|f| {
+                let (n0, n1) = n.domain();
+                c.closest_point(n.eval(n0 + f * (n1 - n0)), &Tolerance::DEFAULT)
+                    .distance
+                    <= close
+            })
+        {
+            return seg;
+        }
+    }
+    CurveSeg {
+        curve: Curve3::BSpline(c.into()),
+        t0: a,
+        t1: b,
+        tag,
+    }
+}
+
 /// The loft-specific checks of a result `s` of a loft case (sections and rails reproduced, G1
 /// on `g1` cases), recorded in `rec` and added to its problems.
 pub(crate) fn judge(k: &dyn BrepKernel, p: &Prepared, s: &Shape, rec: &mut CaseRecord) {
@@ -2186,7 +2433,10 @@ pub fn observed_stage(rec: &CaseRecord) -> Option<LoftStage> {
     match rec.verdict {
         Verdict::ValidOk => Some(LoftStage::Preprocessing),
         Verdict::ClassifiedErr | Verdict::UnclassifiedErr => {
-            if rec.failure_class == Some(FailureClass::InvalidInput) {
+            if matches!(
+                rec.failure_class,
+                Some(FailureClass::InvalidInput | FailureClass::SectionPreprocess)
+            ) {
                 Some(LoftStage::Preprocessing)
             } else {
                 Some(LoftStage::Surface)
@@ -2221,7 +2471,14 @@ pub fn label_record(rec: &mut CaseRecord) {
         return;
     };
     rec.loft_stage = Some(stage);
-    let hazards = hazards_of(&rec.tags);
+    // The prepared strategy (KH-06): only a preprocessing error is a preprocessing failure.
+    let prepared_ok = rec.strategy == Strategy::Prepared
+        && rec.failure_class != Some(FailureClass::SectionPreprocess);
+    let hazards = if prepared_ok {
+        Vec::new()
+    } else {
+        hazards_of(&rec.tags)
+    };
     let g1_break = rec.problems.iter().any(|p| p.starts_with("G1 break"));
     let rails_only =
         !rec.problems.is_empty() && rec.problems.iter().all(|p| p.starts_with("rail deviation"));
@@ -2229,7 +2486,7 @@ pub fn label_record(rec: &mut CaseRecord) {
     let path_only = rec.has_tag("centerline")
         && !rec.problems.is_empty()
         && rec.problems.iter().all(|p| p.starts_with("volume "));
-    let failure = if g1_break && hazards.contains(&Hazard::TangentChain) {
+    let failure = if g1_break && rec.has_tag(Hazard::TangentChain.name()) {
         LoftFailure::TangentChain
     } else if rails_only || path_only {
         LoftFailure::Surface

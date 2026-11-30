@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! kernel-harness run [--loft] [--corpus <dir>]... [--seeds <seeds.toml>]... [--tag <tag>]...
-//!                    [--limit N] [--strategy raw|hardened|pipe_shell|all|loft] [--jobs N] [--timeout-s S]
+//!                    [--limit N] [--strategy raw|hardened|pipe_shell|prepared|all|loft] [--jobs N] [--timeout-s S]
 //!                    [--report out.json] [--baseline <file>] [--write-baseline <file>]
 //! kernel-harness list [--corpus <dir>]... [--seeds <seeds.toml>]... [--tag <tag>]... [--id <s>]...
 //! kernel-harness show (the same filters: the case JSON and, for synthetic cases, the drawn part)
@@ -16,7 +16,8 @@
 //! (`tests/golden/kernel/fillet/{seeds.toml, handmade/}` plus
 //! `$AMG_TESTDATA_DIR/kernel/fillet/{owner,harvested}` when set); `--loft` selects the committed
 //! loft corpus (`tests/golden/kernel/loft/`, KH-05) and its strategies (`raw` = `ThruSections`,
-//! `pipe_shell` = `MakePipeShell`) and prints the loft failure taxonomy. Every case runs in a child
+//! `pipe_shell` = `MakePipeShell`, `prepared` = `ThruSections` on the sections prepared by
+//! `robust::loft::prepare`, KH-06) and prints the loft failure taxonomy. Every case runs in a child
 //! process (this program with the hidden `worker` command), so an OCCT access violation is a
 //! `Crash` record and the run goes on. Prints the summary table (markdown, as in
 //! `docs/notes/kernel-metrics.md`) on stdout; `--baseline` exits with 1 when a baseline-passing
@@ -64,7 +65,7 @@ const LOFT_TAGS: [&str; 18] = [
 
 const USAGE: &str = "usage:
   kernel-harness run  [--loft] [--corpus <dir>]... [--seeds <file>]... [--tag <tag>]... [--id <substring>]... [--limit N]
-                      [--strategy raw|hardened|pipe_shell|all|loft] [--jobs N] [--timeout-s S]
+                      [--strategy raw|hardened|pipe_shell|prepared|all|loft] [--jobs N] [--timeout-s S]
                       [--report out.json] [--baseline <file>] [--write-baseline <file>]
   kernel-harness list [--loft] [--corpus <dir>]... [--seeds <file>]... [--tag <tag>]... [--id <substring>]...
   kernel-harness show [--loft] [--corpus <dir>]... [--seeds <file>]... [--tag <tag>]... [--id <substring>]...";

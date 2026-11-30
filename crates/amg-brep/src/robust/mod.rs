@@ -10,6 +10,8 @@
 //!   coincident faces), then healed operands; OCCT's non-destructive mode is always on.
 //! - [`fillet::fillet`]: the fillet strategy chain with failing-edge isolation and
 //!   [`fillet::FilletDiagnosis`] (KH-03); [`fillet::max_radius`].
+//! - [`loft::prepare`]: loft section preprocessing and the loft types (KH-06; KH-08 adds
+//!   the builder).
 //! - [`HardenedKernel`]: the opt-in [`BrepKernel`] decorator that routes `boolean`, `split` and
 //!   `fillet` through them and reports non-direct acceptances as
 //!   [`crate::KernelWarning::Strategy`].
@@ -39,6 +41,7 @@ pub mod corpus;
 pub mod fillet;
 mod hardened;
 mod heal;
+pub mod loft;
 
 pub use boolean::{robust_boolean, robust_split};
 pub use hardened::HardenedKernel;
