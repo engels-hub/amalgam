@@ -2,12 +2,13 @@
 
 use std::ops::Range;
 
-use amg_core::{Diagnostic as _, ParseQuantityError, Quantity, Unit};
+use amg_core::{Diagnostic as _, Dimension, ParseQuantityError, Quantity, Unit};
 use amg_doc::expr::{self, Dim, ExprError};
 use amg_doc::param::ParamTable;
 use amg_doc::{ParamId, UnitPrefs};
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 
+use super::scrub::{self, Gesture, ScrubLimits, ScrubStart};
 use super::{DEFAULT_NUDGE_STEP, display_unit, format_quantity};
 
 /// At most this many function / unit names are offered (every matching parameter is).
@@ -244,6 +245,11 @@ fn reserved_kind(name: &str) -> CompletionKind {
     }
 }
 
+/// The button that lets a drag replace an expression with a number.
+pub const REPLACE_EXPRESSION: &str = "Replace";
+/// The button that keeps the expression after a drag.
+pub const KEEP_EXPRESSION: &str = "Keep expression";
+
 /// Per-field state kept in egui memory.
 #[derive(Clone, Debug, Default)]
 struct ExprState {
@@ -259,6 +265,17 @@ struct ExprState {
     suppress_commit: bool,
     /// The field had the focus at the end of its last draw.
     had_focus: bool,
+    /// The drag in progress.
+    drag: Option<Gesture>,
+    /// A drag over an expression waiting for the user's yes.
+    replace: Option<Replace>,
+}
+
+/// An expression and the number a drag would put in its place.
+#[derive(Clone, Debug)]
+struct Replace {
+    expression: String,
+    number: String,
 }
 
 /// What [`ExprInput::show`] reports.
@@ -268,7 +285,8 @@ pub struct ExprResponse {
     pub response: egui::Response,
     /// The value (canonical units) or the error.
     pub value: Result<Quantity, ExprError>,
-    /// `Enter` or focus loss committed the text this frame (not after `Esc`).
+    /// `Enter`, focus loss, the release of a drag or a confirmed replacement committed the
+    /// text this frame (not after `Esc`).
     pub committed: bool,
     /// The text changed this frame (typing, completion, nudge or revert; additive).
     pub changed: bool,
@@ -278,6 +296,11 @@ pub struct ExprResponse {
     pub message: Option<String>,
     /// The hint shown under the field (additive).
     pub hint: Option<String>,
+    /// The value is being dragged: preview it, the commit comes with the release (additive,
+    /// UI-26).
+    pub dragging: bool,
+    /// The field is asking whether a drag may replace its expression (additive, UI-26).
+    pub confirming: bool,
 }
 
 impl ExprResponse {
@@ -303,6 +326,8 @@ pub struct ExprInput<'a> {
     show_value: bool,
     name: Option<String>,
     checker: Option<&'a dyn Fn(&str) -> ExprCheck>,
+    limits: ScrubLimits,
+    scrub_focused: bool,
 }
 
 impl std::fmt::Debug for ExprInput<'_> {
@@ -336,7 +361,24 @@ impl<'a> ExprInput<'a> {
             show_value: true,
             name: None,
             checker: None,
+            limits: ScrubLimits::default(),
+            scrub_focused: false,
         }
+    }
+
+    /// The values a drag may reach, in canonical units, and whether they are whole numbers
+    /// (additive, UI-26). Typing is not limited by this.
+    pub fn limits(mut self, limits: ScrubLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Lets a drag change the value also while the field is being edited, instead of
+    /// selecting text: for editors that open with the focus already in the field (additive,
+    /// UI-26).
+    pub fn scrub_while_focused(mut self, on: bool) -> Self {
+        self.scrub_focused = on;
+        self
     }
 
     /// The model parameter this field edits: its name is shown with the value (`d3 = 20.00
@@ -416,6 +458,8 @@ impl<'a> ExprInput<'a> {
             show_value,
             name,
             checker,
+            limits,
+            scrub_focused,
         } = self;
         let salt = id_salt.unwrap_or_else(|| egui::Id::new(label.unwrap_or("expr")));
         let text_id = widget_id.unwrap_or_else(|| ui.make_persistent_id(("amg_expr_input", salt)));
@@ -430,7 +474,8 @@ impl<'a> ExprInput<'a> {
         let mut new_cursor: Option<usize> = None;
 
         if focused {
-            let comps = if st.dismissed.as_deref() == Some(src.as_str()) {
+            let scrubbing = st.drag.is_some() || st.replace.is_some();
+            let comps = if scrubbing || st.dismissed.as_deref() == Some(src.as_str()) {
                 None
             } else {
                 completions(src, st.cursor, params)
@@ -453,7 +498,7 @@ impl<'a> ExprInput<'a> {
                 } else if key(ui, egui::Key::Escape) {
                     st.dismissed = Some(src.clone());
                 }
-            } else if key(ui, egui::Key::Escape) {
+            } else if !scrubbing && key(ui, egui::Key::Escape) {
                 if let Some(o) = st.original.clone()
                     && *o != **src
                 {
@@ -519,17 +564,134 @@ impl<'a> ExprInput<'a> {
                     .nth(r.primary.index.0)
                     .map_or(src.len(), |(i, _)| i);
             }
-            response
+            (response, out.galley, out.galley_pos)
         });
-        let mut response = inner.inner;
+        let (mut response, galley, galley_pos) = inner.inner;
         if response.changed() {
             changed = true;
             st.pick = 0;
         }
+
+        // Drag to change: on the surface over an unfocused field (a focused one selects
+        // text), or on the field itself with `scrub_while_focused`.
+        let editing = ui.memory(|m| m.has_focus(text_id));
+        let surface = (!editing && ui.is_enabled() && ui.is_rect_visible(response.rect))
+            .then(|| scrub::surface(ui, &response, text_id));
+        let source = match &surface {
+            Some(s) => Some(s.clone()),
+            None => (scrub_focused && ui.is_enabled()).then(|| response.clone()),
+        };
+        // The release (or a confirmed replacement) commits the value.
+        let mut release_commit = false;
+        let mut scrubbable = false;
+        if source.is_none() {
+            // Disabled, hidden or taken into text editing: the drag is over.
+            st.drag = None;
+        }
+        if let Some(source) = source {
+            // Only looked at when the pointer is there: a table has many fields.
+            let started = source.drag_started_by(egui::PointerButton::Primary);
+            let start = (started || source.hovered())
+                .then(|| scrub_start(src, expected, prefs, &run_check))
+                .flatten();
+            scrubbable = start.is_some();
+            if started
+                && let Some(start) = start
+                && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            {
+                st.replace = None;
+                st.drag = Some(Gesture::new(origin.x, src, start, limits));
+            }
+            let mut click = surface.as_ref().is_some_and(egui::Response::clicked);
+            if let Some(g) = &mut st.drag {
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                    g.cancelled = true;
+                    if *src != g.start_text {
+                        src.clone_from(&g.start_text);
+                        changed = true;
+                    }
+                }
+                if !g.cancelled {
+                    if let Some(p) = source.interact_pointer_pos() {
+                        g.update(p.x, ui.input(|i| i.modifiers));
+                    }
+                    // An expression stays until the replacement is confirmed.
+                    if !g.expression() {
+                        let text = g.text().unwrap_or_else(|| g.start_text.clone());
+                        if *src != text {
+                            *src = text;
+                            changed = true;
+                        }
+                    }
+                }
+                if source.drag_stopped() || !ui.input(|i| i.pointer.any_down()) {
+                    if g.is_click() {
+                        // A long press without travel is a click.
+                        click |= surface.is_some();
+                    } else if !g.cancelled {
+                        if !g.expression() {
+                            release_commit = *src != g.start_text;
+                        } else if let Some(number) = g.text() {
+                            st.replace = Some(Replace {
+                                expression: g.start_text.clone(),
+                                number,
+                            });
+                        }
+                    }
+                    st.drag = None;
+                    ui.ctx().request_repaint();
+                }
+            }
+            if click {
+                let pos = source.interact_pointer_pos();
+                scrub::edit_at(ui.ctx(), text_id, &galley, galley_pos, pos);
+                ui.ctx().request_repaint();
+            }
+        }
+        if let Some(s) = surface {
+            let icon = if scrubbable {
+                egui::CursorIcon::ResizeHorizontal
+            } else {
+                egui::CursorIcon::Text
+            };
+            response = response.union(s.on_hover_cursor(icon));
+        }
+        // "Replace `d1 * 2` with 25 mm?"
+        if st.replace.as_ref().is_some_and(|r| r.expression != *src) {
+            st.replace = None;
+        }
+        if let Some(r) = st.replace.clone() {
+            match confirm_replace(ui, text_id, &response, &r) {
+                Some(true) => {
+                    *src = r.number;
+                    changed = true;
+                    release_commit = true;
+                    st.replace = None;
+                }
+                Some(false) => {
+                    st.replace = None;
+                    if scrub_focused {
+                        ui.memory_mut(|m| m.request_focus(text_id));
+                    }
+                }
+                None => {}
+            }
+        }
+        let dragging = st.drag.is_some();
+        let confirming = st.replace.is_some();
+        if dragging || confirming {
+            scrub::mark_active(ui.ctx());
+        }
+        // A commit ends the editing, so the focus loss does not commit a second time.
+        if release_commit {
+            ui.memory_mut(|m| m.surrender_focus(text_id));
+            st.had_focus = false;
+        }
         // Focus changes are tracked here rather than with `Response::lost_focus`, which a
         // repeated (discarded) pass reports again: a commit is reported exactly once.
         let now_focused = ui.memory(|m| m.has_focus(text_id));
-        let committed = st.had_focus && !now_focused && !st.suppress_commit;
+        let left = st.had_focus && !now_focused && !st.suppress_commit;
+        let committed = release_commit || (left && !dragging && !confirming);
         if now_focused && !st.had_focus {
             st.suppress_commit = false;
         }
@@ -571,8 +733,17 @@ impl<'a> ExprInput<'a> {
             }
         }
 
+        // What the release would put in place of the expression.
+        if let Some(g) = st.drag.as_ref().filter(|g| g.expression() && !g.cancelled)
+            && let Some(text) = g.text()
+        {
+            ui.weak(format!("→ {text}"));
+        }
+
         // The completion list, under the field while it has focus.
-        if ui.memory(|m| m.has_focus(text_id))
+        if !dragging
+            && !confirming
+            && ui.memory(|m| m.has_focus(text_id))
             && st.dismissed.as_deref() != Some(src.as_str())
             && let Some((range, list)) = completions(src, st.cursor, params)
         {
@@ -623,8 +794,86 @@ impl<'a> ExprInput<'a> {
             error_span: check.span,
             message: check.message,
             hint: check.hint,
+            dragging,
+            confirming,
         }
     }
+}
+
+/// Where a drag on `src` would start: its value in the unit typed (else the display unit).
+/// `None` while the text has no value.
+fn scrub_start(
+    src: &str,
+    expected: Dim,
+    prefs: &UnitPrefs,
+    check: &dyn Fn(&str) -> ExprCheck,
+) -> Option<ScrubStart> {
+    let q = check(src).value.ok()?;
+    let literal = amg_core::parse_quantity(src.trim());
+    // A checker may accept dimensions other than `expected` (a parameter's own unit).
+    let dim = if q.dim == expected { expected } else { q.dim };
+    let typed = literal
+        .as_ref()
+        .ok()
+        .and_then(|p| p.unit)
+        .filter(|u| u.dimension() == dim);
+    let unit = typed.or_else(|| display_unit(dim, prefs));
+    let value = match unit {
+        Some(u) => q.in_unit(u).ok()?,
+        // A dimension without a unit to write it back in is not draggable.
+        None if dim != Dimension::NONE => return None,
+        None => q.value,
+    };
+    Some(ScrubStart {
+        dim,
+        unit,
+        value,
+        expression: literal.is_err(),
+    })
+}
+
+/// The question under the field after a drag over an expression: `Some(true)` replace it,
+/// `Some(false)` keep it (also `Esc` or a press elsewhere), `None` still open.
+fn confirm_replace(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    field: &egui::Response,
+    r: &Replace,
+) -> Option<bool> {
+    let mut answer = None;
+    let area = egui::Area::new(id.with("replace"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(field.rect.left_bottom())
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.label(format!(
+                    "Replace the expression {} with {}?",
+                    r.expression, r.number
+                ));
+                ui.horizontal(|ui| {
+                    if ui.button(REPLACE_EXPRESSION).clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button(KEEP_EXPRESSION).clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        });
+    ui.ctx().move_to_top(area.response.layer_id);
+    if answer.is_none() {
+        let esc = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let elsewhere = ui.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !area.response.rect.contains(p) && !field.rect.contains(p))
+        });
+        if esc || elsewhere {
+            answer = Some(false);
+        }
+    }
+    answer
 }
 
 /// Up/Down on a single literal (`12 mm`, `1/4 in`): adds `delta` in the display unit and

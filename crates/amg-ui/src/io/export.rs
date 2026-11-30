@@ -35,7 +35,7 @@ use crate::dialog::AppDialog;
 use crate::file::{FileDialogKind, FileDialogRequest, FileFilter};
 use crate::notify::Notification;
 use crate::pick::PickTarget;
-use crate::widgets::{DialogAction, DialogFrame};
+use crate::widgets::{DialogAction, DialogFrame, NumberField};
 
 /// Repaint period while a job runs.
 const PROGRESS_REFRESH: Duration = Duration::from_millis(100);
@@ -722,22 +722,21 @@ fn refinement_ui(ui: &mut egui::Ui, refinement: &mut ExportRefinement) {
     {
         ui.horizontal(|ui| {
             ui.label("Surface deviation");
-            ui.add(
-                egui::DragValue::new(surface_deviation_mm)
-                    .range(0.0005..=10.0)
-                    .speed(0.001)
-                    .max_decimals(4)
-                    .suffix(" mm"),
-            );
+            NumberField::new(surface_deviation_mm)
+                .dimension(amg_core::Dimension::LENGTH)
+                .range(0.0005..=10.0)
+                .max_decimals(4)
+                .suffix(" mm")
+                .show(ui);
             ui.label("Normal deviation");
             let mut degrees = normal_deviation_rad.to_degrees();
-            let angle = egui::DragValue::new(&mut degrees)
+            let angle = NumberField::new(&mut degrees)
+                .dimension(amg_core::Dimension::ANGLE)
                 .range(1.0..=90.0)
-                .speed(0.5)
                 .max_decimals(1)
                 .suffix("\u{b0}");
             // Written back only on an edit, so the radians keep their exact value.
-            if ui.add(angle).changed() {
+            if angle.show(ui).changed() {
                 *normal_deviation_rad = degrees.to_radians();
             }
         });

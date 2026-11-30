@@ -2104,3 +2104,6 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   planes as Section Analysis bases.
 - Lane E and framework changes: S01 Interface changes 2026-11-29, S10 Interface changes
   2026-11-29, S11 Interface changes 2026-11-29 (CON-05).
+
+### 2026-11-30: UI-26 (lane D, S11) - additive change
+- `amg_ui::inspect::section_tool`: the tilt fields use `widgets::NumberField`. `amg_features::construct` dialog: the path fraction declares `drag_range` 0..1. Typed values behave as before.

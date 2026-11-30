@@ -1372,3 +1372,6 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   `profile_to_update`, `save_edited_profile` (see Interfaces).
 - No change to `amg-features::am`, no `amg-ui` framework change and no new dependency.
 - New command `am.edit_machine` (Edit Machine…).
+
+### 2026-11-30: UI-26 (lane D, S11) - additive change
+- `amg_ui::am`: Move/Rotate and Overhang Settings use `widgets::NumberField`; Edit Machine's text fields are `widgets::NumberText` (drag or type). Typed values behave as before.

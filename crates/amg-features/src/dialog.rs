@@ -154,6 +154,45 @@ pub struct FieldSpec {
     pub enabled_if: Option<Condition>,
     /// The viewport manipulator that drives the field.
     pub manipulator: Option<ManipKind>,
+    /// The values a drag on an expression field may reach (UI-26; `None` = any).
+    pub drag_range: Option<DragRange>,
+}
+
+/// The values a drag-to-change on an [`FieldKind::Expr`] field may reach, in canonical units
+/// (mm, rad). It does not limit typed text: the feature validates that itself.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct DragRange {
+    /// Smallest value.
+    pub min: f64,
+    /// Largest value.
+    pub max: f64,
+    /// Whole numbers only (a count).
+    pub integer: bool,
+}
+
+impl DragRange {
+    /// A count of at least `min`.
+    pub fn count(min: f64) -> DragRange {
+        DragRange {
+            min,
+            max: f64::INFINITY,
+            integer: true,
+        }
+    }
+
+    /// A length or factor that must stay above zero (down to 0.001).
+    pub fn positive() -> DragRange {
+        DragRange::between(0.001, f64::INFINITY)
+    }
+
+    /// A value in `min ..= max`.
+    pub fn between(min: f64, max: f64) -> DragRange {
+        DragRange {
+            min,
+            max,
+            integer: false,
+        }
+    }
 }
 
 impl FieldSpec {
@@ -168,6 +207,7 @@ impl FieldSpec {
             visible_if: None,
             enabled_if: None,
             manipulator: None,
+            drag_range: None,
         }
     }
 }

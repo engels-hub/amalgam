@@ -1,5 +1,7 @@
 //! [`ChoiceField`], [`toggle`], [`IntField`] and [`flip`] (spec §9).
 
+use super::NumberField;
+
 /// A choice between a few values: a dropdown, or a row of (icon) buttons.
 #[derive(Debug)]
 #[must_use = "call `show`"]
@@ -125,7 +127,7 @@ impl<'a> IntField<'a> {
         } = self;
         ui.horizontal(|ui| {
             let label_id = ui.label(label).id;
-            let r = ui.add(egui::DragValue::new(value).range(min..=max).speed(0.1));
+            let r = NumberField::new(value).range(min..=max).show(ui);
             r.labelled_by(label_id)
         })
         .inner

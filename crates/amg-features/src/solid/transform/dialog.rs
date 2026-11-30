@@ -8,8 +8,8 @@ use amg_doc::{Design, Dim, Feature, FeatureBox};
 use super::{Scale, ScaleKind};
 use crate::construct::{OriginEntity, RefInput};
 use crate::dialog::{
-    CommandMeta, DialogInit, DialogRegistration, DialogSchema, EntityFilter, FieldErrors, FieldKey,
-    FieldValue, FieldValues,
+    CommandMeta, DialogInit, DialogRegistration, DialogSchema, DragRange, EntityFilter,
+    FieldErrors, FieldKey, FieldValue, FieldValues,
 };
 use crate::solid::shell::dialog::{
     bodies_value, body_ids, choice, expr_field, no_anchors, pick, preselected_bodies, push, when,
@@ -41,9 +41,11 @@ fn schema() -> &'static DialogSchema {
         point_ref.visible_if = Some(when(POINT, &["picked"]));
         let mut uniform = expr_field(SCALE, "Scale factor", Dim::NONE, ONE);
         uniform.visible_if = Some(when(TYPE, &["uniform"]));
+        uniform.drag_range = Some(DragRange::positive());
         let axis = |key, label| {
             let mut f = expr_field(key, label, Dim::NONE, ONE);
             f.visible_if = Some(when(TYPE, &["non_uniform"]));
+            f.drag_range = Some(DragRange::positive());
             f
         };
         DialogSchema {

@@ -1522,3 +1522,6 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
 
 ### 2026-11-29: from MESH-32 (lane C, additive in `amg-ui::io`)
 - `io.insert_mesh` (`INSERT_MESH_CMD`) has a second placement besides File ▸ Import: `Placement::Toolbar { group: crate::mesh::ops::GROUP_CREATE, pinned: true, order: 0 }`, the first button of the MESH tab. Command, label, icon, action and dialog are unchanged. No public API change.
+
+### 2026-11-30: UI-26 (lane D, S11) - additive change
+- `amg_ui::io::export`: the custom refinement deviations use `widgets::NumberField`. Typed values behave as before.

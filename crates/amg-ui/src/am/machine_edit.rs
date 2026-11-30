@@ -12,6 +12,7 @@ use amg_am::machine::{
     BedShape, MAX_EDIT_MM, Machine, MachineEdit, ProcessParams, profile_to_update,
     save_edited_profile,
 };
+use amg_core::Dimension;
 use amg_core::glam::DVec2;
 use amg_doc::ExtKey;
 use amg_features::am::{PrintSetup, setups};
@@ -20,7 +21,7 @@ use super::{current_setup, settings, submit_setup};
 use crate::app::AppCx;
 use crate::command::Enablement;
 use crate::dialog::AppDialog;
-use crate::widgets::{DialogAction, DialogFrame};
+use crate::widgets::{DialogAction, DialogFrame, NumberText, ScrubLimits};
 
 /// Title of the editor window.
 pub const EDIT_MACHINE_TITLE: &str = "Edit Machine";
@@ -198,32 +199,46 @@ impl MachineEditor {
 
     fn form(&mut self, ui: &mut egui::Ui) {
         ui.label(egui::RichText::new(&self.base.name).strong());
-        let row = |ui: &mut egui::Ui, label: &str, text: &mut String, suffix: &str| {
+        let row = |ui: &mut egui::Ui,
+                   label: &str,
+                   text: &mut String,
+                   suffix: &str,
+                   limits: ScrubLimits| {
             let id = ui.label(label).id;
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(text).desired_width(90.0))
+                NumberText::new(text)
+                    .dimension(if suffix.is_empty() {
+                        Dimension::NONE
+                    } else {
+                        Dimension::LENGTH
+                    })
+                    .limits(limits)
+                    .show(ui)
                     .labelled_by(id);
                 ui.label(suffix);
             });
             ui.end_row();
         };
+        let size = ScrubLimits::at_least(1.0);
+        let any = ScrubLimits::default();
+        let slots = ScrubLimits::range(1.0, f64::from(u8::MAX)).integer();
         let f = &mut self.fields;
         egui::Grid::new("am.edit_machine")
             .num_columns(2)
             .show(ui, |ui| {
                 match &self.base.volume.bed {
                     BedShape::Rect { .. } => {
-                        row(ui, "Bed X", &mut f.bed_x, "mm");
-                        row(ui, "Bed Y", &mut f.bed_y, "mm");
+                        row(ui, "Bed X", &mut f.bed_x, "mm", size);
+                        row(ui, "Bed Y", &mut f.bed_y, "mm", size);
                     }
-                    BedShape::Circle { .. } => row(ui, "Bed diameter", &mut f.bed_x, "mm"),
+                    BedShape::Circle { .. } => row(ui, "Bed diameter", &mut f.bed_x, "mm", size),
                     BedShape::Polygon { .. } => {}
                 }
-                row(ui, "Height (Z)", &mut f.height, "mm");
-                row(ui, "Origin X", &mut f.origin_x, "mm");
-                row(ui, "Origin Y", &mut f.origin_y, "mm");
+                row(ui, "Height (Z)", &mut f.height, "mm", size);
+                row(ui, "Origin X", &mut f.origin_x, "mm", any);
+                row(ui, "Origin Y", &mut f.origin_y, "mm", any);
                 if matches!(self.base.process, ProcessParams::Fff(_)) {
-                    row(ui, "Filament slots", &mut f.slots, "");
+                    row(ui, "Filament slots", &mut f.slots, "", slots);
                 }
             });
         if matches!(self.base.volume.bed, BedShape::Polygon { .. }) {
