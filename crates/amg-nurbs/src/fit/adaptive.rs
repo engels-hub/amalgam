@@ -308,6 +308,10 @@ fn to_tolerance<P: CtrlPt>(
     })
 }
 
+/// Local maxima of the deviation that [`approximate_onto_knots`] refines (KH-14: bounded
+/// cost for near-exact fits).
+const REFINE_MAX: usize = 8;
+
 /// Samples per target span of [`approximate_onto_knots`] (at least `2 (degree + 1)`).
 const ONTO_SAMPLES: usize = 8;
 
@@ -332,24 +336,71 @@ pub fn approximate_onto_knots<P: CtrlPt>(
     knots: &KnotVector,
     o: &OntoOpts<P>,
 ) -> Result<Fit<P>, NurbsError> {
+    onto_knots_mapped(c, degree, knots, o, None, 0.0)
+}
+
+/// Cubic Hermite map of `[0, 1]` onto itself with end slopes `s0`, `s1` (clamped to
+/// `[0.05, 3]`, which keeps it monotone).
+fn hermite(x: f64, (s0, s1): (f64, f64)) -> f64 {
+    let (s0, s1) = (s0.clamp(0.05, 3.0), s1.clamp(0.05, 3.0));
+    let x2 = x * x;
+    let x3 = x2 * x;
+    let h01 = -2.0 * x3 + 3.0 * x2;
+    let h10 = x3 - 2.0 * x2 + x;
+    let h11 = x3 - x2;
+    (h01 + s0 * h10 + s1 * h11).clamp(0.0, 1.0)
+}
+
+/// [`approximate_onto_knots`] with an optional initial parameter map: target parameter
+/// (normalised) ↦ source parameter (normalised) is the cubic Hermite map with end slopes
+/// `slopes` instead of the identity. KH-14 uses it when the end tangents are prescribed with
+/// a speed other than the source's, so the first solve already has consistent parameters.
+/// `floor > 0` lets the error measure skip the Newton projection of points already within
+/// `floor` and stop as soon as a point is farther than `4 · o.tol` (see `deviation`; the
+/// result is then `ToleranceNotMet` with a lower bound of the error).
+pub(crate) fn onto_knots_mapped<P: CtrlPt>(
+    c: &NurbsCurve<P>,
+    degree: usize,
+    knots: &KnotVector,
+    o: &OntoOpts<P>,
+    slopes: Option<(f64, f64)>,
+    floor: f64,
+) -> Result<Fit<P>, NurbsError> {
     let p = degree;
     let n = check_degree_knots(p, knots)?;
     let ks = knots.as_slice();
     let (ta, tb) = knots.domain(p);
     let (sa, sb) = c.domain();
+    let phi = |x: f64| -> f64 { slopes.map_or(x, |sl| hermite(x, sl)) };
     let to_src = |u: f64| -> f64 {
         if u >= tb {
             sb
         } else {
-            (sa + (u - ta) * ((sb - sa) / (tb - ta))).clamp(sa, sb)
+            let x = ((u - ta) / (tb - ta)).clamp(0.0, 1.0);
+            (sa + phi(x) * (sb - sa)).clamp(sa, sb)
         }
     };
     let to_tgt = |s: f64| -> f64 {
         if s >= sb {
-            tb
-        } else {
-            (ta + (s - sa) * ((tb - ta) / (sb - sa))).clamp(ta, tb)
+            return tb;
         }
+        let y = ((s - sa) / (sb - sa)).clamp(0.0, 1.0);
+        let x = if slopes.is_none() {
+            y
+        } else {
+            // Bisection on the monotone map.
+            let (mut lo, mut hi) = (0.0f64, 1.0f64);
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                if phi(mid) < y {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            0.5 * (lo + hi)
+        };
+        (ta + x * (tb - ta)).clamp(ta, tb)
     };
     let per = ONTO_SAMPLES.max(2 * (p + 1));
     let mut params: Vec<f64> = Vec::with_capacity((n - p) * per + c.knots().len() + 1);
@@ -376,8 +427,12 @@ pub fn approximate_onto_knots<P: CtrlPt>(
     let mut start: EndCons<P> = [Some(c.start()), None, None];
     let mut end: EndCons<P> = [Some(c.end()), None, None];
     if o.fix_end_tangents {
-        start[1] = Some(c.derivs(sa, 1)[1] * scale);
-        end[1] = Some(c.derivs(sb, 1)[1] * scale);
+        // Natural end tangents through the parameter map (its end slopes).
+        let (m0, m1) = slopes.map_or((1.0, 1.0), |(a, b)| {
+            (a.clamp(0.05, 3.0), b.clamp(0.05, 3.0))
+        });
+        start[1] = Some(c.derivs(sa, 1)[1] * (scale * m0));
+        end[1] = Some(c.derivs(sb, 1)[1] * (scale * m1));
     }
     let given = [o.ends.start, o.ends.start2, o.ends.end, o.ends.end2];
     for (i, v) in given.into_iter().enumerate() {
@@ -410,7 +465,8 @@ pub fn approximate_onto_knots<P: CtrlPt>(
         std::mem::swap(&mut params, &mut trial);
         fit = fit_once(p, knots, &pts, &params, &start, &end, &mut cache)?;
     }
-    let (max_error, rms_error) = deviation(c, &fit, &src, &params);
+    let abort = if floor > 0.0 { 4.0 * o.tol } else { 0.0 };
+    let (max_error, rms_error) = deviation(c, &fit, &src, &params, floor, abort);
     if max_error.is_nan() || max_error > o.tol {
         return Err(NurbsError::ToleranceNotMet {
             tol: o.tol,
@@ -427,13 +483,25 @@ pub fn approximate_onto_knots<P: CtrlPt>(
 
 /// Max / rms distance from the source curve `c` to `fit`, measured at the sample parameters
 /// `src` (foot points near `tgt`) and their midpoints, refining the largest local maxima.
+/// Points whose parametric deviation is already `<= floor` skip the Newton projection (the
+/// value stays an upper bound of the distance); `floor = 0` projects every point. With
+/// `abort > 0` the measure stops at the first sample farther than `abort` and returns that
+/// distance (a lower bound of the maximum).
 fn deviation<P: CtrlPt>(
     c: &NurbsCurve<P>,
     fit: &NurbsCurve<P>,
     src: &[f64],
     tgt: &[f64],
+    floor: f64,
+    abort: f64,
 ) -> (f64, f64) {
     let dist_at = |s: f64, guess: f64| -> (f64, f64) {
+        if floor > 0.0 {
+            let d0 = (fit.eval(guess) - c.eval(s)).length();
+            if d0 <= floor {
+                return (d0, guess);
+            }
+        }
         let (t, d) = fit.newton_foot(c.eval(s), guess, 1e-12, FINAL_NEWTON);
         (d, t)
     };
@@ -445,17 +513,30 @@ fn deviation<P: CtrlPt>(
             ss.push((0.5 * (src[i] + src[i + 1]), 0.5 * (tgt[i] + tgt[i + 1])));
         }
     }
-    let ds: Vec<(f64, f64)> = ss.iter().map(|&(s, t)| dist_at(s, t)).collect();
+    let mut ds: Vec<(f64, f64)> = Vec::with_capacity(ss.len());
+    for &(s, t) in &ss {
+        let d = dist_at(s, t);
+        if abort > 0.0 && d.0 > abort {
+            // Clearly over the tolerance: the caller only needs to know that (KH-14).
+            return (d.0, d.0);
+        }
+        ds.push(d);
+    }
     let mut max = ds.iter().fold(0.0f64, |m, d| m.max(d.0));
     let sq: f64 = ds.iter().map(|d| d.0 * d.0).sum();
     let rms = (sq / ds.len().max(1) as f64).sqrt();
-    // Golden-section refinement of the local maxima above half the sampled maximum.
+    // Golden-section refinement of the largest local maxima above half the sampled maximum
+    // (at most `REFINE_MAX`, largest first, lowest index on ties: a near-exact fit has many
+    // noise-level maxima and the true maximum sits next to one of the largest).
     let g = 0.5 * (5f64.sqrt() - 1.0);
-    let thr = 0.5 * max;
-    for i in 1..ds.len().saturating_sub(1) {
-        if !(ds[i].0 >= ds[i - 1].0 && ds[i].0 >= ds[i + 1].0 && ds[i].0 > thr) {
-            continue;
-        }
+    let thr = (0.5 * max).max(floor);
+    let mut cand: Vec<usize> = (1..ds.len().saturating_sub(1))
+        .filter(|&i| ds[i].0 >= ds[i - 1].0 && ds[i].0 >= ds[i + 1].0 && ds[i].0 > thr)
+        .collect();
+    cand.sort_by(|&a, &b| ds[b].0.total_cmp(&ds[a].0).then(a.cmp(&b)));
+    cand.truncate(REFINE_MAX);
+    cand.sort_unstable();
+    for i in cand {
         let (mut lo, mut hi) = (ss[i - 1].0, ss[i + 1].0);
         let guess = ds[i].1;
         let mut x1 = hi - g * (hi - lo);

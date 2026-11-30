@@ -222,6 +222,24 @@ fn interpolate_closed<P: CtrlPt>(
             u
         }
     };
+    closed_core(q, &ubar, p)
+}
+
+/// Periodic interpolation of `q` (no repeated end point) at the parameters `ubar`
+/// (`q.len() + 1` strictly increasing values, the last one closing the loop), clamped at
+/// `ubar[0]`. The knots depend on `ubar` and `p` only, so columns interpolated with the same
+/// parameters are compatible (KH-14 closed skins).
+pub(crate) fn closed_core<P: CtrlPt>(
+    q: &[P],
+    ubar: &[f64],
+    p: usize,
+) -> Result<NurbsCurve<P>, NurbsError> {
+    let nq = q.len();
+    if nq < 2 || nq < p + 1 || ubar.len() != nq + 1 {
+        return Err(NurbsError::Degenerate(
+            "closed interpolation needs at least degree + 1 distinct points",
+        ));
+    }
     let nn = nq as i64;
     let a = ubar[0];
     let period = ubar[nq] - a;

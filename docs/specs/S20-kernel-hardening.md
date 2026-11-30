@@ -470,7 +470,7 @@ pub mod skin {
         /// Normal curvature of the target surface along `dir` at `p`, with the target normal (G2).
         fn normal_curvature(&self, p: Point3, dir: Dir3) -> Option<(f64, Dir3)> { None }
     }
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy)] // + manual `Debug` (KH-14, additive; `dyn` fields print as `..`)
     pub enum EndCondition<'a> {
         Free,
         Direction { dir: Dir3, weight: f64 },
@@ -482,7 +482,7 @@ pub mod skin {
     pub enum Section { Chain(Vec<NurbsCurve3>), Point(Point3) }
     #[derive(Clone, Debug, PartialEq)]
     pub enum VParams { Centripetal, ChordLength, Uniform, Explicit(Vec<f64>) }
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug)] // `Debug` added by KH-14 (additive)
     pub struct SkinOpts<'a> {
         pub degree_v: usize,          // default 3; reduced to fit the section count
         pub v_params: &'a VParams,
@@ -495,12 +495,14 @@ pub mod skin {
     #[derive(Clone, Debug)]
     pub struct LoftSurfaces {
         pub patches: Vec<NurbsSurface3>,   // one per matched segment index
-        pub v_params: Vec<f64>,
+        pub v_params: Vec<f64>,           // one per section; closed: + the closing value (KH-14)
         pub compat: Vec<CompatMethod>,     // per patch
         pub max_section_error: f64,
     }
     /// Sections must already be matched (same segment count per Chain; KH-06).
     pub fn loft_surfaces(sections: &[Section], o: &SkinOpts<'_>) -> Result<LoftSurfaces, NurbsError>;
+    // KH-14 semantics (log 2026-11-30): end-condition directions point toward the loft interior,
+    // so at the last section S_v = -magnitude·direction; magnitudes are weight·L/Δv.
 }
 
 // ---- Gordon + frames (KH-15) ------------------------------------------------------------
@@ -858,7 +860,7 @@ open request.
 | KH-07 | `amg-nurbs` core: `CtrlPt`, `KnotVector`, `basis`, `NurbsCurve`/`NurbsSurface` + `Grid` with validation, eval + derivatives (A2.1–A2.3, A3.2, A3.6, A4.1–A4.4), reverse/reparametrize/transform/bbox, `analytic` module (A7.1, ellipse, A8.1, extrusion, ruled-with-equal-knots, cylinder, cone, sphere, torus), `NurbsError`; curvo dev-dep oracle | FND-03 | P1 | Done | 1. P&T Ex. 2.3 basis values to 1e-15, partition of unity to 1e-14. 2. Rational circle radius error ≤ 1e-14·r; sphere and torus points on the analytic surface ≤ 1e-13·R (1000 samples). 3. Derivatives match central finite differences within 1e-6 relative and analytic circle/helix tangent and curvature within 1e-12. 4. Differential test vs curvo 0.3.3 on 1000 random curves/surfaces (degree 1–7, rational and non-rational): ≤ 1e-12·max(1, D). 5. Constructors reject every invalid input with the right `NurbsError` (table test); no panic in a proptest over random inputs. 6. Benchmarks: cubic point < 60 ns, bicubic point + first derivatives < 250 ns. |
 | KH-12 | `amg-nurbs` knot operations: insertion (A5.1/A5.3), refinement (A5.4/A5.5), Bézier decomposition (A5.6/A5.7), removal (A5.8), degree elevation (A5.9/A5.10), split/segment/join, `continuity_at`, `KnotVector::union`/`missing_from` | KH-07 | P1 | Done | 1. Proptests (512 cases): insertion, refinement, elevation, decomposition and split + join keep the shape within 1e-12·max(1, D) at 1000 samples. 2. Removal keeps deviation ≤ `tol` and removes the knot when the curve was produced by insertion (round trip). 3. Elevating by k then removing knots gives the original pole count back for Bézier inputs. 4. Matches curvo `try_refine_knot`/`try_elevate_degree` ≤ 1e-12·D. 5. Benchmarks: refine 20 knots into 50 poles < 10 µs; elevate 3→5 of 50 poles < 20 µs. |
 | KH-13 | `amg-nurbs` fitting: `parametrize`, averaging/approximation knots, `interpolate` (A9.1 with D1/D2 end rows, closed), `approximate_lsq` (A9.6 constrained), `approximate_to_tolerance` (adaptive + Hoschek), `approximate_onto_knots`, arc length + inverse, curve/surface `closest_point` | KH-12 | P1 | Done | 1. Interpolation reproduces data ≤ 1e-12·D and end derivatives within 1e-10 relative; P&T Ex. 9.1 data gives the book's parameters and knots. 2. `approximate_to_tolerance` on 1000 noisy samples of circles, helices and sine curves meets `tol` ∈ {1e-3, 1e-5} mm with ≤ 1.5× the pole count of a reference fit (the reference is the same algorithm without parameter correction, which proves that correction helps). 3. Reported `max_error` is within 1 % of the measured error at 2000 samples. 4. Closest point never exceeds the dense-sampling minimum + 1e-9 mm (10 k proptest queries, curves and surfaces). 5. Arc length of a circle arc is within 1e-12 relative. 6. Benchmarks: interpolate 200 points < 100 µs; fit 1000 points to 1e-5 mm < 5 ms. |
-| KH-14 | `amg-nurbs` compatibility + skinning: `make_compatible` (exact/approximated, rules in nurbs note §5.2), `loft_surfaces` (one patch per segment, shared v-params, shared corner derivatives), all `EndCondition`s with `CrossBoundaryField`, ruled/closed, `check` module | KH-13 | P1 | Todo | 1. Exact path: outputs equal the inputs ≤ 1e-12·D; approximated path: ≤ `fit_tol` (1e-5 mm) with ≤ `max_poles`; it falls back to approximation exactly when the union exceeds `exact_pole_limit` (unit test at the boundary). 2. Skins reproduce every section at its v-parameter (≤ 1e-12·D exact path, ≤ `fit_tol` approximated). 3. Neighbouring patches have bit-identical shared boundaries (`to_bits`), and G1 across tangent-merged segments is ≤ 1e-8 rad. 4. G1 end condition against analytic planes/cylinders: angle ≤ 1e-8 rad at 100 boundary samples; G2: normal-curvature mismatch ≤ 1e-6 relative; `PointTangent` apex tangent plane ⊥ `normal` within 1e-9 rad. 5. Two sections without end conditions give a ruled surface. 6. Benchmarks: 6 sections × 8 segments exact < 2 ms; approximated < 10 ms. |
+| KH-14 | `amg-nurbs` compatibility + skinning: `make_compatible` (exact/approximated, rules in nurbs note §5.2), `loft_surfaces` (one patch per segment, shared v-params, shared corner derivatives), all `EndCondition`s with `CrossBoundaryField`, ruled/closed, `check` module | KH-13 | P1 | Review | 1. Exact path: outputs equal the inputs ≤ 1e-12·D; approximated path: ≤ `fit_tol` (1e-5 mm) with ≤ `max_poles`; it falls back to approximation exactly when the union exceeds `exact_pole_limit` (unit test at the boundary). 2. Skins reproduce every section at its v-parameter (≤ 1e-12·D exact path, ≤ `fit_tol` approximated). 3. Neighbouring patches have bit-identical shared boundaries (`to_bits`), and G1 across tangent-merged segments is ≤ 1e-8 rad. 4. G1 end condition against analytic planes/cylinders: angle ≤ 1e-8 rad at 100 boundary samples; G2: normal-curvature mismatch ≤ 1e-6 relative; `PointTangent` apex tangent plane ⊥ `normal` within 1e-9 rad. 5. Two sections without end conditions give a ruled surface. 6. Benchmarks: 6 sections × 8 segments exact < 2 ms; approximated < 10 ms. |
 | KH-15 | `amg-nurbs` Gordon surfaces (network sort, Fritsch–Carlson reparametrisation, compatible families, boolean sum, closed networks) + `frames::rotation_minimizing` + `frames::centerline_sections` | KH-14 | P1 | Todo | 1. Every network curve is reproduced within `max(fit_tol, 1e-12·D)` on synthetic networks (bilinear, 3×3 … 6×6, non-uniform intersection parameters, closed) and all TiGL `CurveNetworks` fixtures (Apache-2.0, attributed). 2. Networks that miss by > `net_tol` give `NetworkMiss` with the right indices; a doubly-crossing guide gives `NetworkMultiple`. 3. A counter-test shows the uniform-parameter/degree-1-tensor shortcut fails these fixtures (guards the design choice). 4. RMF: orthonormal to 1e-12; planar curve normal constant to 1e-12; helix rotation vs Frenet = −∫τ ds within 1e-6 rad at 1000 steps. 5. Centerline sections: original sections are reproduced exactly; intermediate frames follow the RMF. 6. Gordon 5×5 < 20 ms. |
 | KH-16 | `amg_brep::nurbs_conv`: amg-nurbs ↔ OCCT `Geom_BSplineCurve/Surface` (+ knots/mults), `curve_seg_to_nurbs`, `surface_to_nurbs`, `edge_to_nurbs`, `wire_to_chain`, `nurbs_face` (on S02 `make_face`); OCCT differential tests (incl. `GeomFill_Gordon` on TiGL networks when OCCT ≥ 8.0.0p1) | KH-07, KH-12, BREP-03 | P1 | Done | 1. amg-nurbs → OCCT → amg-nurbs round-trips bit-identically (poles, weights, knots). 2. OCCT `D0/D1/D2` vs `eval/derivs` on 10 k random parameters of 200 random curves/surfaces ≤ 1e-11·max(1, D). 3. Lines, circles, ellipses, planes, cylinders, cones, spheres and tori from OCCT convert to exact NURBS (radius error ≤ 1e-12·r). 4. `nurbs_face` on a skinned patch gives a BRepCheck-valid face whose OCCT tessellation lies within 1e-6 mm of `eval`. 5. With OCCT ≥ 8.0.0p1, KH-15 Gordon results lie within 1e-4 mm of `GeomFill_Gordon` on the TiGL set (or the differences are explained in the PR). |
 | KH-17 | `amg_brep::robust` framework: `RetryPolicy` presets, `validate` gate, `Attempt`/`RobustReport`, deterministic chain runner (deadline aborts), fuzzy ladder + glue + non-destructive in `robust_boolean`, `heal` levels with composed history, `POLICY_VERSION`, `HardenedKernel` decorator; boolean near-coincidence generator + proptests | KH-01, BREP-04, BREP-10 | P1 | Done | 1. On the BREP-04 boolean corpus plus 100 generated near-coincident cases (offsets 0…1e-4 mm, tangent cylinders, coplanar faces), `robust_boolean` gives valid `Ok` on ≥ 95 % of the generated cases with zero invalid `Ok`. Baseline raw OCCT and the improvement are recorded in `kernel-metrics.md`. 2. `exact_only` reproduces raw OCCT bit-identically. 3. Determinism: identical `.brep` bytes and `RobustReport` across two runs and across 1 vs 8 rayon threads. 4. A deadline expiry yields `Timeout` and never a later strategy's result (test with an injected slow strategy). 5. Healing history composition: a test feature filleting after `Unify` resolves names through the composed history (`ShapeHistory` test). 6. Every non-direct acceptance adds a warning. |
@@ -2050,6 +2052,78 @@ touches OCCT through `amg-brep`, and that gate is cleared (2026-10-20).
   5. Met: 0 regressions against `fillet-baseline.toml`; 186/191 overall, 0 invalid `Ok`.
 - **Leftovers:** unchanged (pipe blends, extended ends on circular spines, `boolean_stack-0005`
   for KH-09). The faster local trimming step is no longer needed for Done-when 3.
+
+### 2026-11-30 - KH-14 amg-nurbs compatibility, skinning and checks landed (lane A)
+- **Landed** in `crates/amg-nurbs` (no new dependency): `pub mod skin` (`skin/mod.rs` types,
+  `skin/compat.rs` `make_compatible`, `skin/loft.rs` `loft_surfaces`) and `pub mod check`
+  (`boundary_continuity`, `curve_surface_deviation`, `curve_curve_deviation`) with the S20
+  Interfaces signatures. Tests: `tests/skin.rs` (proptests + measured tests),
+  `tests/golden_skin.rs` with goldens `tests/golden/nurbs/skin_dome.json` and
+  `skin_approximated.json` (`AMG_BLESS=1` rewrites), unit tests per module; bench
+  `benches/skin.rs`. The amg-nurbs suite (109 tests) runs in about 3.8 s under nextest.
+- **Measured** (tests print them):
+  1. Exact path: 256 random sets (degree 1–5, half rational, different knot vectors) give
+     outputs within 9.9e-2·ε of the inputs (ε = 1e-12·max(1, D)). Approximated path (24 sets,
+     forced): worst 9.05e-6 mm ≤ `fit_tol` 1e-5, at most 79 poles ≤ `max_poles`; end points
+     exact, end tangents within 1e-9 relative, planar rational arcs stay planar (|z| < 1e-12).
+     `exact_pole_limit_boundary` checks Exact at limit = union pole count and Approximated at
+     union − 1.
+  2. Section reproduction, exact path: 128 random lofts (one in three closed, rational and apex
+     sections included) worst 2.7e-3·ε; approximated skin `max_section_error` 1.1e-13 mm, the
+     rational-weight fallback 6.1e-6 mm (≤ `fit_tol`).
+  3. Shared patch boundaries (and the v-seam of closed lofts) are compared with `to_bits` in
+     every skin test. G1 across tangent-merged segments (100 samples per boundary): exact path
+     1.4e-15 rad, repaired splines 7.8e-13 rad, repaired rational arcs 1.3e-14 rad.
+  4. G1 / G2 end conditions vs analytic plane: 0 rad / 0 relative; vs cylinder (rim and ruling
+     cases): 5.0e-15 rad / 8.7e-14 relative (100 boundary samples). `PointTangent` apex: S_v off
+     the tangent plane by at most 7.4e-16 rad.
+  5. Two sections without end conditions: degree 1 in v, 2 v-poles, every point on the ruling.
+  6. Bench (criterion, shared machine with another worker building): 6 sections × 8 segments
+     exact path **0.67 ms** (< 2, 1284 poles), approximated **8.6 ms** (< 10, 1056 poles, max
+     section error 1.0e-6 mm); exact + G1 start 1.1 ms; `make_compatible` of 6 segments 16 µs;
+     `boundary_continuity` 100 samples 0.35 ms; `curve_surface_deviation` 100 samples 11 ms.
+- **Semantics / deviations** (the S20 Interfaces comments point here):
+  - End-condition directions point toward the loft interior (toward the neighbouring section):
+    `S_v = +m·dir` at the first section, `S_v = −m·dir` at the last. Magnitudes are
+    `m = weight · L / Δv` (L = mean distance between the end section's control points and its
+    neighbour's, Δv = end gap of the v-parameters), so weight 1 is the natural speed for any
+    v-parametrisation; nurbs note §5.3 says `weight · L`, which is the same for two sections on
+    `[0, 1]`. `Smooth` sets the normal part of `S_vv` to `κ_n |S_v|²` and keeps the tangential
+    part of the G1-only skin (note §5.3). Field targets are sampled at the Greville abscissae
+    + 4 points per span and fitted by LSQ in the section's u-basis; vertex values are shared.
+  - `LoftSurfaces::v_params` has one value per section, plus the closing value when `closed`.
+    `VParams::Explicit` takes the same count. Closed lofts are periodic in v, clamped at the
+    first section; `closed` or `ruled` with end conditions, and point sections in closed lofts,
+    are `Degenerate`.
+  - Additive derives: `SkinOpts: Debug`, manual `Debug` for `EndCondition` (`dyn` fields print
+    as `..`).
+  - Approximated path (note §5.2): the shared knot vector is built by merging clusters of
+    neighbouring union knots (multiplicity-weighted averages) rather than eq. 9.8 averaging, so
+    every source joint keeps a nearby target knot; n starts at `min(max input poles,
+    max_poles)` and grows by ≥ 25 % or to the count an h^p convergence estimate predicts.
+    Outputs are at least cubic. End tangents are always kept (not only at G1 vertices), which
+    is what keeps G1 across tangent-merged segments. `TooManyPoles { needed: max_poles + 1 }`
+    is a lower bound.
+  - Tangent-merged vertices whose exact compatible curves would break G1 (different left/right
+    speed ratios per section, or non-uniform rational weights) are re-approximated with end
+    tangents of one common ratio (`CompatMethod::Approximated` for those patches).
+  - Rational sections are skinned in homogeneous space with per-segment weight scaling so
+    neighbours agree at shared vertices; if the interpolated weights turn non-positive, the
+    loft is rebuilt from non-rational approximations of all sections.
+  - Crate-internal `fit` changes (same crate, no public API change): `onto_knots_mapped`
+    (`approximate_onto_knots` with an optional Hermite parameter map for prescribed end speeds
+    and a cheap error floor / early abort), `closed_core` (periodic interpolation at given
+    parameters, shared by every column of a closed skin), a fix in `lsq::solve_poles` (the
+    basis cache was not filled when every pole is fixed by constraints), and the error measure
+    of `approximate_onto_knots` now refines at most the 8 largest local maxima (bounded cost for
+    near-exact fits). The KH-13 tests pass unchanged.
+- **Gates:** `cargo fmt` clean (per package; `cargo fmt --all --check` itself fails on this
+  Windows machine with "os error 206", command line too long, independent of KH-14),
+  `cargo clippy --workspace --all-targets -- -D warnings` clean, `cargo nextest run -p amg-nurbs`
+  109/109.
+- **Leftovers:** the `CrossBoundaryField` implementation for B-rep faces belongs to KH-08
+  (amg-brep). `check` uses the certified closest point and is slow (≈ 0.1 ms per surface
+  sample); fine for tests and validation, not for inner loops.
 
 ## Interface changes
 
