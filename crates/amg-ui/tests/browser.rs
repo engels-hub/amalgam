@@ -22,7 +22,7 @@ use amg_doc::{
 };
 use amg_ui::app::CmdEnv;
 use amg_ui::browser::visibility::{VISIBILITY_KIND, hidden};
-use amg_ui::browser::{BrowserAnchor, BrowserNode, BrowserProvider, NodeKey};
+use amg_ui::browser::{BrowserAnchor, BrowserNode, BrowserProvider, NodeKey, ROW_HEIGHT};
 use amg_ui::command::CmdId;
 use amg_ui::file::FileOp;
 use amg_ui::module::{Registrar, UiModule};
@@ -651,4 +651,158 @@ fn a_replaced_document_rebuilds_the_tree() {
     h.drive_until_idle();
     assert!(has_label(&mut h, "Other"), "the root shows the design name");
     assert!(!has_label(&mut h, "Bodies"), "empty folders are not shown");
+}
+
+// ---- UI-27: row icons --------------------------------------------------------------------------
+
+/// The screen rect of the widget with accessible name `label`.
+fn rect_of(h: &mut AppHarness, label: &str) -> egui::Rect {
+    h.kittest().get_by_label(label).rect()
+}
+
+/// Bounds of what the last frame painted inside `area`: glyph ink and textured quads.
+fn ink_in(h: &mut AppHarness, area: egui::Rect) -> egui::Rect {
+    fn walk(shape: &egui::Shape, area: egui::Rect, out: &mut egui::Rect) {
+        let found = match shape {
+            egui::Shape::Vec(v) => {
+                v.iter().for_each(|s| walk(s, area, out));
+                return;
+            }
+            egui::Shape::Text(t) => t.galley.mesh_bounds.translate(t.pos.to_vec2()),
+            egui::Shape::Mesh(m) => m.calc_bounds(),
+            egui::Shape::Rect(r) if r.fill_texture_id() != egui::TextureId::default() => r.rect,
+            _ => return,
+        };
+        if area.expand(0.5).contains_rect(found) {
+            *out = out.union(found);
+        }
+    }
+    let mut out = egui::Rect::NOTHING;
+    for s in &h.kittest().output().shapes {
+        walk(&s.shape, area, &mut out);
+    }
+    out
+}
+
+/// Whether the last frame filled `area` (or slightly more) with the hover background.
+fn hover_drawn(h: &mut AppHarness, area: egui::Rect) -> bool {
+    fn walk(shape: &egui::Shape, area: egui::Rect, fill: egui::Color32) -> bool {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().any(|s| walk(s, area, fill)),
+            egui::Shape::Rect(r) => {
+                r.fill == fill
+                    && r.rect.expand(0.5).contains_rect(area)
+                    && area.expand(2.0).contains_rect(r.rect)
+            }
+            _ => false,
+        }
+    }
+    let ctx = h.kittest().ctx.clone();
+    let fill = ctx.global_style().visuals.widgets.hovered.weak_bg_fill;
+    h.kittest()
+        .output()
+        .shapes
+        .iter()
+        .any(|s| walk(&s.shape, area, fill))
+}
+
+/// The fixture at 100 % scale with Bracket A grounded, so its row has the lock mark (the
+/// assembly module's "Grounded" pin).
+fn grounded_fixture() -> Fixture {
+    let mut f = fixture();
+    f.h.kittest().set_pixels_per_point(1.0);
+    let occ =
+        f.h.document()
+            .design()
+            .occurrences()
+            .find(|(_, o)| o.component == f.comps[0])
+            .map(|(id, _)| id)
+            .expect("occurrence of Bracket A");
+    commit(
+        &mut f.h,
+        Command::SetOccurrenceGrounded {
+            occ,
+            grounded: true,
+        },
+    );
+    f
+}
+
+const LOCK: &str = "Grounded Bracket A";
+
+#[test]
+fn eye_and_lock_icons_are_16_pt_in_24_pt_targets() {
+    let mut h = grounded_fixture().h;
+    // The eye shown, the lock, then the eye hidden.
+    for label in ["Hide Bracket A", LOCK, "Show Bracket A"] {
+        if label == "Show Bracket A" {
+            click_button(&mut h, "Hide Bracket A");
+        }
+        let target = rect_of(&mut h, label);
+        let ink = ink_in(&mut h, target);
+        eprintln!(
+            "UI-27 `{label}`: target {:?}, icon {:?}",
+            target.size(),
+            ink.size()
+        );
+        assert!(
+            target.width() >= 24.0 && target.height() >= 24.0 && target.height() <= ROW_HEIGHT,
+            "{label}: target {target:?}"
+        );
+        // Icons are wider than tall (the eye) or square: the larger side is the icon size.
+        assert!(
+            ink.size().max_elem() >= amg_ui::icons::SIZE_PT,
+            "{label}: icon {ink:?}"
+        );
+    }
+}
+
+#[test]
+fn clicking_the_eye_or_the_lock_leaves_the_selection_unchanged() {
+    let Fixture { mut h, bodies, .. } = grounded_fixture();
+    click_button(&mut h, "Expand Bracket A");
+    click_button(&mut h, "Expand Bodies");
+    click(&mut h, "Body1");
+    let selection = |h: &mut AppHarness| {
+        h.app_mut().with_cx(|cx| {
+            cx.selection()
+                .items()
+                .iter()
+                .map(|i| i.entity.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = selection(&mut h);
+    assert_eq!(before.len(), 1);
+
+    // Another row's eye.
+    click_button(&mut h, "Hide Body2");
+    assert!(!h.document().design().body_props(bodies[1]).visible);
+    assert_eq!(selection(&mut h), before);
+    click_button(&mut h, "Show Body2");
+    assert!(h.document().design().body_props(bodies[1]).visible);
+    assert_eq!(selection(&mut h), before);
+
+    // The lock is a mark: clicking it changes nothing.
+    let depth = h.document().history().stack().applied();
+    click(&mut h, LOCK);
+    assert_eq!(h.document().history().stack().applied(), depth);
+    assert_eq!(selection(&mut h), before);
+}
+
+#[test]
+fn hovering_a_row_icon_draws_its_background() {
+    let mut h = grounded_fixture().h;
+    for label in ["Expand Bracket A", "Hide Bracket A", LOCK] {
+        h.kittest().remove_cursor();
+        h.drive_until_idle();
+        let target = rect_of(&mut h, label);
+        assert!(
+            !hover_drawn(&mut h, target),
+            "{label}: no highlight at rest"
+        );
+        h.kittest().hover_at(target.center());
+        h.drive_until_idle();
+        assert!(hover_drawn(&mut h, target), "{label}: highlight on hover");
+    }
 }

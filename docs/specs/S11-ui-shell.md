@@ -943,7 +943,7 @@ All lane D. Phases are proposals (roadmap not edited here; see the Refinement lo
 | UI-24 | Descriptive command icons (owner 2026-11-29): replace the generic and repeated icons with custom ones, one per command, that show what the button does (Fusion-style pictograms: the operation's result on a small sample shape), same style, both themes; register through UI-23's `Registrar::icon` | UI-23 | P1 | Todo | 1. No two commands in any toolbar, menu or context menu share an icon; a test over the registry fails on duplicates and on commands without their own icon. 2. Each icon reads at 16, 24 and 32 px in both themes (owner visual check). 3. Hover text keeps the command name. |
 | UI-25 | Hit-target size (a11y, owner 2026-11-29): every clickable target (buttons, toggles, combo boxes, tree rows, eye icons, tabs) is at least 24 px tall at 100 % scale (WCAG 2.2 target size, minimum), through the shared theme (`spacing.interact_size`, button padding) rather than per-call fixes | UI-02 | P1 | Done | 1. A UI test walks every panel, toolbar, dialog and the browser at 100 % scale and finds no clickable widget smaller than 24 × 24 px. 2. Layouts do not clip at 1280 × 720. |
 | UI-26 | Drag-to-change number fields (owner 2026-11-29): every numeric and expression input can be scrubbed by dragging on it (value changes with horizontal drag; Shift fine, Ctrl coarse; units and limits respected), while clicking still edits the text and expressions stay editable | UI-05 | P1 | Review | 1. Every numeric field in the dialog framework (UI-05) and the hand-built dialogs supports drag; a test drags each kind (length, angle, count, ratio) and checks the value, step and clamping. 2. A field holding an expression (`d1 * 2`) asks before a drag replaces it with a number. 3. Undo records one step per drag. |
-| UI-27 | Browser visibility icons (owner 2026-11-29): the eye (show/hide) and other row icons in the browser are at least 16 px icons inside a 24 px target, with a hover state | UI-07, UI-25 | P1 | Todo | 1. The browser's eye and lock icons render at ≥ 16 px with ≥ 24 px hit targets at 100 % scale. 2. Clicking them toggles visibility without selecting the row. |
+| UI-27 | Browser visibility icons (owner 2026-11-29): the eye (show/hide) and other row icons in the browser are at least 16 px icons inside a 24 px target, with a hover state | UI-07, UI-25 | P1 | Review | 1. The browser's eye and lock icons render at ≥ 16 px with ≥ 24 px hit targets at 100 % scale. 2. Clicking them toggles visibility without selecting the row. |
 | UI-28 | Demo mesh off by default (owner 2026-11-29): the RND-01 demo icosphere is shown only with a new `--demo` flag; without it an empty design shows the grid only. `--no-demo` stays accepted (no-op) | UI-20 | P0 | Done (empty design shows the grid once RND-17 lands) | 1. `amg-app` without flags shows no demo mesh; `--demo` shows it. 2. A test of the argument parser covers both flags. |
 
 **Dependency changes from the Draft:**
@@ -2842,6 +2842,26 @@ profile). Done-when 2 now says so; the UI-16 tutorial test already checks all 6 
 - Not draggable: the sketch tools' heads-up length / angle input (keyboard text drawn at the cursor, no widget; the cursor itself sets the value), the suppressed-instances text list (a list, not a number) and egui's built-in colour picker.
 
 *Gates:* `cargo fmt -p <crate> --check` for every crate (`--all` hits the Windows command-line limit, os error 206, in this worktree); `cargo clippy --workspace --all-targets -- -D warnings` and `-p amg-ui`; `cargo nextest run -p amg-ui`: 492 passed, 2 skipped; `-p amg-features`: 427 passed, 1 skipped. Tests: `tests/scrub.rs` and `sketch_constraints.rs::dragging_the_dimension_editor_field_is_one_undo_entry`. No `occt` run.
+
+### 2026-11-30 - UI-27 browser row icons (lane D; status Review)
+*Landed (`browser.rs` only; no API change, no icon registry or command icon change):*
+- Node icons and decoration items (the assembly rows' Grounded pin, pending mark, activate radio, out-of-date button) are `icons::SIZE_PT` (16, was 14). Items and marks sit in 24 x 24 pt.
+- The eye stays the emoji glyph, drawn at 22 pt and centred by its ink in its 24 x 24 button: ink 16 x 11 pt (the font's eye is wider than tall; its text line is taller than the row, so the button does not lay it out). The expand arrow and the error / warning badges use a 16 pt font.
+- Hover: the arrow, eye and clickable items show egui's button background while hovered; marks paint the same fill.
+
+*Done when:* `tests/browser.rs`, at 100 % scale. 1. `eye_and_lock_icons_are_16_pt_in_24_pt_targets` (eye shown and hidden, pin; targets 24 x 24, eye ink 16 x 11, pin icon square 16 x 16). 2. `clicking_the_eye_or_the_lock_leaves_the_selection_unchanged`. Hover: `hovering_a_row_icon_draws_its_background`.
+
+*Deviations:*
+- There is no lock toggle in the browser. The "lock" is the Grounded pin (ASM-10), a mark that is not clickable: it got the size and hover fill, and clicking it changes neither the document nor the selection. Ground / Unground stay in the row menu.
+- "At least 16" is the larger side of what is drawn for the eye, and the icon square for SVG icons. The arrow and badge glyphs have a 16 pt font; their ink is smaller.
+
+*Tests changed because icons grew:* `snapshots/shell_dark.png`, `shell_light.png` regenerated (only the browser rows differ).
+
+*Leftovers:*
+- Owner check in `cargo app` of the sizes and hover.
+- The browser bench (`benches/browser.rs`) was not re-run; the new per-row work is one cached glyph layout per eye.
+
+*Gates:* `cargo fmt --check` for every crate (`--all` hits os error 206); `cargo clippy --workspace --all-targets -- -D warnings` (with `AMG_VCPKG_INSTALLED`) and `-p amg-ui`; `cargo nextest run -p amg-ui`: 503 passed, 2 skipped.
 
 ## Interface changes
 
