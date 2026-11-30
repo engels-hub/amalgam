@@ -213,6 +213,22 @@ impl CommandDef {
         self
     }
 
+    /// The hover text of the command's buttons (UI-24): the command name first, so an icon
+    /// always has its name on hover, then `detail` (the tooltip or the disabled reason) on a
+    /// second line unless it is empty or only repeats the name.
+    pub fn hover_text(&self, detail: &str) -> String {
+        let name = self.label.trim_end_matches('…');
+        let detail = detail.trim();
+        if detail.is_empty() || detail == name || detail == self.label {
+            name.to_owned()
+        } else {
+            format!(
+                "{name}
+{detail}"
+            )
+        }
+    }
+
     /// Adds a placement.
     #[must_use]
     pub fn placed(mut self, p: Placement) -> CommandDef {

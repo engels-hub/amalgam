@@ -488,7 +488,7 @@ fn commands() -> Vec<Cmd> {
     vec![
         Cmd {
             id: NEW_SETUP,
-            icon: crate::icons::ids::PLUS,
+            icon: crate::icons::cmd::AM_NEW_SETUP,
             label: "New Setup…",
             tooltip: "Create a print setup on a machine from the library or your machine folder",
             keywords: &[
@@ -506,7 +506,7 @@ fn commands() -> Vec<Cmd> {
         },
         Cmd {
             id: EDIT_MACHINE,
-            icon: crate::icons::ids::PRINTER,
+            icon: crate::icons::cmd::AM_EDIT_MACHINE,
             label: "Edit Machine…",
             tooltip: "Change the build volume, bed origin and filament slots of the setup's machine (saved as a user profile)",
             keywords: &[
@@ -523,7 +523,7 @@ fn commands() -> Vec<Cmd> {
         },
         Cmd {
             id: ADD_BODIES,
-            icon: crate::icons::ids::CUBE_PLUS,
+            icon: crate::icons::cmd::AM_ADD_BODIES,
             label: "Add Bodies",
             tooltip: "Add the selected mesh bodies to the active plate (no selection: choose them)",
             keywords: &["plate", "item", "print", "add"],
@@ -534,7 +534,7 @@ fn commands() -> Vec<Cmd> {
         },
         Cmd {
             id: REMOVE_ITEMS,
-            icon: crate::icons::ids::DELETE,
+            icon: crate::icons::cmd::AM_REMOVE_ITEMS,
             label: "Remove from Plate",
             tooltip: "Remove the selected items from the active plate (the bodies stay in the design)",
             keywords: &["plate", "item", "delete", "remove"],
@@ -545,7 +545,7 @@ fn commands() -> Vec<Cmd> {
         },
         Cmd {
             id: PLACE_FACE_DOWN,
-            icon: crate::icons::ids::FACE_DOWN,
+            icon: crate::icons::cmd::AM_PLACE_FACE_DOWN,
             label: "Place on Plate",
             tooltip: "Pick a face of an item; it is turned to lie face down on the plate",
             keywords: &["face down", "lay flat", "orient", "plate", "place"],
@@ -556,7 +556,7 @@ fn commands() -> Vec<Cmd> {
         },
         Cmd {
             id: DROP,
-            icon: crate::icons::ids::DROP,
+            icon: crate::icons::cmd::AM_DROP,
             label: "Drop to Plate",
             tooltip: "Lower the selected items (or all) onto the plate",
             keywords: &["plate", "z", "lower", "drop"],
@@ -567,7 +567,7 @@ fn commands() -> Vec<Cmd> {
         },
         Cmd {
             id: MOVE_ROTATE,
-            icon: crate::icons::ids::MOVE_ROTATE,
+            icon: crate::icons::cmd::AM_MOVE_ROTATE,
             label: "Move/Rotate…",
             tooltip: "Move and rotate an item numerically (x, y, elevation, rotate Z, tilt)",
             keywords: &["move", "rotate", "translate", "position", "tilt", "angle"],
@@ -578,7 +578,7 @@ fn commands() -> Vec<Cmd> {
         },
         Cmd {
             id: CENTRE,
-            icon: crate::icons::ids::CENTRE,
+            icon: crate::icons::cmd::AM_CENTRE,
             label: "Centre on Plate",
             tooltip: "Move the selected items (or all) to the centre of the bed",
             keywords: &["center", "centre", "middle", "plate"],
@@ -589,7 +589,7 @@ fn commands() -> Vec<Cmd> {
         },
         Cmd {
             id: OVERHANG_TOGGLE,
-            icon: crate::icons::ids::OVERHANG,
+            icon: crate::icons::cmd::AM_OVERHANG_TOGGLE,
             label: "Overhang Analysis",
             tooltip: "Colour overhangs on the plate and show support estimates and islands",
             keywords: &["overhang", "support", "analysis", "islands"],
@@ -603,7 +603,7 @@ fn commands() -> Vec<Cmd> {
         },
         Cmd {
             id: OVERHANG_SETTINGS,
-            icon: crate::icons::ids::ADJUSTMENTS,
+            icon: crate::icons::cmd::AM_OVERHANG_SETTINGS,
             label: "Overhang Settings…",
             tooltip: "Critical angle, contact tolerance and support-estimate resolution of the setup",
             keywords: &[
@@ -619,7 +619,7 @@ fn commands() -> Vec<Cmd> {
         },
         Cmd {
             id: AUTO_ORIENT,
-            icon: crate::icons::ids::AUTO_ORIENT,
+            icon: crate::icons::cmd::AM_AUTO_ORIENT,
             label: "Auto-Orient…",
             tooltip: "Find good build orientations (arrives with AM-04)",
             keywords: &["orientation", "optimise", "optimize", "orient"],
@@ -630,7 +630,7 @@ fn commands() -> Vec<Cmd> {
         },
         Cmd {
             id: ARRANGE,
-            icon: crate::icons::ids::ARRANGE,
+            icon: crate::icons::cmd::AM_ARRANGE,
             label: "Arrange…",
             tooltip: "Pack the items on the plates (arrives with AM-05)",
             keywords: &["arrange", "pack", "nest", "layout"],
@@ -641,7 +641,7 @@ fn commands() -> Vec<Cmd> {
         },
         Cmd {
             id: SEND_TO_SLICER,
-            icon: crate::icons::ids::PRINTER,
+            icon: crate::icons::cmd::AM_SEND_TO_SLICER,
             label: "Send to Slicer",
             tooltip: "Write the active plate as 3MF and open it in the slicer (OrcaSlicer, Chitubox, …)",
             keywords: &[
@@ -654,7 +654,7 @@ fn commands() -> Vec<Cmd> {
         },
         Cmd {
             id: EXPORT_3MF,
-            icon: crate::icons::ids::EXPORT_PLATE,
+            icon: crate::icons::cmd::AM_EXPORT_3MF,
             label: "Export Plate 3MF…",
             tooltip: "Write the active plate to a 3MF file",
             keywords: &["3mf", "export", "save", "plate"],
@@ -665,7 +665,7 @@ fn commands() -> Vec<Cmd> {
         },
         Cmd {
             id: SETTINGS,
-            icon: crate::icons::ids::SETTINGS,
+            icon: crate::icons::cmd::AM_SETTINGS,
             label: "Manufacture Settings…",
             tooltip: "Slicer path, hand-off folder and user machine folder",
             keywords: &[
@@ -685,6 +685,7 @@ fn commands() -> Vec<Cmd> {
 
 /// Registers the module's workspace, tab, groups, commands, browser provider, layer and panel.
 pub fn register(r: &mut Registrar<'_>) {
+    crate::icons::register_set(r, crate::icons::cmd::AM_SET);
     let mut ws = WorkspaceDef::new("am", "Manufacture", 30);
     ws.default_panels = vec![PLATE_PANEL];
     ws.on_enter = Some(open_panel);

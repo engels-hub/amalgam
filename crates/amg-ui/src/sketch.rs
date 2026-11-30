@@ -47,7 +47,8 @@ pub mod view;
 
 use crate::command::{CmdAction, CmdId, CommandDef, Enablement, Enabler, Placement};
 use crate::design::SKETCH_CONTEXT;
-use crate::module::{GroupId, Registrar, UiModule};
+use crate::icons::cmd;
+use crate::module::{GroupId, IconId, Registrar, UiModule};
 use crate::tool::{Tool, ToolInit};
 use crate::{app::AppCx, app::CmdEnv, timeline};
 
@@ -199,9 +200,14 @@ fn toggle_construction(cx: &mut AppCx<'_>) {
     });
 }
 
+/// The command's UI-24 pictogram (`cmd-sketch-...`), else `fallback`.
+fn own_icon(id: &str, fallback: IconId) -> IconId {
+    crate::icons::icon_for(cmd::SKETCH_SET, id).unwrap_or(fallback)
+}
+
 /// Registers the sketch commands, the session layer and the timeline info of sketches.
 pub fn register(r: &mut Registrar<'_>) {
-    use crate::icons::ids;
+    crate::icons::register_set(r, cmd::SKETCH_SET);
     r.doc_layer(SKETCH_LAYER);
     r.command(
         CommandDef::new(
@@ -209,7 +215,7 @@ pub fn register(r: &mut Registrar<'_>) {
             "Create Sketch",
             CmdAction::StartTool(start_create),
         )
-        .with_icon(ids::SKETCH)
+        .with_icon(cmd::SKETCH_SKETCH)
         .with_tooltip("Create a 2D sketch on an origin plane or a construction plane")
         .with_keywords(&["sketch", "2d", "draw", "plane", "profile"])
         .with_enabler(Enabler::When(not_in_sketch))
@@ -236,7 +242,7 @@ pub fn register(r: &mut Registrar<'_>) {
                 cx.request_repaint();
             }),
         )
-        .with_icon(ids::SKETCH_FINISH)
+        .with_icon(cmd::SKETCH_FINISH)
         .with_tooltip("Leave sketch mode")
         .with_keywords(&["sketch", "finish", "stop", "exit", "done"])
         .with_enabler(Enabler::When(in_sketch))
@@ -248,7 +254,7 @@ pub fn register(r: &mut Registrar<'_>) {
     );
     r.command(
         CommandDef::new(LINE_CMD.0, "Line", CmdAction::StartTool(start_line))
-            .with_icon(ids::LINE)
+            .with_icon(cmd::SKETCH_LINE)
             .with_tooltip(
                 "Draw chained lines with inference; type a length, drag back from the end for a \
                  tangent arc",
@@ -270,7 +276,7 @@ pub fn register(r: &mut Registrar<'_>) {
         let def = kind.def();
         let action = CmdAction::StartTool(start_shape(kind));
         let mut cmd = CommandDef::new(def.id.0, def.label, action)
-            .with_icon(def.icon)
+            .with_icon(own_icon(def.id.0, def.icon))
             .with_tooltip(def.tooltip)
             .with_keywords(def.keywords)
             .with_enabler(Enabler::When(in_sketch))
@@ -286,7 +292,7 @@ pub fn register(r: &mut Registrar<'_>) {
             "Normal / Construction",
             CmdAction::Run(toggle_construction),
         )
-        .with_icon(ids::CONSTRUCTION)
+        .with_icon(cmd::SKETCH_CONSTRUCTION)
         .with_tooltip(
             "Toggle the selected curves between normal and construction geometry (nothing \
              selected: the style of new geometry)",
@@ -303,7 +309,7 @@ pub fn register(r: &mut Registrar<'_>) {
             def.label,
             CmdAction::StartTool(start_project(kind)),
         )
-        .with_icon(def.icon)
+        .with_icon(own_icon(def.id.0, def.icon))
         .with_tooltip(def.tooltip)
         .with_keywords(def.keywords)
         .with_enabler(Enabler::When(in_sketch))
@@ -316,7 +322,7 @@ pub fn register(r: &mut Registrar<'_>) {
     {
         let def = DIMENSION_DEF;
         let mut cmd = CommandDef::new(def.id.0, def.label, CmdAction::StartTool(start_dimension))
-            .with_icon(def.icon)
+            .with_icon(own_icon(def.id.0, def.icon))
             .with_tooltip(def.tooltip)
             .with_keywords(def.keywords)
             .with_enabler(Enabler::When(in_sketch))
@@ -334,7 +340,7 @@ pub fn register(r: &mut Registrar<'_>) {
                 def.label,
                 CmdAction::StartTool(start_constraint(tool)),
             )
-            .with_icon(def.icon)
+            .with_icon(own_icon(def.id.0, def.icon))
             .with_tooltip(def.tooltip)
             .with_keywords(def.keywords)
             .with_enabler(Enabler::When(in_sketch))
@@ -352,7 +358,7 @@ pub fn register(r: &mut Registrar<'_>) {
             def.label,
             CmdAction::StartTool(start_modify(kind)),
         )
-        .with_icon(def.icon)
+        .with_icon(own_icon(def.id.0, def.icon))
         .with_tooltip(def.tooltip)
         .with_keywords(def.keywords)
         .with_enabler(Enabler::When(in_sketch))
@@ -372,7 +378,7 @@ pub fn register(r: &mut Registrar<'_>) {
             "Select Sketch Geometry",
             CmdAction::StartTool(start_select),
         )
-        .with_icon(ids::SELECT)
+        .with_icon(cmd::SKETCH_SELECT)
         .with_tooltip("Select and drag sketch geometry")
         .with_keywords(&["sketch", "select", "drag", "move"])
         .with_enabler(Enabler::When(in_sketch))
@@ -381,7 +387,7 @@ pub fn register(r: &mut Registrar<'_>) {
     r.feature_ui(timeline::FeatureUiInfo {
         kind: crate::app::SKETCH_FEATURE_KIND,
         display_name: "Sketch",
-        icon: ids::SKETCH,
+        icon: cmd::SKETCH_SKETCH,
         edit: timeline::EditAction::SketchMode,
     });
 }

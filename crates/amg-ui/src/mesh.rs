@@ -105,6 +105,7 @@ starters! {
 
 /// Registers the module's workspaces, tabs, groups and panels.
 pub fn register(r: &mut Registrar<'_>) {
+    crate::icons::register_set(r, crate::icons::cmd::MESH_SET);
     r.toolbar_tab(TabDef {
         id: MESH_TAB,
         workspace: DESIGN,
@@ -148,7 +149,7 @@ pub fn register(r: &mut Registrar<'_>) {
             "Mesh Analysis",
             CmdAction::Run(|cx| cx.open_panel(ANALYSIS_PANEL)),
         )
-        .with_icon(crate::icons::ids::ANALYSIS)
+        .with_icon(crate::icons::cmd::MESH_ANALYSIS)
         .with_tooltip("Report and highlight holes, non-manifold, flipped and intersecting faces")
         .with_keywords(&["inspect", "defects", "check", "watertight", "manifold"])
         .placed(Placement::Toolbar {

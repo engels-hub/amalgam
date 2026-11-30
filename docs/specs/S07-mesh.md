@@ -1784,3 +1784,7 @@ Code: `crates/amg-features/src/mesh/` (`mod.rs`, `base.rs` OutputMode + input/em
 - Additive in `amg-mesh`: `DecimateOpts::protected_faces`, `RemeshOpts::protected_faces` (both `Option<Vec<bool>>`, default `None`, so every `..Default::default()` literal is unchanged), `AutoProtectOpts`, `auto_protect_faces`, `faces_inside`, `or_flags`.
 - Additive in `amg-features::mesh`: `ProtectParams`; `RemeshParams::protect` and `ReduceParams::protect` (serde default, skipped when default: files without it load and compute as before, files with nothing protected are written as before). `mesh.remesh` / `mesh.reduce` stay v1. `MeshReduceFeature` now implements `validate` (blocker rules only).
 - `amg-ui::mesh` (lane C module): `OpParams::{Remesh, Reduce}` gained `protect` / `auto_protect` fields; `MeshOp::has_protect`, `OpParams::{protect_toggles, protect_params, feature_protected}`. No framework change.
+
+### 2026-11-30 - UI-24 command icons (S11, lane D)
+
+- `amg-ui::mesh` registers `icons::cmd::MESH_SET`; `MeshOp::icon()` and Mesh Analysis return `icons::cmd::MESH_*` (one pictogram per op; no behaviour change).

@@ -330,6 +330,7 @@ type Row = (CmdId, &'static str, IconId, Enabler, fn(&mut AppCx<'_>));
 
 /// Registers the module's icons, commands, browser rows, document layer and timeline info.
 pub fn register(r: &mut Registrar<'_>) {
+    crate::icons::register_set(r, crate::icons::cmd::ASSEMBLY_SET);
     amg_features::assembly::link();
     for (id, bytes) in ICONS {
         r.icon(*id, bytes);
@@ -345,70 +346,70 @@ pub fn register(r: &mut Registrar<'_>) {
         (
             cmd::NEW_COMPONENT,
             labels::NEW_COMPONENT,
-            crate::icons::ids::COMPONENT,
+            crate::icons::cmd::ASSEMBLY_NEW_COMPONENT,
             Enabler::Always,
             run_new_component,
         ),
         (
             cmd::ACTIVATE,
             "Activate Component",
-            icon_ids::ACTIVE,
+            crate::icons::cmd::ASSEMBLY_ACTIVATE,
             Enabler::When(can_activate),
             run_activate,
         ),
         (
             cmd::GROUND,
             labels::GROUND,
-            icon_ids::GROUNDED,
+            crate::icons::cmd::ASSEMBLY_GROUND,
             Enabler::When(can_ground),
             run_ground,
         ),
         (
             cmd::UNGROUND,
             labels::UNGROUND,
-            icon_ids::UNGROUND,
+            crate::icons::cmd::ASSEMBLY_UNGROUND,
             Enabler::When(can_unground),
             run_unground,
         ),
         (
             cmd::FROM_BODIES,
             labels::FROM_BODIES,
-            icon_ids::FROM_BODIES,
+            crate::icons::cmd::ASSEMBLY_COMPONENTS_FROM_BODIES,
             Enabler::When(can_create),
             run_from_bodies,
         ),
         (
             cmd::COPY,
             "Copy Occurrence",
-            icon_ids::COPY,
+            crate::icons::cmd::ASSEMBLY_COPY,
             Enabler::When(has_occurrence),
             run_copy,
         ),
         (
             cmd::PASTE,
             "Paste Occurrence",
-            icon_ids::PASTE,
+            crate::icons::cmd::ASSEMBLY_PASTE,
             Enabler::When(can_paste),
             run_paste,
         ),
         (
             cmd::DELETE,
             "Delete Occurrence",
-            crate::icons::ids::DELETE,
+            crate::icons::cmd::ASSEMBLY_DELETE,
             Enabler::When(has_occurrence),
             run_delete,
         ),
         (
             cmd::CAPTURE,
             "Capture Position",
-            icon_ids::CAPTURE,
+            crate::icons::cmd::ASSEMBLY_CAPTURE_POSITION,
             Enabler::When(can_capture),
             actions::capture,
         ),
         (
             cmd::REVERT,
             "Revert Position",
-            icon_ids::REVERT,
+            crate::icons::cmd::ASSEMBLY_REVERT_POSITION,
             Enabler::When(can_revert),
             position::revert,
         ),
@@ -423,7 +424,7 @@ pub fn register(r: &mut Registrar<'_>) {
     }
     r.command(
         CommandDef::new(MOVE_CMD.0, "Move/Copy", CmdAction::StartTool(moving::start))
-            .with_icon(icon_ids::MOVE)
+            .with_icon(crate::icons::cmd::ASSEMBLY_MOVE)
             .with_enabler(Enabler::When(moving::can_move))
             .with_tooltip("Move or copy components: triad, point to point or values")
             .with_keywords(&[
@@ -440,12 +441,12 @@ pub fn register(r: &mut Registrar<'_>) {
         (
             amg_doc::positions::CAPTURE_POSITION_KIND,
             "Capture Position",
-            icon_ids::CAPTURE,
+            crate::icons::cmd::ASSEMBLY_CAPTURE_POSITION,
         ),
         (
             amg_features::assembly::BODIES_TO_COMPONENTS_KIND,
             "Move Bodies",
-            icon_ids::FROM_BODIES,
+            crate::icons::cmd::ASSEMBLY_COMPONENTS_FROM_BODIES,
         ),
     ] {
         r.feature_ui(FeatureUiInfo {

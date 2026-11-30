@@ -2104,3 +2104,7 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   planes as Section Analysis bases.
 - Lane E and framework changes: S01 Interface changes 2026-11-29, S10 Interface changes
   2026-11-29, S11 Interface changes 2026-11-29 (CON-05).
+
+### 2026-11-30 - UI-24 command icons (S11, lane D)
+
+- `amg-ui::construct` and `amg-ui::inspect` register their own UI-24 pictogram tables (`icons::register_set(r, icons::cmd::{CONSTRUCT_SET, INSPECT_SET})`); `construct::icon_of` and the inspect commands' `.with_icon(..)` now use `icons::cmd::*` (one icon per command, no behaviour change).

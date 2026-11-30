@@ -134,21 +134,21 @@ impl MeshOp {
 
     /// The op's icon (UI-23).
     pub fn icon(self) -> crate::module::IconId {
-        use crate::icons::ids;
+        use crate::icons::cmd;
         match self {
-            MeshOp::Repair => ids::REPAIR,
-            MeshOp::Remesh => ids::REMESH,
-            MeshOp::Reduce => ids::REDUCE,
-            MeshOp::Smooth => ids::SMOOTH,
-            MeshOp::PlaneCut => ids::CUT,
-            MeshOp::Shell => ids::SHELL,
-            MeshOp::Combine => ids::COMBINE,
-            MeshOp::Separate => ids::SEPARATE,
-            MeshOp::ReverseNormal => ids::REVERSE_NORMAL,
-            MeshOp::EraseFill => ids::ERASE,
-            MeshOp::Wrap => ids::WRAP,
-            MeshOp::FaceGroups => ids::FACE_GROUPS,
-            MeshOp::Convert => ids::POLYGON,
+            MeshOp::Repair => cmd::MESH_REPAIR,
+            MeshOp::Remesh => cmd::MESH_REMESH,
+            MeshOp::Reduce => cmd::MESH_REDUCE,
+            MeshOp::Smooth => cmd::MESH_SMOOTH,
+            MeshOp::PlaneCut => cmd::MESH_PLANE_CUT,
+            MeshOp::Shell => cmd::MESH_SHELL,
+            MeshOp::Combine => cmd::MESH_COMBINE,
+            MeshOp::Separate => cmd::MESH_SEPARATE,
+            MeshOp::ReverseNormal => cmd::MESH_REVERSE_NORMAL,
+            MeshOp::EraseFill => cmd::MESH_ERASE_FILL,
+            MeshOp::Wrap => cmd::MESH_WRAP,
+            MeshOp::FaceGroups => cmd::MESH_FACE_GROUPS,
+            MeshOp::Convert => cmd::MESH_CONVERT,
         }
     }
 

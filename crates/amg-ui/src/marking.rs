@@ -352,9 +352,9 @@ fn command_button(
         crate::icons::button(ui, def.icon, label, en == Enablement::Enabled).selected(hot),
     );
     if let Enablement::Disabled(reason) = &en {
-        r = r.on_disabled_hover_text(reason.as_ref());
-    } else if !def.tooltip.is_empty() {
-        r = r.on_hover_text(def.tooltip.as_ref());
+        r = r.on_disabled_hover_text(def.hover_text(reason));
+    } else {
+        r = r.on_hover_text(def.hover_text(&def.tooltip));
     }
     r
 }
