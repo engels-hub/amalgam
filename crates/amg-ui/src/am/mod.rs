@@ -36,6 +36,12 @@
 //! cancel-and-supersede, keeps the fine per-face class buffer per item, marks the island
 //! vertices and shows the item / plate metrics in the Plate panel. Overhang Settings edits α,
 //! the contact tolerance and the support resolution of the setup with a live preview.
+//!
+//! AM-07 ([`printability`]): the Printability Check toggle runs `amg_am::printability` for the
+//! plate as a job once the items hold still (thin walls from the MESH-11 wall thickness, small
+//! features, layer islands and bridges from a sliced preview), shows the wall-thickness field
+//! overlay with the MESH-11 legend, marks islands, small features and bridges on the plate and
+//! lists the findings per item in the Plate panel.
 
 pub mod browser;
 pub mod dialogs;
@@ -43,6 +49,7 @@ pub mod layer;
 pub mod machine_edit;
 pub mod output;
 pub mod overhang;
+pub mod printability;
 pub mod settings;
 pub mod tools;
 
@@ -115,6 +122,8 @@ pub const CENTRE: CmdId = CmdId("am.centre");
 pub const OVERHANG_TOGGLE: CmdId = CmdId("am.overhang_toggle");
 /// Overhang Settings dialog: α, contact tolerance, support resolution (AM-12).
 pub const OVERHANG_SETTINGS: CmdId = CmdId("am.overhang_settings");
+/// Printability check: thin walls, small features, layer islands, bridges (AM-07).
+pub const PRINTABILITY_TOGGLE: CmdId = CmdId("am.printability_toggle");
 /// Auto-Orient (AM-04).
 pub const AUTO_ORIENT: CmdId = CmdId("am.auto_orient");
 /// Arrange (AM-05).
@@ -441,6 +450,17 @@ fn set_overhang(cx: &mut AppCx<'_>, on: bool) {
     }
 }
 
+fn printability_on(_: &CmdEnv<'_>) -> bool {
+    printability::check_enabled()
+}
+
+fn set_printability(cx: &mut AppCx<'_>, on: bool) {
+    printability::set_check_enabled(on);
+    if on {
+        cx.open_panel(PLATE_PANEL);
+    }
+}
+
 fn run_overhang_settings(cx: &mut AppCx<'_>) {
     match OverhangSettingsDialog::new(cx) {
         Ok(d) => cx.open_dialog(Box::new(d)),
@@ -616,6 +636,28 @@ fn commands() -> Vec<Cmd> {
             pinned: false,
             action: CmdAction::Run(run_overhang_settings),
             enabler: Enabler::When(has_setup),
+        },
+        Cmd {
+            id: PRINTABILITY_TOGGLE,
+            icon: crate::icons::cmd::AM_PRINTABILITY,
+            label: "Printability Check",
+            tooltip: "Check thin walls, small features, layer islands and bridges on a sliced preview of the plate",
+            keywords: &[
+                "printability",
+                "thin wall",
+                "wall thickness",
+                "islands",
+                "bridge",
+                "small features",
+                "slice",
+            ],
+            group: GROUP_ANALYSE,
+            pinned: true,
+            action: CmdAction::Toggle {
+                get: printability_on,
+                set: set_printability,
+            },
+            enabler: Enabler::When(has_items),
         },
         Cmd {
             id: AUTO_ORIENT,

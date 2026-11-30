@@ -1,0 +1,85 @@
+# AM-07 golden printability cases (S16). Checked by crates/amg-am/tests/printability.rs
+# (golden_printability_cases). Expected values are analytic (the geometry is boxes), so this
+# file is hand-written and never blessed.
+#
+# Shapes: unions of axis-aligned boxes [min, max] (mm), built in the test by
+# tests/overhang_shapes `box_union`; `tile = d` additionally tiles every box in x and z with
+# cells of about d mm (so the wall-thickness rays see the interior of thin walls).
+# Placement: on the plate (z_min = 0) at (110, 110), rotated `yaw_deg` about plate Z.
+# Options: nozzle 0.4 mm, k = 2 (thin below 0.8 mm), min feature 0.4 mm (small below
+# 0.16 mm²), layers 0.2 mm (first 0.2 mm), CPU thickness.
+#
+# islands        = layer index of every island, ascending (layer i spans [0.2 i, 0.2 i + 0.2]).
+# max_bridge     = [length, tolerance] in mm; omitted = no bridge.
+# small_features = [[first_layer, last_layer], ...].
+# thin           = whether any wall is below 0.8 mm; thin_min = [value, tolerance].
+
+[[case]]
+name = "fin_0.6mm"
+boxes = [[[0, 0, 0], [20, 20, 2]], [[0, 9.7, 2], [20, 10.3, 12]]]
+tile = 1.0
+yaw_deg = 0.0
+islands = []
+small_features = []
+thin = true
+thin_min = [0.6, 0.02]
+
+[[case]]
+name = "fin_1mm"
+boxes = [[[0, 0, 0], [20, 20, 2]], [[0, 9.5, 2], [20, 10.5, 12]]]
+tile = 1.0
+yaw_deg = 0.0
+islands = []
+small_features = []
+thin = false
+
+[[case]]
+name = "floating_block_10mm"
+boxes = [[[0, 0, 0], [10, 10, 5]], [[20, 0, 10], [30, 10, 15]]]
+yaw_deg = 37.0
+islands = [50]
+small_features = []
+thin = false
+
+[[case]]
+name = "bridge_30mm"
+boxes = [[[0, 0, 0], [10, 10, 10]], [[40, 0, 0], [50, 10, 10]], [[0, 0, 10], [50, 10, 12]]]
+yaw_deg = 0.0
+islands = []
+max_bridge = [30.0, 0.4]
+small_features = []
+thin = false
+
+[[case]]
+name = "bridge_30mm_yaw30"
+boxes = [[[0, 0, 0], [10, 10, 10]], [[40, 0, 0], [50, 10, 10]], [[0, 0, 10], [50, 10, 12]]]
+yaw_deg = 30.0
+islands = []
+max_bridge = [30.0, 0.4]
+small_features = []
+thin = false
+
+[[case]]
+name = "t_cantilever"
+boxes = [[[0, 0, 0], [4, 10, 10]], [[-6, 0, 10], [10, 10, 12]]]
+yaw_deg = 0.0
+islands = []
+small_features = []
+thin = false
+
+[[case]]
+name = "pocket_lid_30x10"
+boxes = [[[0, 0, 0], [40, 4, 6]], [[0, 14, 0], [40, 18, 6]], [[0, 4, 0], [5, 14, 6]], [[35, 4, 0], [40, 14, 6]], [[0, 0, 6], [40, 18, 8]]]
+yaw_deg = 15.0
+islands = []
+max_bridge = [10.0, 0.4]
+small_features = []
+thin = false
+
+[[case]]
+name = "pin_0.3mm"
+boxes = [[[0, 0, 0], [10, 10, 2]], [[2, 2, 2], [2.3, 2.3, 5]], [[6, 6, 2], [7, 7, 5]]]
+yaw_deg = 0.0
+islands = []
+small_features = [[10, 24]]
+thin = true

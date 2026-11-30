@@ -563,7 +563,7 @@ fn color32(rgb: [f32; 3]) -> egui::Color32 {
 }
 
 /// The colour bar with its ticks, then swatches for thin walls and for no wall found.
-fn legend_ui(ui: &mut egui::Ui, legend: &Legend, min_thickness: f64) {
+pub(crate) fn legend_ui(ui: &mut egui::Ui, legend: &Legend, min_thickness: f64) {
     ui.separator();
     ui.label("Legend");
     let (rect, _) = ui.allocate_exact_size(egui::vec2(200.0, 14.0), egui::Sense::hover());

@@ -1840,3 +1840,7 @@ Code: `crates/amg-features/src/mesh/` (`mod.rs`, `base.rs` OutputMode + input/em
 - Additive in `amg-mesh`: `wall_thickness_field`, `ThicknessField`; `ComputeBackend` and `ThicknessOpts` derive `Default` / `PartialEq` (see Interfaces). The `amg-jobs` dependency names feature `gpu`; `bytemuck` added (workspace dependency). No MESH-03 public API change (`MeshSpatial::ray_cast_filtered` is crate-private).
 - `amg-ui::mesh` (lane C module): the `thickness` module and its re-exports, the Wall Thickness command, panel and document layer; `analysis::target_body` is `pub(crate)`.
 - Cross-lane, additive: `amg-render::upload_scalar_values` (S10 Interface changes); scene-adapter field overlays, `LayerOut::body_fields`, `MeshUploader::{upload_field, gpu}`, `AmalgamApp::doc_layer_mut` and the `MESH_WALL_THICKNESS` icon (S11 Interface changes).
+
+### 2026-11-30 - AM-07 (lane G, S16) - additive change in `amg-ui::mesh`
+- `mesh::thickness::legend_ui` is `pub(crate)` (was private) so the Manufacture Plate panel shows
+  the same wall-thickness legend for the AM-07 thin-wall overlay. No behaviour change.

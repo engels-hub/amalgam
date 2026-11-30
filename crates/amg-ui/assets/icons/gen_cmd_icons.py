@@ -255,6 +255,9 @@ icon("am-arrange", plate(), plane(4, 20, 4, 2, 2, RES), plane(10, 20, 4, 2, 2, R
 icon("am-send-to-slicer", P("M3 20h11M3 16h11M3 12h11M3 8h11", THIN), poly([(3, 20), (14, 20), (14, 8), (3, 8)], RES),
      arrow(15, 5, 22, 5, s=2), P("M22 5v13", DASH))
 icon("am-export-3mf", plate(), box(6, 11, 6, 6, 3, RES), arrow(14, 10, 22, 2, s=2.4), P("M18 2h4v4"))
+icon("am-printability", plate(), poly([(4, 18), (8, 18), (8, 7), (4, 7)]), poly([(16, 18), (20, 18), (20, 7), (16, 7)]),
+     poly([(8, 7), (16, 7), (16, 10), (8, 10)], RES), P("M4 10.5h4M4 14h4M16 10.5h4M16 14h4", THIN),
+     line(8, 4, 16, 4, THIN, DASH))
 icon("am-settings", P("M3 21V3h12v18"), line(3, 7, 15, 7), poly([(7, 7), (11, 7), (9, 10)], RES),
      circle(18, 17, 2.2), *[line(*apt(18, 17, 3.2, a), *apt(18, 17, 4.6, a)) for a in range(0, 360, 60)])
 

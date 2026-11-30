@@ -301,6 +301,7 @@ command_icons! {
         AM_OVERHANG_SETTINGS = "am-overhang-settings",
         AM_OVERHANG_TOGGLE = "am-overhang-toggle",
         AM_PLACE_FACE_DOWN = "am-place-face-down",
+        AM_PRINTABILITY = "am-printability",
         AM_REMOVE_ITEMS = "am-remove-items",
         AM_SEND_TO_SLICER = "am-send-to-slicer",
         AM_SETTINGS = "am-settings",

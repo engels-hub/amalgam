@@ -528,6 +528,48 @@ impl OverhangOpts { pub fn from_settings(s: &AnalysisSettings, m: &Machine) -> S
 pub const ANGLE_GUARD: f64 = 1e-12;   // Overhang ⇔ c > cos α + ANGLE_GUARD
 pub const LINEAR_GUARD: f64 = 1e-9;   // mm: contact slab, island ties, coincident ray hits
 
+// ───────────────────────── amg_am::printability (AM-07) ─────────────────────────
+pub const DEFAULT_WALL_FACTOR: f64 = 2.0;                 // k
+pub const DEFAULT_MAX_ROWS: u32 = 4096;                   // scan rows per layer and direction
+pub const BRIDGE_DIRECTIONS: [f64; 4] = [0, π/4, π/2, 3π/4]; // + each component's principal axes
+pub const BRIDGE_ANCHORED_SHARE: f64 = 0.5;
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrintabilityOpts {
+    pub nozzle: f64, pub wall_factor: f64, pub min_feature: f64,
+    pub layer_height: f64, pub first_layer_height: f64,
+    pub raster: f64 /* ≤ 0: nozzle / 4 */, pub max_rows: u32,
+    pub thickness: amg_mesh::ThicknessOpts,
+}
+impl PrintabilityOpts {
+    pub fn for_machine(m: &Machine) -> Self;           // FFF: first nozzle + layer heights; resin: pixel pitch
+    pub fn thin_wall_threshold(&self) -> f64;          // max(k × nozzle, min_feature)
+    pub fn small_feature_area(&self) -> f64;           // min_feature²
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThinWalls { pub threshold: f64, pub thin_vertices: usize, pub thin_area: f64, pub min: Option<f64>, pub thinnest: Option<VertexId> }
+impl ThinWalls { pub fn flagged(&self) -> bool; }
+pub fn thin_walls(m: &IndexedMesh, field: &ThicknessField, threshold: f64) -> ThinWalls;
+pub struct Region { pub outer: usize, pub holes: Vec<usize>, pub area: f64, pub centroid: DVec2, pub bounds: (DVec2, DVec2) }
+pub struct Layer { pub z: f64 /* plane, mid-layer */, pub bottom: f64, pub loops: Vec<Vec<DVec2>>, pub regions: Vec<Region>, pub open_chains: usize }
+pub struct SlicedPreview { pub z_min: f64, pub z_max: f64, pub layers: Vec<Layer> }
+pub struct SmallFeature { pub first_layer: u32, pub last_layer: u32, pub min_area: f64, pub position: Point3 }
+pub struct LayerIsland { pub layer: u32, pub z: f64 /* layer bottom */, pub area: f64, pub position: Point3 }
+pub struct Bridge { pub layer: u32, pub z: f64, pub length: f64, pub direction: f64, pub ends: [Point3; 2], pub area: f64 }
+pub struct LayerChecks { pub small_features: Vec<SmallFeature>, pub islands: Vec<LayerIsland>, pub bridges: Vec<Bridge> /* longest first */, pub raster: f64 }
+pub struct PrintabilityReport {
+    pub transform: Transform, pub thickness: Arc<ThicknessField>, pub thin_walls: ThinWalls,
+    pub layer_count: usize, pub z_range: (f64, f64),
+    pub small_features: Vec<SmallFeature>, pub islands: Vec<LayerIsland>, pub bridges: Vec<Bridge>,
+    pub raster: f64, pub open_chains: usize, pub timings: [Duration; 3] /* thickness, slice, layers */,
+}
+impl PrintabilityReport { pub fn max_bridge(&self) -> Option<&Bridge>; pub fn approximate(&self) -> bool; }
+/// Slices at mid-layer with `amg_mesh::section` on per-layer sub-meshes (faces bucketed by z).
+pub fn slice_preview(m: &IndexedMesh, t: &Transform, opts: &PrintabilityOpts, ctx: &JobCtx) -> Result<SlicedPreview, AmError>;
+pub fn check_layers(p: &SlicedPreview, opts: &PrintabilityOpts, ctx: &JobCtx) -> Result<LayerChecks, AmError>;
+/// `thickness`: the cached MESH-11 field of the body (placement-free), else computed on `s` (`gpu` if given).
+pub fn check_printability(s: &MeshSpatial, t: &Transform, opts: &PrintabilityOpts, thickness: Option<Arc<ThicknessField>>, gpu: Option<&Gpu>, ctx: &JobCtx) -> Result<PrintabilityReport, AmError>;
+pub fn check_mesh_printability(m: Arc<IndexedMesh>, t: &Transform, opts: &PrintabilityOpts, ctx: &JobCtx) -> Result<PrintabilityReport, AmError>;
+
 // ───────────────────────── amg_am::orient (AM-04, AM-13) ─────────────────────────
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OrientWeights { pub support_volume: f64, pub overhang_area: f64, pub height: f64, pub contact: f64, pub cosmetic: f64, pub staircase: f64 }
@@ -669,8 +711,8 @@ fn migrate_print_setup(from: u32, v: serde_json::Value) -> Result<serde_json::Va
 
 `amg-ui::am` exposes no API to other crates. It registers commands `am.new_setup`,
 `am.add_bodies`, `am.place_face_down`, `am.drop`, `am.move_rotate`, `am.centre`,
-`am.overhang_toggle`, `am.auto_orient`, `am.arrange`, `am.send_to_slicer`, `am.export_3mf`
-and `am.edit_machine` (AM-16) with the UI-02 registry.
+`am.overhang_toggle`, `am.auto_orient`, `am.arrange`, `am.send_to_slicer`, `am.export_3mf`,
+`am.edit_machine` (AM-16) and `am.printability_toggle` (AM-07) with the UI-02 registry.
 
 **Expected from other specs** (requests, not edits; listed in the refinement report):
 - **S01:** `Design::exts_of_kind(&self, kind: &str) -> impl Iterator<Item = (&ExtKey, &ExtRecord)>`
@@ -726,7 +768,7 @@ Testing).
 | AM-04 | Orientation optimisation, CPU reference: stable hull poses, normal clusters, Fibonacci candidates, pattern-search refine, score terms + presets, fit guard, cosmetic face groups (setup record v2 + migration), Auto-Orient dialog in `amg-ui::am` showing the top 5 | AM-02, AM-12, MESH-16 | P1 | Todo | On the test set (≥ 25 models: synthetic brackets/bridges/mushrooms/T/L/overhang ladders + corpus models): 1. The chosen score is ≤ the best of the 6 axis-aligned orientations ("manual" baseline) on 100 % of models and ≥ 10 % lower on ≥ 40 %. 2. Within 2 % of a brute-force 16 384-direction optimum on ≥ 90 %. 3. Deterministic (same output across runs and thread counts). 4. 100 k tris < 2 s, 1 M tris < 20 s (CPU, Min-support preset). 5. v1 setup records migrate to v2 on load. |
 | AM-13 | Orientation GPU scoring: per-direction classification dispatch, A-buffer support-volume pass, CMP-01 reductions; `ComputeBackend::Gpu/Auto` | AM-04, CMP-01, FND-09 | P1 | Todo | GPU support volume within 1 % of CPU at equal cell size on the test set, and the same best orientation on ≥ 95 % (ties within 0.5 % excepted). 1 M tris, 1 024 candidates + refine < 5 s on the RTX 5060 Ti. CPU fallback is used when there is no adapter (WARP test in CI). |
 | AM-05 | Arrange (2D): convex-hull footprints + spacing, convex NFP bottom-left-fill with 15° yaw steps, overflow to new plates, "Arrange" command | AM-03, AM-11 | P1 | Todo | 1. 50 random corpus items on the KE bed: no overlaps (SAT, spacing ≥ requested − 1e-6), all inside the volume, and plate utilisation within 15 % of an offline best-of-1000-random-orders reference. 2. Deterministic. 3. 100 items < 2 s. |
-| AM-07 | Printability FFF/general: thin walls (MESH-11 vs nozzle/min feature), small features, layer islands and max bridge from a sliced preview (`section` per layer), report + overlay | AM-02, MESH-11, MESH-09 | P1 | Todo | Synthetic cases: a 0.6 mm wall on a 0.4 mm nozzle profile (k = 2) is flagged and a 1 mm wall is not; a floating island at 10 mm is reported at the right layer ± 1; a 30 mm bridge measures 30 ± layer width. A 1 M-tri model at 0.2 mm layers < 10 s as a cancellable job. |
+| AM-07 | Printability FFF/general: thin walls (MESH-11 vs nozzle/min feature), small features, layer islands and max bridge from a sliced preview (`section` per layer), report + overlay | AM-02, MESH-11, MESH-09 | P1 | Review | Synthetic cases: a 0.6 mm wall on a 0.4 mm nozzle profile (k = 2) is flagged and a 1 mm wall is not; a floating island at 10 mm is reported at the right layer ± 1; a 30 mm bridge measures 30 ± layer width. A 1 M-tri model at 0.2 mm layers < 10 s as a cancellable job. |
 | AM-15 | Printability resin: trapped volumes / suction cups (voxel flood fill along −d), drain-hole suggestions for enclosed cavities, per-layer cross-section area plot + peak, minimum island size vs pixel grid | AM-02, MESH-09 | P1 | Todo | An upside-down cup (open towards the plate) is reported with its volume within 2 %. A hollow sphere has one enclosed cavity and a suggested hole at its lowest point. The cross-section area of a 20 mm cylinder equals π·10² ± 0.5 % per layer. Results feed the Resin orientation preset. 1 M tris at 0.05 mm layers < 15 s (job). |
 | AM-08 | Support preview (tree): support points from AM-02 (overhang sampling + islands), downward merging within the α cone, resin tips + raft, preview mesh + volume/contact count, optional "export with supports" for resin | AM-02, AM-15 | P1 | Todo | On the test set every support point is connected to the plate or part, no branch exceeds α from vertical, and preview supports do not intersect the part (MESH-19 check). Support volume is within 2× of the AM-02 estimate. 100 k-tri model < 3 s. |
 | AM-14 | 3D packing for SLS (voxel height-field first-fit decreasing) | AM-05 | P3 | Todo | 30 random corpus parts in a 150³ volume: no voxel overlap at a 1 mm grid plus spacing, packing density ≥ 15 %, deterministic. |
@@ -1307,6 +1349,101 @@ Status `Review`. Done-when 1-4 each have an `egui_kittest` test in
 - **Leftovers (no new WPs):** renaming a profile, editing keep-out areas and "Update machine from
   library" for existing setups.
 
+### 2026-11-30 - AM-07 printability checks (amg-am::printability, amg-ui::am)
+Status `Review`. Every Done-when item has a test, with the measured numbers below; evidence in
+`D:/coding/amalgam-handoff/AM-07.md`.
+- **Landed (`crates/amg-am/src/printability.rs`):** `PrintabilityOpts` (+ `for_machine`,
+  `thin_wall_threshold` = max(k × nozzle, `min_feature`), `small_feature_area` = `min_feature²`),
+  `thin_walls`, `slice_preview`, `check_layers`, `check_printability`, `check_mesh_printability`
+  and the report types (see Interfaces).
+  - *Thin walls* reuse MESH-11 `wall_thickness_field` as is. The field is body-local and does not
+    depend on the placement, so the caller passes a cached one; only a new mesh recomputes it.
+  - *Sliced preview:*
+    - planes at mid-layer: the first layer is `first_layer_height`, then `layer_height`, counted
+      from the item's lowest point;
+    - faces are bucketed once by the planes their z-range spans (counting sort);
+    - each layer runs `amg_mesh::section` on the sub-mesh of its faces, in parallel;
+    - closed loops are nested by even-odd depth into regions (outer + holes), so the loop
+      orientation does not matter;
+    - open chains are counted, and the report is then flagged `approximate`.
+  - *Small features:* regions below `min_feature²`, merged across consecutive layers when their
+    bounds overlap.
+  - *Layer islands:* a region of layer i ≥ 1 with no overlap with layer i − 1. Overlap is first
+    tested on scan rows (spacing `nozzle / 4`, at most 4 096 rows). Only when the rows find no
+    overlap is it tested exactly on the polygons (vertex-in-region + edge crossings).
+  - *Bridges:*
+    - per row, `U = layer i − layer i−1`; each piece's ends are marked when they rest on the
+      lower layer;
+    - components are found by union-find over the rows;
+    - a component bridges in a direction when ≥ 50 % of its span length rests on both ends;
+    - its length is the longest such span in the shortest bridging direction;
+    - directions are 0°/45°/90°/135° plus each component's two principal axes, so a bridge at
+      any yaw is measured along its axis;
+    - cantilevers (one end free) are not bridges.
+  - Deterministic: layers run in parallel and are combined in order. Results are identical on 1
+    and 4 threads.
+- **UI (`crates/amg-ui/src/am/printability.rs`, wired into `layer.rs`, `browser.rs`, `mod.rs`):**
+  - The *Printability Check* toggle (`am.printability_toggle`, Analyse group, icon
+    `am-printability`) runs one latest-wins "Printability check" job for the plate once the
+    items hold still.
+    - A change while it runs cancels it (counter `superseded`). It never runs per drag frame.
+    - The options come from the setup's machine.
+  - `MeshSpatial` and the thickness field are cached per mesh, so a move only re-slices. The
+    field runs on the renderer's GPU when there is one, as in MESH-11.
+  - *Overlay:* the MESH-11 field through `LayerOut::body_fields`:
+    - Viridis from the threshold up, thinner walls in `THIN_COLOR`;
+    - the `amg-ui::mesh` legend in the Plate panel;
+    - RND-07 markers, drawn while the item is still where it was checked: islands (orange),
+      small features (yellow) and bridges (cyan lines, with a "Bridge 30.0 mm" label on the
+      longest).
+  - The Plate panel's Printability section lists, per item: thin walls, small features, islands
+    (layer, z, area), the longest bridge and the slice stats.
+- **Done-when 1 (pass).** Test `a_06mm_wall_on_a_04mm_nozzle_is_flagged_and_a_1mm_wall_is_not`: a
+  20 × 10 fin on a base, tiled at 1 mm. With a 0.4 mm nozzle and k = 2 the threshold is 0.8 mm.
+  - 0.6 mm fin: 420 thin vertices, thinnest 0.600 mm, thin area 403 mm² (the fin's two faces).
+    Every thin vertex is on the fin.
+  - 1 mm fin: 0 thin vertices, thinnest 1.000 mm.
+- **Done-when 2 (pass).** Test `a_floating_island_at_10mm_is_reported_at_its_layer`: a block
+  floating from z = 10, beside a block on the plate.
+  - At yaw 0° and 37° there is exactly one island, at layer 50 (z 10.000, area 100 mm²).
+  - With a first layer of 0.25 mm it is still layer 50, with bottom 10.05.
+  - The T cantilever and a frame with a hole give no false islands. A block hanging in the
+    frame's hole is one island.
+- **Done-when 3 (pass).** Test `a_30mm_bridge_measures_30_within_a_line_width`: two pillars and a
+  2 mm deck.
+  - The bridge measures 30.0000 mm at layer 50 at yaw 0°, 30°, 37° and 90° (tolerance 0.4 mm).
+  - A covered 30 × 10 pocket bridges its 10 mm side.
+  - Small features: a 0.3 mm pin is one feature over layers 10..24 (0.090 mm²); a 1 mm pin is
+    none.
+- **Done-when 4 (pass).** A 1 M-tri model at 0.2 mm layers runs in < 10 s as a cancellable job.
+  - Release, criterion (`cargo bench -p amg-am --bench printability`, CPU thickness, index built
+    once):
+    - benchmark sphere, 1 003 520 tris / 101 layers: **681 ms**;
+    - the same mesh scaled ×5 in height (505 layers): **750 ms**;
+    - with the cached field (a move): 35 ms / 151 ms.
+  - As an `amg-jobs` job (test profile, `AMG_STRICT_TIMING=1`, index included): 0.88 s / 1.03 s.
+    Cancel ends the job 13-16 ms after the request.
+  - In the app (`AppHarness`, 1 M ellipsoid):
+    - the report arrives 0.77 s after the toggle; 96 frames, max 2.5 ms;
+    - a move re-checks in 0.05 s with the cached field;
+    - a move during a check supersedes it.
+- The golden file `tests/golden/am/printability_cases.toml` (8 hand-written analytic cases) is
+  checked by `golden_printability_cases`.
+- **Deviations / choices:**
+  1. The thin-wall threshold is `max(k × nozzle, min_feature)`: the spec's "or" is read as the
+     stricter of the two.
+  2. Layers start at the item's lowest point, not at the plate. For on-plate FFF items these are
+     the same.
+  3. Islands and bridges are reported per layer (the first layer of each). Small features are
+     merged over layers. Bridges shorter than one nozzle are not reported.
+  4. While both toggles are on, the Overhang shading wins over the thickness field: there is one
+     shading per instance, and `BodyView::shading` has priority over body fields.
+  5. Results are cached by (mesh `Arc` identity, placement, options), as in AM-12.
+- **Leftovers (no new WPs):**
+  - editing k per setup (the machine defaults are used);
+  - a per-layer preview slider;
+  - the owner's screenshot of the overlay and the markers.
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -1379,3 +1516,10 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
 ### 2026-11-30 - UI-24 command icons (S11, lane D)
 
 - `amg-ui::am` registers `icons::cmd::AM_SET`; the `Cmd::icon` fields of the 15 Manufacture commands use `icons::cmd::AM_*` (Edit Machine and Send to Slicer no longer share the printer glyph; browser nodes unchanged; no behaviour change).
+
+### 2026-11-30 - AM-07 printability (amg-am, amg-ui::am)
+- Additive in `amg-am`: module `printability` (see Interfaces). No new dependency.
+- No change to `amg-features::am`. New command `am.printability_toggle` (Printability Check).
+- Cross-lane, additive: `amg-ui::mesh::thickness::legend_ui` is `pub(crate)` (S07 Interface
+  changes); icon `icons::cmd::AM_PRINTABILITY` and its entry in `gen_cmd_icons.py` (S11
+  Interface changes). No `amg-render` or `amg-mesh` change.

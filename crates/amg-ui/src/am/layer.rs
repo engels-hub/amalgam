@@ -19,6 +19,10 @@
 //! RND-08 overhang shading from AM-02 `shader_params` (same transform as the item, so the
 //! colours stay in sync every frame), the coarse/fine analysis jobs run for the plate and the
 //! island markers are drawn.
+//!
+//! With Printability Check on (AM-07, [`super::printability`]), the plate's check runs as a job
+//! once the items hold still, the MESH-11 wall-thickness field of each checked item goes to the
+//! scene as a field overlay, and layer islands, small features and bridges are drawn as markers.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -38,6 +42,7 @@ use amg_mesh::IndexedMesh;
 use amg_render::{DepthMode, LabelStyle, LineStyle, PointStyle};
 
 use super::overhang::{self, OverhangState, Quality, Want};
+use super::printability::{self, PrintabilityState};
 use super::{AM, OUT_OF_VOLUME_TINT, active_setup, output};
 use crate::app::AppCx;
 use crate::layer::{DocLayer, LayerOut};
@@ -149,6 +154,8 @@ pub struct AmLayer {
     pub(crate) settings_preview: Option<AnalysisSettings>,
     /// The settings used in the last frame.
     shown_settings: Option<AnalysisSettings>,
+    /// Printability checks and their jobs (AM-07).
+    pub(crate) printability: PrintabilityState,
 }
 
 impl std::fmt::Debug for AmLayer {
@@ -193,6 +200,7 @@ impl AmLayer {
             overhang: OverhangState::default(),
             settings_preview: None,
             shown_settings: None,
+            printability: PrintabilityState::default(),
         }
     }
 
@@ -211,9 +219,14 @@ impl AmLayer {
         &self.status
     }
 
-    /// A fit check or an overhang analysis is running.
+    /// A fit check, an overhang analysis or a printability check is running.
     pub fn busy(&self) -> bool {
-        self.pending.is_some() || self.overhang.busy()
+        self.pending.is_some() || self.overhang.busy() || self.printability.busy()
+    }
+
+    /// The printability checks of the plate (AM-07).
+    pub fn printability(&self) -> &PrintabilityState {
+        &self.printability
     }
 
     /// The overhang analyses of the plate (AM-12).
@@ -341,6 +354,7 @@ impl AmLayer {
             self.fitted = false;
             self.cancel_pending();
             self.overhang.suspend();
+            self.printability.suspend();
             return;
         }
         self.poll_pending();
@@ -354,12 +368,14 @@ impl AmLayer {
             self.status.clear();
             self.views = None;
             self.overhang.reset();
+            self.printability.reset();
             return;
         };
         if self.evals_for.as_ref() != Some(&key) {
             self.evals.clear();
             self.cancel_pending();
             self.overhang.reset();
+            self.printability.reset();
             self.evals_for = Some(key.clone());
         }
         self.shown = Some(key);
@@ -379,6 +395,24 @@ impl AmLayer {
                 .update(cx.jobs(), &wants, &settings, &setup.machine);
         } else {
             self.overhang.suspend();
+        }
+        let check = printability::check_enabled();
+        if check {
+            let uploader = out.scene.uploader();
+            self.printability
+                .update(cx.jobs(), &wants, &setup.machine, &uploader);
+            let items: Vec<_> = wants
+                .iter()
+                .filter_map(|w| {
+                    let s = self.status.iter().find(|s| s.item == w.item)?;
+                    Some((w.item, s.body, Arc::clone(&w.mesh)))
+                })
+                .collect();
+            if let Some(f) = self.printability.body_fields(&items) {
+                *out.body_fields = Some(f);
+            }
+        } else {
+            self.printability.suspend();
         }
         let opts = overhang::analysis_opts(&settings, &setup.machine, Quality::Fine);
         self.shown_settings = Some(settings);
@@ -414,6 +448,9 @@ impl AmLayer {
         self.draw(&volume, out);
         if overlay {
             self.draw_islands(&wants, out);
+        }
+        if check {
+            self.draw_printability(&wants, out);
         }
         if !self.fitted {
             self.fitted = true;
@@ -511,6 +548,86 @@ impl AmLayer {
                 out.overlays.points(&pts, style, None);
             }
         }
+    }
+
+    /// Printability markers of the checked items that are still where they were checked:
+    /// layer islands, small features, bridges (with a label on the longest).
+    fn draw_printability(&self, wants: &[Want], out: &mut LayerOut<'_>) {
+        let island = PointStyle {
+            size_px: printability::ISLAND_MARKER_PX,
+            color: printability::ISLAND_MARKER_COLOR,
+            depth: DepthMode::AlwaysOnTop,
+        };
+        let small = PointStyle {
+            size_px: printability::SMALL_MARKER_PX,
+            color: printability::SMALL_MARKER_COLOR,
+            depth: DepthMode::AlwaysOnTop,
+        };
+        let bridge = LineStyle {
+            width_px: printability::BRIDGE_WIDTH_PX,
+            color: printability::BRIDGE_COLOR,
+            dash: None,
+            depth: DepthMode::AlwaysOnTop,
+        };
+        for (_, r) in self.printability_markers(wants) {
+            let (islands, smalls, bridges) = printability::markers(&r);
+            if !islands.is_empty() {
+                out.overlays.points(&islands, island, None);
+            }
+            if !smalls.is_empty() {
+                out.overlays.points(&smalls, small, None);
+            }
+            for b in &bridges {
+                out.overlays.polyline(b, bridge, None);
+            }
+            if let Some(b) = r.max_bridge() {
+                out.overlays.label(
+                    (b.ends[0] + b.ends[1]) * 0.5,
+                    format!("Bridge {:.1} mm", b.length),
+                    LabelStyle {
+                        size_pt: 12.0,
+                        color: [0.85, 0.97, 1.0, 1.0],
+                        offset_px: [0.0, -14.0],
+                        background: Some([0.02, 0.25, 0.32, 0.85]),
+                    },
+                );
+            }
+        }
+    }
+
+    /// The reports whose markers are drawn: items checked at their shown placement.
+    fn printability_markers(
+        &self,
+        wants: &[Want],
+    ) -> Vec<(ItemId, Arc<amg_am::printability::PrintabilityReport>)> {
+        wants
+            .iter()
+            .filter(|w| self.printability.is_current(w.item, &w.mesh, &w.placement))
+            .filter_map(|w| {
+                let r = self.printability.result(w.item)?;
+                Some((w.item, Arc::clone(&r.report)))
+            })
+            .collect()
+    }
+
+    /// The printability reports drawn in the last frame (items checked at their shown
+    /// placement), for tests and the panel.
+    pub fn printability_shown(
+        &self,
+    ) -> Vec<(ItemId, Arc<amg_am::printability::PrintabilityReport>)> {
+        let wants: Vec<Want> = self
+            .evals
+            .iter()
+            .map(|(id, e)| Want {
+                item: *id,
+                mesh: Arc::clone(&e.mesh),
+                placement: self
+                    .preview
+                    .filter(|(p, _)| p == id)
+                    .map_or(e.placement, |(_, p)| p),
+            })
+            .collect();
+        self.printability_markers(&wants)
     }
 
     /// The island marker positions of the analysed items at their shown transforms (what the

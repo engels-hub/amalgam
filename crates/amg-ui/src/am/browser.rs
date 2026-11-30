@@ -5,6 +5,7 @@ use amg_features::am::{PRINT_SETUP_KIND, PlateId, PrintSetup, delete_setup_comma
 
 use super::layer::AmLayer;
 use super::overhang::{self, Quality};
+use super::printability;
 use super::{
     ADD_BODIES, CENTRE, DROP, EXPORT_3MF, MOVE_ROTATE, NEW_SETUP, OVERHANG_SETTINGS,
     PLACE_FACE_DOWN, SEND_TO_SLICER, SETTINGS, active_setup, dialogs::machine_summary,
@@ -178,7 +179,8 @@ fn plate_node(env: &CmdEnv<'_>, k: &ExtKey, s: &PrintSetup, plate: PlateId) -> B
 // ---- Plate panel --------------------------------------------------------------------------
 
 /// The Plate panel: the active setup and machine, the items with their fit, the main commands
-/// and the overhang metrics (AM-12) of the selected item or the whole plate.
+/// the overhang metrics (AM-12) of the selected item or the whole plate and the printability
+/// findings (AM-07) per item.
 #[derive(Debug, Default)]
 pub struct PlatePanel {
     /// Show the plate's metrics instead of the selected item's.
@@ -200,6 +202,60 @@ fn rows_grid(ui: &mut egui::Ui, id: &str, rows: &[(&'static str, String)]) {
 }
 
 impl PlatePanel {
+    /// The Printability section: toggle, findings per item, the wall-thickness legend.
+    fn printability_ui(&mut self, ui: &mut egui::Ui, cx: &mut AppCx<'_>) {
+        let mut on = printability::check_enabled();
+        if ui.checkbox(&mut on, "Printability Check").changed() {
+            printability::set_check_enabled(on);
+        }
+        if !printability::check_enabled() {
+            return;
+        }
+        let Some(l) = cx.doc_layer::<AmLayer>() else {
+            return;
+        };
+        let p = l.printability();
+        if let Some(f) = p.progress() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("Checking… {:.0} %", f * 100.0));
+            });
+        }
+        if let Some(e) = p.error() {
+            ui.colored_label(ui.visuals().error_fg_color, e.to_owned());
+        }
+        let status = l.status().to_vec();
+        let mut legend = None;
+        for (k, s) in status.iter().enumerate() {
+            if s.unresolved.is_some() {
+                continue;
+            }
+            ui.label(egui::RichText::new(&s.name).strong());
+            let Some(r) = p.result(s.item) else {
+                ui.weak("Waiting for the item to hold still…");
+                continue;
+            };
+            rows_grid(
+                ui,
+                &format!("am.printability.{k}"),
+                &printability::report_rows(&r.report),
+            );
+            if r.report.approximate() {
+                ui.weak("Approximate: some sections do not close (open mesh).");
+            }
+            if legend.is_none() {
+                legend = Some((
+                    printability::thickness_legend(r.thickest, r.report.thin_walls.threshold),
+                    r.report.thin_walls.threshold,
+                ));
+            }
+        }
+        if let Some((lg, threshold)) = legend {
+            crate::mesh::thickness::legend_ui(ui, &lg, threshold);
+            ui.weak("Markers: orange = layer island, yellow = small feature, cyan = bridge.");
+        }
+    }
+
     /// The Overhang section: toggle, settings, metrics.
     fn overhang_ui(&mut self, ui: &mut egui::Ui, cx: &mut AppCx<'_>) {
         ui.horizontal(|ui| {
@@ -377,6 +433,8 @@ impl Panel for PlatePanel {
         });
         ui.separator();
         self.overhang_ui(ui, cx);
+        ui.separator();
+        self.printability_ui(ui, cx);
         if let Some(o) = cx
             .doc_layer::<AmLayer>()
             .and_then(|l| l.last_output().cloned())
