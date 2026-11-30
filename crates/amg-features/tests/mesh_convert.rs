@@ -295,3 +295,10 @@ fn without_a_kernel_the_feature_fails_cleanly() {
 #[cfg(feature = "occt")]
 #[path = "mesh_convert/occt.rs"]
 mod occt;
+
+#[path = "mesh_convert/prismatic_fit.rs"]
+mod prismatic_fit;
+
+#[cfg(feature = "occt")]
+#[path = "mesh_convert/prismatic.rs"]
+mod prismatic;

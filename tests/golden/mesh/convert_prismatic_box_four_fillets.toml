@@ -1,0 +1,16 @@
+# B-rep metrics of mesh/convert_prismatic_box_four_fillets (S07 MESH-25, prismatic). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 1e-7
+
+[metrics]
+volume = 5862.654824574368
+area = 2103.858377202057
+faces = 10
+edges = 24
+vertices = 16
+planes = 6
+cylinders = 4
+cones = 0
+spheres = 0
+tori = 0

@@ -1,6 +1,6 @@
 //! Mesh → B-rep conversion (S07 §mesh→B-rep). MESH-13: **faceted**: one planar polygon face
 //! per coplanar region of the mesh, sewn (BREP-10) into a solid when the mesh is closed.
-//! MESH-25 adds the prismatic method (fitted analytic surfaces).
+//! MESH-25 adds the prismatic method (fitted analytic surfaces, [`prismatic`]).
 //!
 //! The faceted pipeline:
 //! 1. **Topology.** Positions are welded by bit-equality (a soup of identical corners becomes
@@ -40,13 +40,22 @@ use serde::{Deserialize, Serialize};
 
 use super::MeshFeatureError;
 
+pub mod prismatic;
+
+pub use prismatic::{
+    EdgeCurve, FittedFace, FittedRegion, PrismaticConverted, PrismaticFaces, convert_prismatic,
+    prismatic_faces,
+};
+
 /// How a mesh becomes a B-rep.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ConvertMethod {
     /// One planar face per coplanar region (MESH-13).
     #[default]
     Faceted,
-    /// Fitted analytic surfaces per face group, trimmed and sewn (MESH-25; not available yet).
+    /// Fitted analytic surfaces (plane, cylinder, cone, sphere, torus) per face, bounded by
+    /// the intersections of neighbouring surfaces, trimmed and sewn (MESH-25,
+    /// [`convert_prismatic`]).
     Prismatic,
 }
 
@@ -130,23 +139,28 @@ pub struct Converted {
     pub sew_tolerance: f64,
 }
 
-/// `m` as a B-rep shape (S07 Interfaces): [`convert`] without the details.
+/// `m` as a B-rep shape (S07 Interfaces): [`convert`] or [`convert_prismatic`] by
+/// `opts.method`, without the details.
 ///
 /// # Errors
-/// See [`convert`].
+/// See [`convert`] and [`convert_prismatic`].
 pub fn mesh_to_brep(
     k: &dyn BrepKernel,
     m: &IndexedMesh,
     opts: &ConvertOpts,
     ctx: &JobCtx,
 ) -> Result<Shape, MeshFeatureError> {
-    convert(k, m, opts, ctx).map(|c| c.result.shape)
+    match opts.method {
+        ConvertMethod::Faceted => convert(k, m, opts, ctx).map(|c| c.result.shape),
+        ConvertMethod::Prismatic => convert_prismatic(k, m, opts, ctx).map(|c| c.result.shape),
+    }
 }
 
-/// Converts `m` with `opts.method` (only [`ConvertMethod::Faceted`] exists so far).
+/// The faceted conversion of `m` ([`ConvertMethod::Faceted`]; the prismatic one is
+/// [`convert_prismatic`]).
 ///
 /// # Errors
-/// [`MeshFeatureError::InvalidOption`] for out-of-range options or the prismatic method;
+/// [`MeshFeatureError::InvalidOption`] for out-of-range options or `opts.method` prismatic;
 /// [`MeshFeatureError::NonManifold`]; [`MeshFeatureError::NotConvertible`] for an empty mesh or
 /// triangles that fit no plane; [`MeshFeatureError::Brep`] when the kernel fails (for a closed
 /// mesh, also when the sewn faces do not close into a solid); cancellation as
@@ -159,7 +173,7 @@ pub fn convert(
 ) -> Result<Converted, MeshFeatureError> {
     if opts.method == ConvertMethod::Prismatic {
         return Err(MeshFeatureError::InvalidOption(
-            "the prismatic conversion is not available yet (MESH-25)".into(),
+            "convert is the faceted conversion; use convert_prismatic".into(),
         ));
     }
     let faces = planar_faces(m, opts, &ctx.sub(0.0, 0.2))?;
