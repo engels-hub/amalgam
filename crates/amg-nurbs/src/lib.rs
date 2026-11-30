@@ -14,8 +14,9 @@
 //! per-direction counterparts for surfaces, and [`KnotVector::union`] /
 //! [`KnotVector::missing_from`]. KH-13 adds [`fit`] (parametrisation, interpolation, least
 //! squares, approximation to a tolerance and onto given knots, P&T ch. 9), arc length and its
-//! inverse, and global curve / surface `closest_point`. Skinning (KH-14) and Gordon surfaces
-//! (KH-15) build on it.
+//! inverse, and global curve / surface `closest_point`. KH-14 adds [`skin`] (curve
+//! compatibility, multi-patch skinning with end conditions, P&T §10.3) and [`check`]
+//! (boundary continuity and deviation measures). Gordon surfaces (KH-15) build on them.
 //!
 //! Nothing panics on user-reachable input: constructors validate every invariant and return
 //! [`NurbsError`]; evaluation clamps parameters into the domain.
@@ -26,6 +27,7 @@
 pub mod analytic;
 mod arclen;
 pub mod basis;
+pub mod check;
 mod ctrl_pt;
 mod curve;
 mod curve_ops;
@@ -36,6 +38,7 @@ mod knot_ops;
 mod knots;
 mod linalg;
 mod project;
+pub mod skin;
 mod surface;
 mod surface_ops;
 

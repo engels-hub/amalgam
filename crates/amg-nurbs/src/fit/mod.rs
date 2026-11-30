@@ -12,7 +12,9 @@ mod lsq;
 
 #[doc(hidden)]
 pub use adaptive::approximate_to_tolerance_uncorrected;
+pub(crate) use adaptive::onto_knots_mapped;
 pub use adaptive::{approximate_onto_knots, approximate_to_tolerance};
+pub(crate) use interp::closed_core;
 pub use interp::interpolate;
 pub use lsq::approximate_lsq;
 

@@ -314,6 +314,17 @@ pub(crate) fn solve_poles<P: CtrlPt>(
                 *o = *k;
             }
         }
+        // Every pole is fixed by the constraints: still fill the cache, which the deviation
+        // and Hoschek passes read (KH-14 found the missing fill).
+        let mut nb = [0.0; MAX_DEGREE + 1];
+        let mut nd = [0.0; MAX_DEGREE + 1];
+        for &t in params {
+            let s = find_span(knots, p, n, t);
+            crate::basis::ders1_into(knots, s, t, p, &mut nb, &mut nd);
+            cache.spans.push(s);
+            cache.vals.extend_from_slice(&nb[..=p]);
+            cache.ders.extend_from_slice(&nd[..=p]);
+        }
     }
     if out.iter().all(|q| q.is_finite_pt()) {
         Ok(out)
