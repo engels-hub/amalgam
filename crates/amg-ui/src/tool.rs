@@ -422,6 +422,7 @@ struct LayerResults {
     sections: crate::layer::ViewSections,
     body_views: Option<std::sync::Arc<crate::scene::BodyViews>>,
     body_tints: Option<std::sync::Arc<crate::scene::BodyTints>>,
+    body_fields: Option<std::sync::Arc<crate::scene::BodyFields>>,
     construction_picks: Vec<crate::scene::ConstructionPick>,
     origin_picks: Vec<crate::scene::OriginPick>,
     background: amg_render::OverlayList,
@@ -449,6 +450,7 @@ fn run_doc_layers(
                 body_views: &mut r.body_views,
                 active_tool,
                 body_tints: &mut r.body_tints,
+                body_fields: &mut r.body_fields,
                 scene,
                 construction_picks: &mut r.construction_picks,
                 origin_picks: &mut r.origin_picks,
@@ -592,6 +594,12 @@ impl AmalgamApp {
         self.docs[self.active].layers.get::<T>()
     }
 
+    /// The active document's layer of type `T`, mutable (additive, MESH-11; tests and
+    /// scripts that change a layer's view settings).
+    pub fn doc_layer_mut<T: crate::layer::DocLayer>(&mut self) -> Option<&mut T> {
+        self.docs[self.active].layers.get_mut::<T>()
+    }
+
     /// The status hint of the active tool.
     pub(crate) fn tool_hint(&self) -> Option<Cow<'static, str>> {
         let a = self.docs[self.active].tools.active.as_ref()?;
@@ -661,6 +669,7 @@ impl AmalgamApp {
                 sections,
                 body_views,
                 body_tints,
+                body_fields,
                 construction_picks,
                 origin_picks,
                 background,
@@ -675,6 +684,15 @@ impl AmalgamApp {
             };
             if !same_tints {
                 app.scene.set_body_tints(body_tints);
+            }
+            // Field overlays (MESH-11): compared the same way; uploads are identities.
+            let same_fields = match (&body_fields, app.scene.body_fields()) {
+                (None, None) => true,
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b) || a == b,
+                _ => false,
+            };
+            if !same_fields {
+                app.scene.set_body_fields(body_fields);
             }
             if sections.style != ts.sections.style {
                 app.scene.set_section_style(&sections.style);

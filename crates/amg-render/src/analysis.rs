@@ -544,6 +544,24 @@ pub fn upload_scalar_field(
     ctx: &JobCtx,
 ) -> Result<GpuField, RenderError> {
     check_length(values.len(), mesh)?;
+    upload_scalar_values(gpu, values, ctx)
+}
+
+/// [`upload_scalar_field`] for a mesh known only by its vertex count, which must be
+/// `values.len()` (additive, MESH-11: the host uploads a field on a job while the mesh lives
+/// in the scene). A field whose length differs from the instance's mesh is not drawn (the
+/// material shows), as with any field of the wrong vertex count.
+///
+/// # Errors
+/// [`RenderError::TooLarge`]; [`RenderError::Cancelled`].
+pub fn upload_scalar_values(
+    gpu: &Gpu,
+    values: &[f32],
+    ctx: &JobCtx,
+) -> Result<GpuField, RenderError> {
+    let vertex_count = u32::try_from(values.len()).map_err(|_| {
+        RenderError::InvalidData(format!("{} field values exceed u32", values.len()))
+    })?;
     check_size(
         "scalar field",
         (values.len() * 4) as u64,
@@ -568,7 +586,7 @@ pub fn upload_scalar_field(
     Ok(GpuField {
         buffer,
         kind: FieldKind::Scalar,
-        vertex_count: mesh.vertex_count(),
+        vertex_count,
         extent: (lo, hi),
         bind: OnceLock::new(),
     })
