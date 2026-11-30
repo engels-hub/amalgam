@@ -652,3 +652,82 @@ build):
 - `loft-prepare/6x32-mixed`: every other section a circle of 32 arcs (merged, free seams),
   median 3.86 ms;
 - `loft_prepare::prepare_is_fast_enough` at the test profile (opt-level 1): median 1.8–2.9 ms.
+
+## 2026-11-30 — KH-08: the loft builder (`robust::loft::build`), before/after
+
+Source: `kernel_corpus::full_loft_corpus` (OCCT 8.0.1, `--features occt`, 4 workers), which since
+KH-08 also runs the strategy `builder`: `robust::loft::build` under `RetryPolicy::recompute()`
+(own engine → `ThruSections` on the prepared wires → `MakePipeShell`, each result through the
+validation gate), with the case's rails or centerline as the guide. The raw, pipe_shell and
+prepared rows are this run's; their passing sets equal `loft-baseline.toml` (unchanged), which
+gained `[strategy.builder]` (149 ids).
+
+| set | cases | valid Ok / expecting success | clean failures / expecting one | invalid Ok | crashes | timeouts | p50 ms | p95 ms |
+|---|---|---|---|---|---|---|---|---|
+| all, raw | 164 | 146 / 162 (90.1 %) | 1 / 2 | 14 | 0 | 0 | 4.08 | 275.54 |
+| all, pipe_shell | 164 | 111 / 162 (68.5 %) | 2 / 2 | 43 | 0 | 4 | 6.58 | 557.89 |
+| all, prepared | 164 | 148 / 162 (91.4 %) | 2 / 2 | 14 | 0 | 0 | 2.13 | 23.11 |
+| all, builder | 164 | 149 / 162 (92.0 %) | 2 / 2 | 1 | 0 | 0 | 16.30 | 362.83 |
+| `loft_translated`, builder | 16 | 16 / 16 (100.0 %) | 0 / 0 | 0 | 0 | 0 | 6.96 | 23.29 |
+| `loft_similar_ruled`, builder | 14 | 14 / 14 (100.0 %) | 0 / 0 | 0 | 0 | 0 | 12.41 | 59.82 |
+| `loft_random_stack`, builder | 40 | 39 / 40 (97.5 %) | 0 / 0 | 0 | 0 | 0 | 48.36 | 624.74 |
+| `loft_tangent_chains`, builder | 14 | 14 / 14 (100.0 %) | 0 / 0 | 0 | 0 | 0 | 57.54 | 135.73 |
+| `loft_apex`, builder | 14 | 14 / 14 (100.0 %) | 0 / 0 | 0 | 0 | 0 | 4.78 | 35.00 |
+| `loft_rails`, builder | 10 | 0 / 10 (0.0 %) | 0 / 0 | 0 | 0 | 0 | 0.21 | 0.28 |
+| `loft_centerline`, builder | 12 | 12 / 12 (100.0 %) | 0 / 0 | 0 | 0 | 0 | 129.89 | 562.27 |
+| `exact`, builder | 56 | 55 / 56 (98.2 %) | 0 / 0 | 1 | 0 | 0 | 7.89 | 32.78 |
+| `g1`, builder | 17 | 17 / 17 (100.0 %) | 0 / 0 | 0 | 0 | 0 | 57.71 | 135.73 |
+| `tangent_chain`, builder | 79 | 77 / 79 (97.5 %) | 0 / 0 | 1 | 0 | 0 | 57.54 | 562.27 |
+
+**Done-when 1** (≥ 98 % without rails and centerlines): 135 of 137 cases expecting success
+(98.5 %). Engines of the 150 builder `Ok`s: own 131, `MakePipeShell` 14 (13 of them centerline
+cases, the only engine that follows a centerline until KH-18), `ThruSections` 5. The rail cases
+fail cleanly (no engine takes rails before KH-18). The two misses:
+- `loft_random_stack-0019`: every engine's result self-intersects (the own patch check, OCCT's
+  tessellation and, in an earlier run, OCCT's `BOPAlgo_ArgumentAnalyzer` with 9 findings all
+  agree), and the `MakePipeShell` result misses the sections by 2.99 mm. Raw and prepared pass
+  it only because the corpus judge has no self-interference check.
+- `handmade/circle-3-arcs-to-4-arcs`: valid, but 2.4e-5 below its exact volume (see Done-when 3).
+
+Fixed against raw: `coincident-sections` (clean `SectionPreprocess`), the 3 mixed-segment
+`NotDone` stacks (`-0007`, `-0009`, `-0030`), `handmade/s-bend-rounded-rects` and
+`loft_centerline-0009`; against prepared also `loft_random_stack-0021` (KH-06's leftover
+`InvalidPointOnCurve`: the own engine builds it).
+
+**Done-when 2**: the one invalid `Ok` is the volume miss above; every builder `Ok` passes
+BRepCheck and the solid check, and every own-engine `Ok` passes the cross-check of its
+self-interference on OCCT's tessellation. Closed sections give one closed solid
+(`loft_build::closed_sections_give_closed_solids_and_open_ones_shells`, the ring loft included).
+
+**Done-when 3**: section deviation on the B-rep (corpus judge, against the input wires): own
+engine ≤ 7.7e-6 mm (131 results), `ThruSections` ≤ 1.1e-8 mm, `MakePipeShell` ≤ 5.9e-5 mm (its
+gate allows 1e-4; 7 centerline results are above `fit_tol`). Exact-oracle volumes: 55 of 56
+within 1e-6 (p50 5.9e-15, max 6.6e-11). The exception, `circle-3-arcs-to-4-arcs`, is a merged
+3-arc circle lofted to a merged 4-arc one: `amg_nurbs`' G1 repair re-approximates the patch at the
+tangent seam (sections within 6.1e-7 mm), and the volume comes out 2.4e-5 low.
+`loft_build::exact_oracle_volumes`: prism 0, frustum 0, cone 5.6e-12.
+
+**Done-when 4** (`loft_build`, OCCT `eval_surface` on the result faces at 100 boundary points):
+
+| end condition | target face | G1 (rad) | G2 (relative to 1/r) |
+|---|---|---|---|
+| `Tangent` | cylinder side (rim section) | 1.5e-8 | — |
+| `Smooth` | cylinder side (rim section) | 1.5e-8 | 5.0e-15 |
+| `Tangent` | planar disc (rim section) | 0 | — |
+| `Smooth` | planar disc (rim section) | 0 | 3.4e-14 |
+| `Tangent` | half cylinder across a ruling (κ = 1/r) | 0 | — |
+| `Smooth` | half cylinder across a ruling (κ = 1/r) | 0 | 1.8e-15 |
+
+**Done-when 6** (`benches/loft_build.rs`, release, machine shared with another worker):
+- `budget/loft-build-6x8-preview` (6 octagons, `interactive` without BRepCheck): 14.6 ms
+  (budget 100 ms);
+- `budget/loft-build-6x8-validated` (`recompute`: BRepCheck, solid, self-interference): 16.8 ms
+  (budget 300 ms);
+- `loft-build/6x8-circles-g1` (G1 start to a cylinder, validated): 11.4 ms.
+
+OCCT's `BOPAlgo_ArgumentAnalyzer` (`check` with `self_interference`) took 350–400 ms on the
+typical loft alone, flags every closed one-face lateral (a face meeting itself at its seam) and
+ran for more than 10 minutes on 14-patch random stacks, so the loft gate does not use it: the own
+engine tests its sampled patches for crossings, the OCCT engines' results are tested on OCCT's
+tessellation the same way. Corpus timing of own-engine results: p50 14 ms, p95 143 ms; the
+slowest are two random stacks with 14 matched segments (625 ms, 2.3 s).

@@ -92,6 +92,10 @@ name = "loft_prepare"
 harness = false
 
 [[bench]]
+name = "loft_build"
+harness = false
+
+[[bench]]
 name = "brep_io"
 harness = false
 required-features = ["occt"]

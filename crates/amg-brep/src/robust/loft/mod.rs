@@ -1,9 +1,10 @@
 //! Loft hardening (S20 §5, design note `kernel-robustness.md` §4).
 //!
-//! KH-06 (this module so far): the loft **types** of the S20 Interfaces and the **section
-//! preprocessing** [`prepare`], pure Rust over `amg-nurbs` chains ([`prepare_sections`] is the
-//! kernel-free core). KH-08 adds `build` (own builder, fallback chain, `LoftOutput` filled) and
-//! KH-18 rails and centerlines.
+//! KH-06: the loft **types** of the S20 Interfaces and the **section preprocessing** [`prepare`],
+//! pure Rust over `amg-nurbs` chains ([`prepare_sections`] is the kernel-free core). KH-08: the
+//! **builder** [`build`] (own skin builder → `ThruSections` → `MakePipeShell`, validation gate,
+//! failure capture; [`FaceField`] for end conditions from adjacent faces, [`LoftSpecRecord`]
+//! for dumps). KH-18 adds rails and centerlines.
 //!
 //! `prepare` runs, in this order:
 //! 1. **Extract** each section as a chain of [`NurbsCurve3`] in wire order
@@ -42,7 +43,7 @@ use amg_core::{Diagnostic, Dir3, Point3, Tolerance};
 use amg_nurbs::NurbsCurve3;
 use amg_nurbs::skin::{CompatOpts, Section, VParams};
 
-use crate::capture::FailureClass;
+use crate::capture::{FailureClass, InputRef};
 use crate::error::KernelError;
 use crate::history::OpResult;
 use crate::kernel::BrepKernel;
@@ -51,8 +52,14 @@ use crate::shape::{FaceId, Shape};
 
 use super::RobustReport;
 
+mod build;
+mod field;
+mod interference;
 mod prepare;
+pub(crate) mod wires;
 
+pub use build::{build, mesh_self_interference, mesh_self_interference_at};
+pub use field::{DraftField, FaceField};
 pub use prepare::{PrepareOpts, prepare_sections};
 
 /// Consecutive segments whose tangents differ by at most this are merged, rad (design note §4:
@@ -188,6 +195,276 @@ impl LoftSpec {
             compat: CompatOpts::default(),
             merge_tangent_edges: true,
         }
+    }
+}
+
+/// A [`SectionInput`] in a [`LoftSpecRecord`].
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum SectionRecord {
+    /// [`SectionInput::Wire`].
+    Wire(InputRef),
+    /// [`SectionInput::Face`].
+    Face {
+        /// The shape.
+        shape: InputRef,
+        /// The face index.
+        face: u32,
+    },
+    /// [`SectionInput::Point`].
+    Point(Point3),
+}
+
+/// An [`EndSpec`] in a [`LoftSpecRecord`].
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum EndSpecRecord {
+    /// [`EndSpec::Free`].
+    Free,
+    /// [`EndSpec::Direction`].
+    Direction {
+        /// Angle, rad.
+        angle: f64,
+        /// Weight.
+        weight: f64,
+    },
+    /// [`EndSpec::Tangent`].
+    Tangent {
+        /// The shape.
+        shape: InputRef,
+        /// The face index.
+        face: u32,
+        /// Weight.
+        weight: f64,
+    },
+    /// [`EndSpec::Smooth`].
+    Smooth {
+        /// The shape.
+        shape: InputRef,
+        /// The face index.
+        face: u32,
+        /// Weight.
+        weight: f64,
+    },
+    /// [`EndSpec::PointTangent`].
+    PointTangent {
+        /// The normal.
+        normal: Dir3,
+        /// Weight.
+        weight: f64,
+    },
+}
+
+/// A [`Guide`] in a [`LoftSpecRecord`].
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum GuideRecord {
+    /// [`Guide::None`].
+    None,
+    /// [`Guide::Rails`].
+    Rails(Vec<InputRef>),
+    /// [`Guide::Centerline`].
+    Centerline {
+        /// The path.
+        path: InputRef,
+        /// Intermediate sections per gap.
+        per_gap: u8,
+    },
+}
+
+/// A [`VParams`] in a [`LoftSpecRecord`].
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum VParamsRecord {
+    /// [`VParams::Centripetal`].
+    Centripetal,
+    /// [`VParams::ChordLength`].
+    ChordLength,
+    /// [`VParams::Uniform`].
+    Uniform,
+    /// [`VParams::Explicit`].
+    Explicit(Vec<f64>),
+}
+
+/// Serializable form of a [`LoftSpec`] for failure dumps (KH-08): every shape is replaced by an
+/// [`InputRef`] into the shape list [`LoftSpecRecord::from_spec`] returns (one entry per shape
+/// occurrence, in field order).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LoftSpecRecord {
+    /// The sections.
+    pub sections: Vec<SectionRecord>,
+    /// The guide.
+    pub guide: GuideRecord,
+    /// Start condition.
+    pub start: EndSpecRecord,
+    /// End condition.
+    pub end: EndSpecRecord,
+    /// User correspondences.
+    pub mapping: Vec<MapPoint>,
+    /// Closed loft.
+    pub closed: bool,
+    /// Ruled.
+    pub ruled: bool,
+    /// Solid.
+    pub solid: bool,
+    /// v-parametrisation.
+    pub v_params: VParamsRecord,
+    /// Compatibility options.
+    pub compat: CompatOpts,
+    /// Merge tangent chains.
+    pub merge_tangent_edges: bool,
+}
+
+impl LoftSpecRecord {
+    /// The record of `spec` and the shapes its [`InputRef`]s index.
+    pub fn from_spec(spec: &LoftSpec) -> (LoftSpecRecord, Vec<Shape>) {
+        let mut shapes: Vec<Shape> = Vec::new();
+        let mut put = |s: &Shape| {
+            #[allow(clippy::cast_possible_truncation, reason = "a handful of shapes")]
+            let r = InputRef(shapes.len() as u32);
+            shapes.push(s.clone());
+            r
+        };
+        let sections = spec
+            .sections
+            .iter()
+            .map(|s| match s {
+                SectionInput::Wire(w) => SectionRecord::Wire(put(w)),
+                SectionInput::Face { shape, face } => SectionRecord::Face {
+                    shape: put(shape),
+                    face: face.0,
+                },
+                SectionInput::Point(p) => SectionRecord::Point(*p),
+            })
+            .collect();
+        let guide = match &spec.guide {
+            Guide::None => GuideRecord::None,
+            Guide::Rails(r) => GuideRecord::Rails(r.iter().map(&mut put).collect()),
+            Guide::Centerline { path, per_gap } => GuideRecord::Centerline {
+                path: put(path),
+                per_gap: *per_gap,
+            },
+        };
+        let mut end = |e: &EndSpec| match e {
+            EndSpec::Free => EndSpecRecord::Free,
+            EndSpec::Direction { angle, weight } => EndSpecRecord::Direction {
+                angle: *angle,
+                weight: *weight,
+            },
+            EndSpec::Tangent {
+                face: (s, f),
+                weight,
+            } => EndSpecRecord::Tangent {
+                shape: put(s),
+                face: f.0,
+                weight: *weight,
+            },
+            EndSpec::Smooth {
+                face: (s, f),
+                weight,
+            } => EndSpecRecord::Smooth {
+                shape: put(s),
+                face: f.0,
+                weight: *weight,
+            },
+            EndSpec::PointTangent { normal, weight } => EndSpecRecord::PointTangent {
+                normal: *normal,
+                weight: *weight,
+            },
+        };
+        let start = end(&spec.start);
+        let end = end(&spec.end);
+        let v_params = match &spec.v_params {
+            VParams::Centripetal => VParamsRecord::Centripetal,
+            VParams::ChordLength => VParamsRecord::ChordLength,
+            VParams::Uniform => VParamsRecord::Uniform,
+            VParams::Explicit(v) => VParamsRecord::Explicit(v.clone()),
+        };
+        let record = LoftSpecRecord {
+            sections,
+            guide,
+            start,
+            end,
+            mapping: spec.mapping.clone(),
+            closed: spec.closed,
+            ruled: spec.ruled,
+            solid: spec.solid,
+            v_params,
+            compat: spec.compat.clone(),
+            merge_tangent_edges: spec.merge_tangent_edges,
+        };
+        (record, shapes)
+    }
+
+    /// The spec again, with the shapes `from_spec` returned (or read back from a dump);
+    /// `None` when a reference is out of range.
+    pub fn to_spec(&self, shapes: &[Shape]) -> Option<LoftSpec> {
+        let get = |r: &InputRef| shapes.get(r.0 as usize).cloned();
+        let sections = self
+            .sections
+            .iter()
+            .map(|s| {
+                Some(match s {
+                    SectionRecord::Wire(r) => SectionInput::Wire(get(r)?),
+                    SectionRecord::Face { shape, face } => SectionInput::Face {
+                        shape: get(shape)?,
+                        face: FaceId(*face),
+                    },
+                    SectionRecord::Point(p) => SectionInput::Point(*p),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let guide = match &self.guide {
+            GuideRecord::None => Guide::None,
+            GuideRecord::Rails(r) => Guide::Rails(r.iter().map(get).collect::<Option<_>>()?),
+            GuideRecord::Centerline { path, per_gap } => Guide::Centerline {
+                path: get(path)?,
+                per_gap: *per_gap,
+            },
+        };
+        let end = |e: &EndSpecRecord| {
+            Some(match e {
+                EndSpecRecord::Free => EndSpec::Free,
+                EndSpecRecord::Direction { angle, weight } => EndSpec::Direction {
+                    angle: *angle,
+                    weight: *weight,
+                },
+                EndSpecRecord::Tangent {
+                    shape,
+                    face,
+                    weight,
+                } => EndSpec::Tangent {
+                    face: (get(shape)?, FaceId(*face)),
+                    weight: *weight,
+                },
+                EndSpecRecord::Smooth {
+                    shape,
+                    face,
+                    weight,
+                } => EndSpec::Smooth {
+                    face: (get(shape)?, FaceId(*face)),
+                    weight: *weight,
+                },
+                EndSpecRecord::PointTangent { normal, weight } => EndSpec::PointTangent {
+                    normal: *normal,
+                    weight: *weight,
+                },
+            })
+        };
+        Some(LoftSpec {
+            sections,
+            guide,
+            start: end(&self.start)?,
+            end: end(&self.end)?,
+            mapping: self.mapping.clone(),
+            closed: self.closed,
+            ruled: self.ruled,
+            solid: self.solid,
+            v_params: match &self.v_params {
+                VParamsRecord::Centripetal => VParams::Centripetal,
+                VParamsRecord::ChordLength => VParams::ChordLength,
+                VParamsRecord::Uniform => VParams::Uniform,
+                VParamsRecord::Explicit(v) => VParams::Explicit(v.clone()),
+            },
+            compat: self.compat.clone(),
+            merge_tangent_edges: self.merge_tangent_edges,
+        })
     }
 }
 

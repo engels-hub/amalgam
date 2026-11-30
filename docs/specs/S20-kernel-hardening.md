@@ -832,6 +832,14 @@ pub mod loft {
         -> Result<(Vec<amg_nurbs::skin::Section>, LoftDiagnostics), LoftError>;
     /// Full pipeline with fallback chain (design §5).
     pub fn build(k: &dyn BrepKernel, spec: &LoftSpec, p: &RetryPolicy, cx: &RobustCtx<'_>) -> Result<LoftOutput, LoftError>;
+    // KH-08 (additive): `FaceField<'a>` (the `CrossBoundaryField` of a B-rep face:
+    // `FaceField::new(k, &shape, face, toward: Point3)`) and `DraftField { normal, centre, angle }`
+    // (`EndSpec::Direction` with a non-zero angle); `LoftSpecRecord::{from_spec(&LoftSpec) ->
+    // (LoftSpecRecord, Vec<Shape>), to_spec(&self, &[Shape]) -> Option<LoftSpec>}` with
+    // `SectionRecord`, `EndSpecRecord`, `GuideRecord`, `VParamsRecord`;
+    // `mesh_self_interference(k, &Shape, &JobCtx) -> KResult<Vec<Point3>>` and
+    // `mesh_self_interference_at(.., &TessQuality, ..)` (the loft gate's crossing test on OCCT's
+    // tessellation).
 }
 ```
 
@@ -891,7 +899,7 @@ open request.
 | KH-19 | 3-edge corner patches: setback blends, G1 N-sided fill with OCCT `GeomPlate` and our own patch candidate, sewing; decides Open question 2 | KH-04 | P1 | Todo | 1. ≥ 95 % success on the `corner3` subset (convex box corners, mixed convex/concave, unequal radii). 2. G1 deviation along patch boundaries ≤ 0.5° at 50 samples per boundary, G0 ≤ 1e-5 mm. 3. Both patch candidates are measured; the winner and its numbers are recorded in `kernel-metrics.md`, and Open question 2 is closed. 4. Zero regressions on the full corpus. |
 | KH-05 | Loft corpus + harness: generators (`loft_translated`/`loft_similar_ruled` exact oracles, `loft_random_stack`, `loft_tangent_chains`, `loft_apex`, `loft_rails`, `loft_centerline`), ≥ 30 handmade classics, owner lofts (`$AMG_TESTDATA_DIR/kernel/loft/owner/`, QUESTIONS #7), failure-taxonomy label per case | KH-01, KH-02, BREP-15 | P1 | Done | 1. ≥ 150 cases (≥ 100 synthetic, ≥ 30 handmade; owner cases when supplied). 2. Each failing case is labelled with its failure class (preprocessing vs surface vs sewing vs validity). 3. Baselines for raw `ThruSections` and `MakePipeShell` are recorded in `kernel-metrics.md`. 4. Loft smoke subset in CI with its own baseline file. |
 | KH-06 | Section preprocessing (`robust::loft::prepare`): validation, orientation, tangent-chain merge, twist-minimising start alignment, arc-length edge-count matching, point sections, user mapping, twist/crossing warnings, `LoftDiagnostics` | KH-05, KH-12, KH-13, KH-16 | P1 | Done | 1. Run on the corpus with KH-08's builder stubbed by `ThruSections` on the prepared wires, **zero** cases fail in the preprocessing classes (orientation, start vertex/twist, edge count, tangent chains, point sections). 2. Proptests: matched segment counts equal; arc length preserved within 1e-9 relative; user-mapped points correspond exactly; alignment invariant under cyclic relabelling and reversal of inputs. 3. Every `SectionProblem` variant has a fixture with the right section index. 4. `prepare` takes < 5 ms for 6 sections × 32 segments (dialog live preview). |
-| KH-08 | Loft builder: `robust::loft::build` (prepare → `loft_surfaces` → faces → caps → sewing → solid → validation incl. self-interference), end conditions from adjacent faces (`CrossBoundaryField` impl), fallback chain (Own → ThruSections → PipeShell), `LoftOutput`, failure capture | KH-06, KH-14, KH-16, KH-17, BREP-09, BREP-10, SOL-01 | P1 | Todo | 1. ≥ 98 % success on the loft corpus excluding rails/centerline cases. 2. 100 % of `Ok` results are BRepCheck-valid; closed sections give closed solids. 3. Sections reproduced within `fit_tol` (1e-5 mm); exact-oracle volumes within 1e-6 relative. 4. G1/G2 end conditions to adjacent planar/cylindrical faces measured on the B-rep: ≤ 1e-6 rad / ≤ 1e-5 relative. 5. `LoftReport` engine recorded; failures are captured as dumps. 6. Typical loft (≤ 6 sections × ≤ 8 edges) builds in < 100 ms (preview budget, S04) and < 300 ms including validation. |
+| KH-08 | Loft builder: `robust::loft::build` (prepare → `loft_surfaces` → faces → caps → sewing → solid → validation incl. self-interference), end conditions from adjacent faces (`CrossBoundaryField` impl), fallback chain (Own → ThruSections → PipeShell), `LoftOutput`, failure capture | KH-06, KH-14, KH-16, KH-17, BREP-09, BREP-10, SOL-01 | P1 | Review | 1. ≥ 98 % success on the loft corpus excluding rails/centerline cases. 2. 100 % of `Ok` results are BRepCheck-valid; closed sections give closed solids. 3. Sections reproduced within `fit_tol` (1e-5 mm); exact-oracle volumes within 1e-6 relative. 4. G1/G2 end conditions to adjacent planar/cylindrical faces measured on the B-rep: ≤ 1e-6 rad / ≤ 1e-5 relative. 5. `LoftReport` engine recorded; failures are captured as dumps. 6. Typical loft (≤ 6 sections × ≤ 8 edges) builds in < 100 ms (preview budget, S04) and < 300 ms including validation. |
 | KH-18 | Loft rails + centerline in the builder: rail intersection and splitting, per-patch Gordon networks, centerline frames + intermediate sections, optional OCCT `GeomFill_Gordon` engine (OCCT ≥ 8.0.0p1) | KH-08, KH-15 | P1 | Todo | 1. ≥ 98 % success on the full loft corpus including rails and centerline cases, with zero invalid `Ok`. 2. Rails reproduced within `fit_tol`; lateral faces watertight (sewing adds no tolerance above 1e-5 mm). 3. A rail missing a section gives `RailMiss` with indices. 4. Centerline lofts keep sections exact and show no twist flip (frame angle continuity ≤ 5° between neighbouring intermediate sections). |
 | KH-09 | Upstream OCCT bug reports/patches for isolated issues found by the harnesses | KH-02 | P3 | Todo | Ongoing. Each report links a minimal Draw script or a C++ reproducer and its corpus case id; the list is kept in `kernel-metrics.md`. |
 | KH-10 | **Phase 7:** Rust fillet engine, including G2 (curvature-continuous) blends as a continuity option (QUESTIONS #55; placeholder, refine into 1–3-day WPs before Phase 7) | KH-04, KH-19, KH-15 | P3 | Todo | 1. Beats KH-03 + KH-04 + KH-19 success rate on the full corpus with zero regressions. 2. G2 option: on constant and variable radius corpus cases the curvature across both blend boundaries is continuous (max jump < 1e-3 of the local 1/R on 50 samples per boundary), blend volumes match the exact-volume oracle where one exists, and G1 results are unchanged. |
@@ -2427,6 +2435,98 @@ touches OCCT through `amg-brep`, and that gate is cleared (2026-10-20).
   KH-14 noted. Clippy with and without `occt` and `cargo nextest run -p amg-brep` with and
   without `occt` are in the WP report (`D:/coding/amalgam-handoff/KH-06.md`).
 
+### 2026-11-30 - KH-08 loft builder `robust::loft::build` (lane A)
+- **Landed in `amg-brep`** (additive; see Interface changes): `robust::loft::{build,
+  FaceField, DraftField, LoftSpecRecord (+ SectionRecord, EndSpecRecord, GuideRecord,
+  VParamsRecord), mesh_self_interference, mesh_self_interference_at}`; private modules
+  `loft/build.rs`, `loft/field.rs`, `loft/interference.rs` and `loft/wires.rs` (KH-06's
+  prepared-wire code, moved from the corpus stub and shared by it). Tests `tests/loft_build.rs`
+  (14), bench `benches/loft_build.rs`, corpus strategy `builder`, numbers in `kernel-metrics.md`.
+- **Pipeline:** `prepare` (errors returned at once) → a `chain::Chain` of three engines under the
+  caller's `RetryPolicy`:
+  1. `LoftOwn`: `loft_surfaces` on the prepared sections with the end conditions mapped from
+     `EndSpec` (`Tangent`/`Smooth` through `FaceField`; `Direction` with angle 0 as the section
+     normal toward the neighbour, with an angle through `DraftField`, a draft-like take-off;
+     `PointTangent` as is). Skin rungs: the spec's `CompatOpts`; on `TooManyPoles` the exact path
+     (`exact_pole_limit = usize::MAX`); then the unmerged preparation. Each patch becomes a
+     natural-bounds B-spline face (`nurbs_face`), split at C0 v-knots (one face per gap of a
+     ruled loft); planar caps from the boundary iso-curves (`make_face` on the fitted plane), the
+     section's face for a non-planar `SectionInput::Face`, otherwise the engine fails with a
+     `NonPlanarCap` warning; `sew` at `max(fit_tol, tol.linear)` with the solid. Roles: caps
+     `LoftSection { index }`, laterals `Lateral`.
+  2. `LoftThruSections`: OCCT on the prepared wires (merged, then unmerged on error).
+  3. `LoftPipeShell`: every prepared section as a profile along the centerline or a spine through
+     the centres, an apex fed first (KH-05 finding).
+
+  The OCCT engines run only with both ends `Free` (they cannot honour end conditions);
+  `ThruSections` and the own engine skip guides, so rails fail cleanly (KH-18) and centerlines go
+  to `MakePipeShell`. The gate is `p.validation` with `require_solid` for a solid of closed
+  sections and the self-interference test whenever BRepCheck runs (BRepCheck off = preview).
+  OCCT-engine results must also reproduce the prepared sections within 1e-4 mm (a `MakePipeShell`
+  result missed them by 2.99 mm). `LoftOutput.engine` comes from the accepted strategy,
+  `max_section_error` from the skin (own) or from Rust closest points on the result's faces (OCCT
+  engines; OCCT's `closest_point` took about 0.1 s per query on a fallback result).
+- **Self-interference:** not OCCT's `BOPAlgo_ArgumentAnalyzer`. It took 350–400 ms on the typical
+  6 × 8 loft (the 300 ms budget), flags every closed one-face lateral (a face meeting itself at
+  its seam; KH-06's `prepared` results would have been rejected for it) and ran for more than
+  10 minutes on 14-patch random stacks. Instead (`loft/interference.rs`): the own engine samples
+  its patches (4 steps per knot span, one v sampling for all patches, samples merged by position
+  so neighbours, apexes and seams share vertices), tests triangle pairs that share no vertex
+  (sweep and prune, exact segment/triangle tests) and lateral edges against the inside of each
+  planar cap. OCCT-engine results get the same crossing test on OCCT's welded tessellation (0.1 %
+  of the diagonal), ignoring triangles within 2 edge rings of each other and crossings within 3 %
+  of the diagonal of a degenerated edge: OCCT's mesh folds there (hits that moved or vanished with
+  the mesh quality on `loft_random_stack-0013` and `loft_apex-0005`/`-0009`, whose volumes match
+  their oracles to 1e-11). Own-engine rejections are `Failed(SelfInterference)` attempts (not
+  `Rejected`); the points go to `LoftDiagnostics::self_interference`.
+- **Failure capture:** a final failure is dumped through `cx.recorder` as `thru_sections` on the
+  prepared wires (replayable with KH-01's tools) with the chain's attempts; `loft/spec.json` (the
+  `LoftSpecRecord`) and `loft/<n>.brep` (its shapes, text) sit next to the manifest.
+- **Done-when evidence** (tables in `kernel-metrics.md`; report `D:/coding/amalgam-handoff/KH-08.md`):
+  1. Met: 135 / 137 = 98.5 % of the corpus cases expecting success without rails and centerlines
+     (`assert_builder_done_when` in `full_loft_corpus`). All 164: 149 / 162 valid, 2 / 2 clean
+     failures with the expected class, 0 crashes, 0 timeouts. Misses: `loft_random_stack-0019`
+     (every engine's result self-intersects; raw passes it only because the corpus judge has no
+     self-interference check) and the volume of `circle-3-arcs-to-4-arcs` (item 3).
+  2. Met: every builder `Ok` passes BRepCheck and the solid check, own results also the
+     tessellation cross-check (corpus); closed sections give one closed solid, open ones a shell
+     (tests). Two self-intersecting lofts (through their own cap, a tube crossing itself) are
+     rejected by every engine, with interference points.
+  3. Met with one exception: sections on the B-rep within 7.7e-6 mm (own, 131 results) and
+     1.1e-8 mm (`ThruSections`); `MakePipeShell` (centerline) ≤ 5.9e-5 mm. Exact-oracle volumes
+     55 / 56 within 1e-6 (max 6.6e-11). `circle-3-arcs-to-4-arcs` is 2.4e-5 low: `amg_nurbs`' G1
+     repair re-approximates the patch at the merged circles' tangent seam (sections 6.1e-7 mm).
+  4. Met: G1 ≤ 1.5e-8 rad and G2 ≤ 5.0e-15 relative to adjacent planar and cylindrical faces
+     (rim of a cylinder's side and top faces, a half cylinder continued across a ruling with
+     κ = 1/r), measured on the B-rep with OCCT `eval_surface` at 100 points.
+  5. Met: `LoftOutput.engine` and `report.accepted` (`fallback_records_the_engine`);
+     `failures_are_captured` checks the dump, its three attempts and the spec record reading back
+     into a loft that builds.
+  6. Met: release bench 14.6 ms preview, 16.8 ms validated (budgets 100 / 300 ms).
+- **Deviations:**
+  - The OCCT engines are skipped with non-free end conditions; `Direction` with an angle is a
+    per-point draft field, not a single direction.
+  - Self-interference as above (own sampled test, not OCCT's analyzer); own-engine rejections are
+    `Failed`, not `Rejected`.
+  - `LoftError` has no timeout variant: a deadline expiry is `AllEnginesFailed` with the
+    `Timeout` attempt in the report.
+  - `FailureClass::tagged` also knows `SurfaceConstruction` and `SewingFailed`, so
+    `AllEnginesFailed.to_kernel_error()` is classified `SurfaceConstruction` (was `NotDone`).
+  - The history of an own-engine result is the sewing's (operands = the built faces) plus roles;
+    it does not relate the user's section edges to the result (SOL-11 naming, leftover).
+  - `POLICY_VERSION` stays 5: no existing chain changed (`HardenedKernel` does not route lofts).
+- **Findings:**
+  - `loft_surfaces` with two sections and a `Smooth` end fails (`too few points for the degree`):
+    its G1-only helper skin has one constraint row fewer than the cubic needs. With three
+    sections it works (the test uses three). Belongs to `amg-nurbs` (KH-14 follow-up).
+  - OCCT mass properties misread a C0-in-v B-spline face (a ruled multi-section patch) by
+    1.5e-5 relative; splitting at the C0 knots gives 2.5e-15.
+- **Leftovers:** history from the user's section edges to the lateral faces (SOL-11); the
+  two-section `Smooth` case in `amg-nurbs`; non-planar caps of wire sections need a filling face
+  (none in the kernel; the engine falls through to `ThruSections` today); rails and centerlines
+  in the own engine (KH-18); the expectation of `loft_random_stack-0019` (it self-intersects)
+  could be relabelled in the corpus.
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -2610,3 +2710,14 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   `Strategy::ALL`, the fillet corpus and the raw and pipe_shell baselines are unchanged.
 - `amg-cli kernel harness` (lane E) needs no change: `--strategy prepared` resolves through
   `Strategy::from_name`, and `all` stays `Strategy::ALL`.
+
+### 2026-11-30: KH-08 -> S02 (`amg-brep` shared crate, lane A)
+- `amg-brep` (additive): `robust::loft::{build, FaceField, DraftField, LoftSpecRecord,
+  SectionRecord, EndSpecRecord, GuideRecord, VParamsRecord, mesh_self_interference,
+  mesh_self_interference_at}`; `FailureClass::tagged` also recognises `SurfaceConstruction` and
+  `SewingFailed`; corpus `Strategy::Builder` (`"builder"`, in `LOFT` (now 4) and `EVERY` (now
+  5)), `CaseRecord::{engine, build_section_error}` (serde default, omitted when absent),
+  `corpus::loft::loft_spec`; `label_record` treats `builder` like `prepared`. No `BrepKernel`,
+  `KernelOp`, `KernelError` or `amg-occt-sys` change, no new dependency.
+- `amg-cli kernel harness` (lane E) needs no change: `--strategy builder` resolves through
+  `Strategy::from_name`.
