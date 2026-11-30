@@ -2175,3 +2175,8 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
 
 ### 2026-11-29 - Owner decision (SOL-10 sweep taper)
 - The owner wants the sweep taper to behave like Fusion's. Fusion's documentation only says "taper angle"; it does not say whether the profile is scaled or offset, nor what happens to holes. SOL-10's linear scale about the path stays, and SOL-10 is Done. New WP **SOL-31** (P2) compares it with Fusion reference sweeps the owner exports and changes the law if they differ.
+
+## Interface changes
+
+### 2026-11-30: UI-26 (lane D, S11) - additive change in `amg_features::dialog`
+- `FieldSpec` gains `drag_range: Option<DragRange>`: the values a drag-to-change on an expression field may reach (canonical units; `integer` for counts). Set for the pattern counts and path start, the fillet / chamfer radii and distances, shell and thicken thickness, the scale factors and (S05) the construction path fraction. Schema consumers that only read fields need no change; feature validation is unchanged.

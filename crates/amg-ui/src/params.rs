@@ -171,6 +171,8 @@ struct Draft {
     widget: Option<Id>,
     /// The field had the focus at the end of the last frame.
     focused: bool,
+    /// The value is being dragged: it commits when the drag ends.
+    dragging: bool,
     /// The edit was tried and rejected.
     error: Option<Rejection>,
 }
@@ -262,7 +264,7 @@ impl ParametersView {
             };
             let focused = ui.memory(|m| m.has_focus(widget));
             let was_focused = std::mem::replace(&mut d.focused, focused);
-            if focused {
+            if focused || d.dragging {
                 continue;
             }
             if esc && was_focused {
@@ -302,6 +304,7 @@ impl ParametersView {
                             base: String::new(),
                             widget: None,
                             focused: false,
+                            dragging: false,
                             error: Some(rejection(&work, registry, &e)),
                         },
                     );
@@ -653,6 +656,9 @@ impl Edits {
         if r.changed {
             self.typed(key, text, current, widget);
         }
+        if let Some(d) = self.drafts.get_mut(&key) {
+            d.dragging = r.dragging;
+        }
     }
 
     /// The value, or why the row's edit was (or would be) rejected.
@@ -703,6 +709,7 @@ impl Edits {
             base: current.to_owned(),
             widget: Some(widget),
             focused: true,
+            dragging: false,
             error: None,
         });
         d.text = text;

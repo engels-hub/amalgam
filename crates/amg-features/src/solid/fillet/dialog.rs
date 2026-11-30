@@ -15,7 +15,7 @@ use super::{
 };
 use crate::dialog::{
     ChoiceOption, ChoiceStyle, CommandMeta, Condition, DialogInit, DialogRegistration,
-    DialogSchema, EntityFilter, FieldErrors, FieldKey, FieldKind, FieldSpec, FieldValue,
+    DialogSchema, DragRange, EntityFilter, FieldErrors, FieldKey, FieldKind, FieldSpec, FieldValue,
     FieldValues, ManipAnchor, ManipKind,
 };
 
@@ -64,6 +64,7 @@ fn length(key: &'static str, label: &str) -> FieldSpec {
         },
     );
     f.manipulator = Some(ManipKind::Distance);
+    f.drag_range = Some(DragRange::positive());
     f
 }
 

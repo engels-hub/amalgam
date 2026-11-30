@@ -12,6 +12,10 @@
 //!   active at a time (app-wide), and the active one sets the tool's pick filter: the router
 //!   intersects the active tool's filter with it ([`active_selection_filter`]).
 //! - [`ChoiceField`] (dropdown or a row of buttons), [`toggle`], [`IntField`] and [`flip`].
+//! - Drag to change (UI-26): [`ExprInput`], [`NumberText`] and [`NumberField`] change their
+//!   value with a horizontal drag ([`scrub_step`], `Shift` fine, `Ctrl` coarse,
+//!   [`ScrubLimits`]); a click edits the text, and an expression is replaced only after a
+//!   confirmation.
 //! - [`DialogFrame`]: help link, error/warning banner (preview health), the body, collapsible
 //!   [`group`]s, and OK / Cancel with OK disabled (and the reason shown) while any field is
 //!   invalid.
@@ -22,13 +26,19 @@
 mod expr;
 mod fields;
 mod frame;
+mod scrub;
 mod selection;
 
 pub use expr::{
-    Completion, CompletionKind, ExprCheck, ExprInput, ExprResponse, check_expr, completions,
+    Completion, CompletionKind, ExprCheck, ExprInput, ExprResponse, KEEP_EXPRESSION,
+    REPLACE_EXPRESSION, check_expr, completions,
 };
 pub use fields::{ChoiceField, IntField, flip, toggle};
 pub use frame::{DialogAction, DialogFrame, group};
+pub(crate) use scrub::is_active as scrub_active;
+pub use scrub::{
+    NumberField, NumberText, POINTS_PER_STEP, ScrubLimits, modifier_factor, scrub_step,
+};
 pub use selection::{SelectionField, active_selection_filter, selection_count_valid};
 
 use amg_core::{Dimension, FormatSpec, FormatStyle, Quantity, Unit};

@@ -2039,3 +2039,6 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   failed before).
 - **Left for lane B.** Construction-plane refs keep the construction's own frame (unchanged);
   a UI to pick the sketch face (UI-17) and a sketch-on-face test in `tests/sketch.rs` are lane B's.
+
+### 2026-11-30: UI-26 (lane D, S11) - additive change
+- `amg_ui::sketch` (lane D UX): the modify tools' counts use `widgets::NumberField` and their sizes declare drag limits; polygon sides too; the dimension editor drags its focused field (`scrub_while_focused`) and commits on release. Typed values behave as before.

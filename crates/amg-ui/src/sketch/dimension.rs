@@ -38,7 +38,7 @@ use crate::dialog::AppDialog;
 use crate::input::ViewportEvent;
 use crate::select::EntityFilter;
 use crate::tool::{FinishReason, InputResult, Tool, ToolCx, ToolInit};
-use crate::widgets::ExprInput;
+use crate::widgets::{ExprInput, ScrubLimits};
 
 /// The Sketch Dimension command (`D`, Fusion's shortcut).
 pub const DIMENSION_DEF: &ToolDef = &ToolDef {
@@ -697,6 +697,7 @@ impl AppDialog for DimensionEditDialog {
         }
         let mut committed = false;
         let mut focused = false;
+        let mut confirming = false;
         egui::Area::new(egui::Id::new("amg_sketch_dim_edit_area"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos - egui::vec2(70.0, 14.0))
@@ -707,8 +708,12 @@ impl AppDialog for DimensionEditDialog {
                         .bound_param(param)
                         .accessible_name(EDIT_FIELD_NAME)
                         .desired_width(120.0)
+                        .scrub_while_focused(true)
+                        // A driving dimension's value is never negative.
+                        .limits(ScrubLimits::at_least(0.0))
                         .show(ui);
                     committed = r.committed;
+                    confirming = r.confirming;
                     focused = r.response.has_focus();
                     if let Some(e) = &self.error {
                         ui.colored_label(ui.visuals().error_fg_color, e);
@@ -742,7 +747,7 @@ impl AppDialog for DimensionEditDialog {
             }
         }
         // Esc (the field gave up the focus without a commit) closes the editor.
-        !(self.focused_once && !focused)
+        confirming || !(self.focused_once && !focused)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

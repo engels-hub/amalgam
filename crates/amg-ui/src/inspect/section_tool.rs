@@ -44,7 +44,9 @@ use crate::manip::{self, DragValue, GizmoPrim, ManipEvent, Manipulators};
 use crate::pick::{PickHitUi, PickMode, PickTarget, PickTicket};
 use crate::select::{EntityFilter, SelItem};
 use crate::tool::{FinishReason, InputResult, Tool, ToolCx, ToolInit};
-use crate::widgets::{ChoiceField, DialogAction, DialogFrame, ExprInput, flip, toggle};
+use crate::widgets::{
+    ChoiceField, DialogAction, DialogFrame, ExprInput, NumberField, flip, toggle,
+};
 
 /// Step of the − / + offset buttons, mm.
 pub const OFFSET_STEP: f64 = 1.0;
@@ -790,13 +792,11 @@ impl SectionTool {
             ui.horizontal(|ui| {
                 let l = ui.label(label);
                 let mut deg = self.draft.tilt[i].to_degrees();
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut deg)
-                            .range(-90.0..=90.0)
-                            .speed(0.5)
-                            .suffix("°"),
-                    )
+                if NumberField::new(&mut deg)
+                    .dimension(Dimension::ANGLE)
+                    .range(-90.0..=90.0)
+                    .suffix("°")
+                    .show(ui)
                     .labelled_by(l.id)
                     .changed()
                 {

@@ -8,7 +8,7 @@ use amg_doc::{BodyId, Design, Dim, EntityRef, Evaluated, Feature, FeatureBox, To
 use super::{Shell, ShellDirection, Thicken};
 use crate::dialog::{
     ChoiceOption, ChoiceStyle, CommandMeta, Condition, DialogInit, DialogRegistration,
-    DialogSchema, EntityFilter, FieldErrors, FieldKey, FieldKind, FieldSpec, FieldValue,
+    DialogSchema, DragRange, EntityFilter, FieldErrors, FieldKey, FieldKind, FieldSpec, FieldValue,
     FieldValues, ManipAnchor, ManipKind,
 };
 use crate::solid::common::{BodyOp, OpTarget};
@@ -165,8 +165,10 @@ fn shell_schema() -> &'static DialogSchema {
         let opts: Vec<(&'static str, &str)> = DIRECTIONS.iter().map(|(i, _, l)| (*i, *l)).collect();
         let mut inside = expr_field(INSIDE, "Inside thickness", Dim::LENGTH, DEFAULT_THICKNESS);
         inside.visible_if = Some(when(DIRECTION, &["inside", "both"]));
+        inside.drag_range = Some(DragRange::positive());
         let mut outside = expr_field(OUTSIDE, "Outside thickness", Dim::LENGTH, DEFAULT_THICKNESS);
         outside.visible_if = Some(when(DIRECTION, &["outside", "both"]));
+        outside.drag_range = Some(DragRange::positive());
         DialogSchema {
             kind: "solid.shell",
             title: "Shell".into(),
@@ -287,6 +289,8 @@ fn thicken_schema() -> &'static DialogSchema {
     S.get_or_init(|| {
         let sides: Vec<(&'static str, &str)> = SIDES.iter().map(|(i, _, l)| (*i, *l)).collect();
         let ops: Vec<(&'static str, &str)> = OPS.iter().map(|(i, _, l)| (*i, *l)).collect();
+        let mut thickness = expr_field(THICKNESS, "Thickness", Dim::LENGTH, DEFAULT_THICKNESS);
+        thickness.drag_range = Some(DragRange::positive());
         let mut parts = pick(PARTICIPANTS, "Objects", EntityFilter::BODY, 0, None);
         parts.visible_if = Some(when(OPERATION, &["join", "cut", "intersect"]));
         DialogSchema {
@@ -295,7 +299,7 @@ fn thicken_schema() -> &'static DialogSchema {
             help: Some("solid.thicken"),
             fields: vec![
                 pick(FACES, "Faces", EntityFilter::FACE, 1, None),
-                expr_field(THICKNESS, "Thickness", Dim::LENGTH, DEFAULT_THICKNESS),
+                thickness,
                 choice(SIDE, "Direction", &sides),
                 choice(OPERATION, "Operation", &ops),
                 parts,

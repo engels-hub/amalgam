@@ -487,7 +487,9 @@ impl Tool for CreateTool {
         }
         ui.horizontal(|ui| {
             ui.label("Sides");
-            ui.add(egui::DragValue::new(&mut self.polygon.sides).range(3..=128));
+            crate::widgets::NumberField::new(&mut self.polygon.sides)
+                .range(3..=128)
+                .show(ui);
         });
         ui.radio_value(&mut self.polygon.inscribed, true, "Inscribed");
         ui.radio_value(&mut self.polygon.inscribed, false, "Circumscribed");

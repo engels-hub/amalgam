@@ -785,6 +785,17 @@ impl AmalgamApp {
         }
         with_state(self, |app, ts| {
             for ev in events {
+                // A field drag takes Esc itself (UI-26).
+                if matches!(
+                    ev,
+                    ViewportEvent::Key {
+                        key: egui::Key::Escape,
+                        ..
+                    }
+                ) && crate::widgets::scrub_active(ctx)
+                {
+                    continue;
+                }
                 // Navigation is transparent to the active command: Esc turns it off first and
                 // reaches nothing else (RND-16). An open marking menu still closes before it.
                 if let ViewportEvent::Key {

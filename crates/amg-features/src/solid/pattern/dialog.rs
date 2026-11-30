@@ -18,7 +18,7 @@ use super::{
 use crate::construct::{OriginEntity, RefInput};
 use crate::dialog::{
     ChoiceOption, ChoiceStyle, CommandMeta, Condition, DialogInit, DialogRegistration,
-    DialogSchema, EntityFilter, FieldErrors, FieldKey, FieldKind, FieldSpec, FieldValue,
+    DialogSchema, DragRange, EntityFilter, FieldErrors, FieldKey, FieldKind, FieldSpec, FieldValue,
     FieldValues, ManipAnchor, ManipKind,
 };
 use crate::solid::common::BodyOp;
@@ -380,6 +380,7 @@ fn dir_fields(d: &DirKeys, shown: &Condition) -> Vec<FieldSpec> {
     r.visible_if = Some(Condition::All(vec![shown.clone(), is(d.axis, "picked")]));
     let mut count = expr_field(d.count, &format!("Quantity {n}"), Dim::NONE, DEFAULT_COUNT);
     count.visible_if = Some(shown.clone());
+    count.drag_range = Some(DragRange::count(1.0));
     let mut spacing = choice(d.spacing, &format!("Distance type {n}"), &SPACING_TYPES);
     spacing.visible_if = Some(shown.clone());
     let mut distance = expr_field(
@@ -413,12 +414,13 @@ fn path_fields(shown: &Condition) -> Vec<FieldSpec> {
         },
     );
     path.tooltip = Some("Edges or sketch curves, connected end to end.".into());
-    let count = expr_field(
+    let mut count = expr_field(
         PATH_COUNT,
         "Quantity along path",
         Dim::NONE,
         DEFAULT_PATH_COUNT,
     );
+    count.drag_range = Some(DragRange::count(1.0));
     let spacing = choice(PATH_SPACING, "Path distance type", &SPACING_TYPES);
     let mut distance = expr_field(
         PATH_DISTANCE,
@@ -429,6 +431,7 @@ fn path_fields(shown: &Condition) -> Vec<FieldSpec> {
     distance.manipulator = Some(ManipKind::Distance);
     let mut start = expr_field(PATH_START, "Start position", Dim::NONE, DEFAULT_PATH_START);
     start.tooltip = Some("Where the original sits, as a fraction of the path (0 to 1).".into());
+    start.drag_range = Some(DragRange::between(0.0, 1.0));
     let orientation = choice(PATH_ORIENTATION, "Orientation", &ORIENTATIONS);
     let flip = FieldSpec::new(PATH_FLIP, "Flip path", FieldKind::FlipDirection);
     let mut v = vec![path, count, spacing, distance, start, orientation, flip];
@@ -509,6 +512,7 @@ fn pattern_schema() -> &'static DialogSchema {
         axis_ref.visible_if = Some(Condition::All(vec![circ.clone(), is(AXIS, "picked")]));
         let mut count = expr_field(COUNT, "Quantity", Dim::NONE, DEFAULT_CIRCULAR_COUNT);
         count.visible_if = Some(circ.clone());
+        count.drag_range = Some(DragRange::count(1.0));
         let mut span = choice(SPAN, "Angle type", &SPANS);
         span.visible_if = Some(circ.clone());
         let partial = Condition::All(vec![

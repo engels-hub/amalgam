@@ -24,7 +24,7 @@ use super::{
 };
 use crate::dialog::{
     ChoiceOption, ChoiceStyle, CommandMeta, Condition, DialogInit, DialogRegistration,
-    DialogSchema, EntityFilter, FieldErrors, FieldKey, FieldKind, FieldSpec, FieldValue,
+    DialogSchema, DragRange, EntityFilter, FieldErrors, FieldKey, FieldKind, FieldSpec, FieldValue,
     FieldValues, ManipAnchor, ManipKind,
 };
 
@@ -523,6 +523,7 @@ fn position_fields(id: &'static str) -> [FieldSpec; 3] {
     by.visible_if = Some(is(TYPE, id));
     let mut fraction = expr(FRACTION, "Fraction", Dim::NONE, DEFAULT_FRACTION);
     fraction.tooltip = Some("0 is the start of the path, 1 its end.".into());
+    fraction.drag_range = Some(DragRange::between(0.0, 1.0));
     fraction.visible_if = Some(Condition::All(vec![
         is(TYPE, id),
         is(POSITION_BY, FRACTION),

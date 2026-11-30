@@ -47,7 +47,7 @@ use crate::input::ViewportEvent;
 use crate::module::IconId;
 use crate::select::EntityFilter;
 use crate::tool::{FinishReason, InputResult, Tool, ToolCx, ToolInit};
-use crate::widgets::ExprInput;
+use crate::widgets::{ExprInput, NumberField, ScrubLimits};
 
 /// A sketch modify tool of UI-16.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -1355,10 +1355,18 @@ impl Tool for ModifyTool {
         let (params, prefs) = self.values(cx);
         let kind = self.kind;
         let o = &mut self.options;
+        // Sizes stay above zero when dragged; offsets, spacings and angles go both ways.
+        let drag_limits = |name: &str| match name {
+            field::RADIUS | field::DISTANCE | field::DISTANCE2 | field::FACTOR => {
+                ScrubLimits::at_least(0.001)
+            }
+            _ => ScrubLimits::default(),
+        };
         let expr = |ui: &mut egui::Ui, text: &mut String, dim: Dim, name: &str| {
             ui.horizontal(|ui| {
                 ui.label(format!("{name}:"));
                 ExprInput::new(text, dim, &params, &prefs)
+                    .limits(drag_limits(name))
                     .id_salt(("amg_sketch_modify", name))
                     .accessible_name(name)
                     .desired_width(110.0)
@@ -1399,7 +1407,7 @@ impl Tool for ModifyTool {
             K::RectPattern => {
                 ui.horizontal(|ui| {
                     ui.label("Columns");
-                    ui.add(egui::DragValue::new(&mut o.columns).range(1..=1000));
+                    NumberField::new(&mut o.columns).range(1..=1000).show(ui);
                 });
                 expr(
                     ui,
@@ -1409,7 +1417,7 @@ impl Tool for ModifyTool {
                 );
                 ui.horizontal(|ui| {
                     ui.label("Rows");
-                    ui.add(egui::DragValue::new(&mut o.rows).range(1..=1000));
+                    NumberField::new(&mut o.rows).range(1..=1000).show(ui);
                 });
                 expr(ui, &mut o.row_spacing, Dim::LENGTH, field::ROW_SPACING);
                 expr(ui, &mut o.direction, Dim::ANGLE, field::DIRECTION);
@@ -1418,7 +1426,7 @@ impl Tool for ModifyTool {
             K::CircPattern => {
                 ui.horizontal(|ui| {
                     ui.label("Quantity");
-                    ui.add(egui::DragValue::new(&mut o.count).range(2..=1000));
+                    NumberField::new(&mut o.count).range(2..=1000).show(ui);
                 });
                 expr(ui, &mut o.total_angle, Dim::ANGLE, field::TOTAL_ANGLE);
                 ui.checkbox(&mut o.constrain, "Constrain to source");

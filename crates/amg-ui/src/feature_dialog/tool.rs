@@ -23,8 +23,8 @@ use crate::preview::PreviewState;
 use crate::select::{EntityFilter, SelItem, SelectTool};
 use crate::tool::{FinishReason, InputResult, Tool, ToolCx, ToolInit};
 use crate::widgets::{
-    ChoiceField, DialogAction, DialogFrame, ExprInput, IntField, SelectionField, check_expr, flip,
-    group, selection_count_valid, toggle,
+    ChoiceField, DialogAction, DialogFrame, ExprInput, IntField, ScrubLimits, SelectionField,
+    check_expr, flip, group, selection_count_valid, toggle,
 };
 
 /// The feature being edited.
@@ -919,7 +919,15 @@ impl FieldsUi<'_> {
                 let FieldValue::Expr { src, param } = v else {
                     return None;
                 };
+                let limits = spec
+                    .drag_range
+                    .map_or_else(ScrubLimits::default, |r| ScrubLimits {
+                        min: r.min,
+                        max: r.max,
+                        integer: r.integer,
+                    });
                 let r = ExprInput::new(src, *dim, self.params, self.prefs)
+                    .limits(limits)
                     .label(label)
                     .bound_param(*param)
                     .id_salt(("amg_feature_field", spec.key.0))

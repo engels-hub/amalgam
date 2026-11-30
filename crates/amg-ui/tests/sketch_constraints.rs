@@ -830,3 +830,40 @@ fn sketch_dimension_has_fusion_shortcut_d_and_picks_radius_and_angle() {
     assert!(v > 0.0 && v < 180.0, "{v}");
     assert_eq!(dof(&h), session(&h).dof().unwrap().dof);
 }
+
+/// UI-26: the editor opens with the focus in the field, so a drag on it changes the value
+/// (instead of selecting text) and its release commits one undo step.
+#[test]
+fn dragging_the_dimension_editor_field_is_one_undo_entry() {
+    let mut h = open();
+    constrained_rectangle(&mut h);
+    let (width, _) = dimensions(&sketch(&h))[0].clone();
+    let before = applied(&h);
+    double_click(&mut h, pt(20.0, -8.0));
+    assert!(h.app().dialog::<DimensionEditDialog>().is_some());
+
+    let from = h.kittest().get_by_label(EDIT_FIELD_NAME).rect().center();
+    let to = from + egui::vec2(40.0, 0.0);
+    let k = h.kittest();
+    k.hover_at(from);
+    k.step();
+    k.drag_at(from);
+    k.step();
+    k.hover_at(to);
+    k.step();
+    k.step();
+    assert_eq!(applied(&h), before, "no commit while dragging");
+    assert!(h.app().dialog::<DimensionEditDialog>().is_some());
+    h.kittest().drop_at(to);
+    settle(&mut h);
+
+    assert!(h.app().dialog::<DimensionEditDialog>().is_none());
+    assert_eq!(applied(&h), before + 1, "one undo entry");
+    let d = dimensions(&sketch(&h))
+        .into_iter()
+        .find(|(id, _)| *id == width)
+        .unwrap()
+        .1;
+    // 40 mm and ten steps of 1 mm.
+    assert!((d.value - 50.0).abs() < 1e-3, "{d:?}");
+}

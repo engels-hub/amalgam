@@ -13,6 +13,7 @@ use amg_am::machine::{
 };
 use amg_am::overhang::AnalysisSettings;
 use amg_am::place::{Placement, ZMode};
+use amg_core::Dimension;
 use amg_core::glam::{DQuat, DVec2};
 use amg_doc::{BodyId, ExtKey};
 use amg_features::am::{ItemId, PrintSetup, next_setup_key, setups};
@@ -25,7 +26,7 @@ use super::{
 };
 use crate::app::{AppCx, CommitBatch};
 use crate::dialog::AppDialog;
-use crate::widgets::{DialogAction, DialogFrame};
+use crate::widgets::{DialogAction, DialogFrame, NumberField};
 
 /// The machine the New Setup dialog selects first: the owner's Ender-3 V3 KE KCM.
 pub const DEFAULT_MACHINE: &str = "builtin:creality/ender-3-v3-ke-kcm";
@@ -535,24 +536,29 @@ impl MoveRotateDialog {
     }
 
     fn form(&mut self, ui: &mut egui::Ui) {
-        let row = |ui: &mut egui::Ui, label: &str, v: &mut f64, suffix: &str, speed: f64| {
+        let row = |ui: &mut egui::Ui, label: &str, v: &mut f64, suffix: &str| {
+            let dim = if suffix == "°" {
+                Dimension::ANGLE
+            } else {
+                Dimension::LENGTH
+            };
             ui.horizontal(|ui| {
                 ui.label(label);
-                ui.add(egui::DragValue::new(v).speed(speed).suffix(suffix));
+                NumberField::new(v).dimension(dim).suffix(suffix).show(ui);
             });
         };
         ui.label(egui::RichText::new("Position (footprint centre)").strong());
-        row(ui, "X", &mut self.fields.x, " mm", 0.5);
-        row(ui, "Y", &mut self.fields.y, " mm", 0.5);
+        row(ui, "X", &mut self.fields.x, " mm");
+        row(ui, "Y", &mut self.fields.y, " mm");
         let zl = match self.base.z {
             ZMode::OnPlate { .. } => "Elevation",
             ZMode::Fixed { .. } => "Z",
         };
-        row(ui, zl, &mut self.fields.z, " mm", 0.1);
+        row(ui, zl, &mut self.fields.z, " mm");
         ui.label(egui::RichText::new("Rotation (from the current one)").strong());
-        row(ui, "Rotate Z", &mut self.fields.rotate_z, "°", 1.0);
-        row(ui, "Tilt X", &mut self.fields.tilt_x, "°", 1.0);
-        row(ui, "Tilt Y", &mut self.fields.tilt_y, "°", 1.0);
+        row(ui, "Rotate Z", &mut self.fields.rotate_z, "°");
+        row(ui, "Tilt X", &mut self.fields.tilt_x, "°");
+        row(ui, "Tilt Y", &mut self.fields.tilt_y, "°");
     }
 }
 
@@ -679,12 +685,11 @@ impl OverhangSettingsDialog {
         let f = &mut self.fields;
         ui.horizontal(|ui| {
             ui.label("Critical angle α");
-            ui.add(
-                egui::DragValue::new(&mut f.critical_deg)
-                    .speed(0.5)
-                    .range(0.1..=90.0)
-                    .suffix("°"),
-            );
+            NumberField::new(&mut f.critical_deg)
+                .dimension(Dimension::ANGLE)
+                .range(0.1..=90.0)
+                .suffix("°")
+                .show(ui);
         });
         ui.weak(
             "Downward faces within α of the horizontal need support (45° is the usual rule;              a larger α flags more faces).",
@@ -699,30 +704,26 @@ impl OverhangSettingsDialog {
         ui.add_enabled_ui(!f.auto_tolerance, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Contact tolerance");
-                ui.add(
-                    egui::DragValue::new(&mut f.tolerance)
-                        .speed(0.01)
-                        .range(0.0..=10.0)
-                        .suffix(" mm"),
-                );
+                NumberField::new(&mut f.tolerance)
+                    .dimension(Dimension::LENGTH)
+                    .range(0.0..=10.0)
+                    .suffix(" mm")
+                    .show(ui);
             });
         });
         ui.horizontal(|ui| {
             ui.label("Support cell");
-            ui.add(
-                egui::DragValue::new(&mut f.support_cell)
-                    .speed(0.05)
-                    .range(0.01..=10.0)
-                    .suffix(" mm"),
-            );
+            NumberField::new(&mut f.support_cell)
+                .dimension(Dimension::LENGTH)
+                .range(0.01..=10.0)
+                .suffix(" mm")
+                .show(ui);
         });
         ui.horizontal(|ui| {
             ui.label("Max rays");
-            ui.add(
-                egui::DragValue::new(&mut f.max_rays)
-                    .speed(1024.0)
-                    .range(1..=4_194_304),
-            );
+            NumberField::new(&mut f.max_rays)
+                .range(1..=4_194_304)
+                .show(ui);
         });
     }
 }

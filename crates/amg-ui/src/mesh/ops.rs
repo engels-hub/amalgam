@@ -23,11 +23,31 @@ use amg_mesh::{BoolOp, FaceId, IndexedMesh, ShellSide};
 
 use crate::command::CmdId;
 use crate::module::GroupId;
-use crate::widgets::{ChoiceField, ExprInput, IntField, check_expr, toggle};
+use crate::widgets::{ChoiceField, ExprInput, IntField, ScrubLimits, check_expr, toggle};
 
 const L: Dimension = Dimension::LENGTH;
 const A: Dimension = Dimension::ANGLE;
 const N: Dimension = Dimension::NONE;
+
+/// The values a drag on the op field `label` may reach (UI-26): the ranges the features
+/// accept, with open ends pulled just inside.
+fn drag_limits(label: &str) -> ScrubLimits {
+    /// Smallest positive value a drag gives.
+    const SMALL: f64 = 0.001;
+    match label {
+        "Weld tolerance" | "Max error" | "Planar tolerance" => ScrubLimits::at_least(0.0),
+        "Edge length" | "Edge length factor" | "Tolerance" | "Min edge" | "Max edge"
+        | "Thickness" | "Voxel size" | "Sigma normal" => ScrubLimits::at_least(SMALL),
+        "Ratio" | "Lambda" => ScrubLimits::range(SMALL, 1.0),
+        "Mu" => ScrubLimits::range(f64::NEG_INFINITY, -SMALL),
+        "Face count" => ScrubLimits::at_least(4.0).integer(),
+        "Feature angle" | "Angle threshold" | "Coplanar angle" => {
+            ScrubLimits::range(0.0, std::f64::consts::PI)
+        }
+        // Offsets go both ways.
+        _ => ScrubLimits::default(),
+    }
+}
 
 /// A mesh operation of the MESH tab.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -649,6 +669,7 @@ impl OpParams {
     pub fn ui(&mut self, ui: &mut egui::Ui, params: &ParamTable, prefs: &UnitPrefs) {
         let expr = |ui: &mut egui::Ui, label: &'static str, src: &mut String, dim: Dimension| {
             ExprInput::new(src, dim, params, prefs)
+                .limits(drag_limits(label))
                 .label(label)
                 .id_salt(("mesh_op", label))
                 .show(ui);
