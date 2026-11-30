@@ -367,12 +367,13 @@ fn esc_with_no_sketch_tool_leaves_the_session_and_ctrl_suppresses_inference() {
         0
     );
     // Without Ctrl the same move is inferred horizontal (and a glyph is shown while hovering).
-    h.hover_at(screen(&h, 70.0, 0.9));
+    // x = 55, left of the Sketch Palette (taller since UI-25).
+    h.hover_at(screen(&h, 55.0, 0.9));
     h.drive_until_idle();
     let inf = session(&h).inference.clone().expect("inference");
     assert_eq!(inf.glyph(), Some("H"));
     assert!(!inf.guides(&sk, None).is_empty() || inf.line_axis == Some(true));
-    click(&mut h, 70.0, 0.9, egui::Modifiers::NONE);
+    click(&mut h, 55.0, 0.9, egui::Modifiers::NONE);
     let sk = session(&h).working().sketch.clone();
     assert_eq!(
         count(&sk, |k| matches!(k, ConstraintKind::Horizontal(_))),

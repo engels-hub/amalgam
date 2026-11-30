@@ -201,7 +201,7 @@ impl MachineEditor {
         let row = |ui: &mut egui::Ui, label: &str, text: &mut String, suffix: &str| {
             let id = ui.label(label).id;
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(text).desired_width(90.0))
+                ui.add(crate::theme::singleline(text).desired_width(90.0))
                     .labelled_by(id);
                 ui.label(suffix);
             });

@@ -8,7 +8,7 @@
 //!   into one slot (`SetGroup { collapsed }`), clicking that slot expands it again.
 //! - **Virtualised:** the strip is a horizontal `ScrollArea::show_viewport`; only the slots in
 //!   view are laid out (the node being dragged is always interacted with).
-//! - **Rollback marker:** a handle between two slots; dragging it previews the rolled-back
+//! - **Rollback marker:** a line between two slots with its handle in the lane under the nodes; dragging it previews the rolled-back
 //!   nodes and sends one `SetMarker` on release. The ⏮ ⏴ ⏵ ⏭ buttons step it.
 //! - **Position guard** (ASM-02): while occurrence moves are pending, marker moves, reorders
 //!   and edits are handed to the registered [`crate::guard`] first (Capture / Revert / Cancel).
@@ -76,13 +76,17 @@ pub const EDIT_TOOL_CMD: crate::command::CmdId = crate::command::CmdId("timeline
 /// Width of one node slot, points.
 pub const SLOT_W: f32 = 28.0;
 /// Height of a node box, points.
-const NODE_H: f32 = 20.0;
+const NODE_H: f32 = crate::theme::MIN_TARGET_PT;
 /// Top of the node boxes inside the strip, points.
 const NODE_TOP: f32 = 3.0;
 /// Gap between slots (each side), points.
 const PAD: f32 = 2.0;
 /// Width of the marker handle, points.
-const MARKER_W: f32 = 8.0;
+const MARKER_W: f32 = crate::theme::MIN_TARGET_PT;
+/// Top of the lane under the nodes (group brackets and the marker's handle), points.
+const LANE_TOP: f32 = NODE_TOP + NODE_H + 2.0;
+/// Height of that lane: both are click targets (UI-25).
+const LANE_H: f32 = crate::theme::MIN_TARGET_PT;
 /// Generic icon text for kinds without a [`FeatureUiInfo`].
 const GENERIC_ICON: &str = "◇";
 
@@ -519,7 +523,7 @@ impl TimelineState {
                 ("⏭", "Go to end", len),
             ] {
                 let r = ui
-                    .add_enabled(to != m, egui::Button::new(label))
+                    .add_enabled(to != m, crate::theme::square_button(label))
                     .on_disabled_hover_text(tip)
                     .on_hover_text(tip);
                 if r.clicked() {
@@ -559,7 +563,7 @@ impl TimelineState {
                 .fixed_pos(anchor)
                 .show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        let out = egui::TextEdit::singleline(&mut r.text)
+                        let out = crate::theme::singleline(&mut r.text)
                             .desired_width(160.0)
                             .id_salt("amg_timeline_rename_field")
                             .show(ui);
@@ -627,7 +631,7 @@ impl TimelineState {
     ) {
         #[allow(clippy::cast_precision_loss, reason = "slot counts are small")]
         let total_w = (self.slots.len() as f32 + 0.5) * SLOT_W;
-        let height = ui.available_height().max(NODE_TOP + NODE_H + 6.0);
+        let height = ui.available_height().max(LANE_TOP + LANE_H);
         let (content, _) =
             ui.allocate_exact_size(egui::vec2(total_w, height), egui::Sense::hover());
         let origin = content.min;
@@ -896,8 +900,9 @@ impl TimelineState {
             if x1 < origin.x + viewport.min.x || x0 > origin.x + viewport.max.x {
                 continue;
             }
-            let y = origin.y + NODE_TOP + NODE_H + 2.0;
-            let rect = egui::Rect::from_min_max(egui::pos2(x0, y), egui::pos2(x1, y + 5.0));
+            // The bracket is drawn at the top of the lane; the whole lane under it is clickable.
+            let y = origin.y + LANE_TOP;
+            let rect = egui::Rect::from_min_max(egui::pos2(x0, y), egui::pos2(x1, y + LANE_H));
             let id = ui.id().with(("amg_timeline_bracket", b.group));
             let r = ui.interact(rect, id, egui::Sense::click());
             let color = if r.hovered() {
@@ -966,18 +971,25 @@ impl TimelineState {
         let mb = self.node_boundary(shown_marker);
         #[allow(clippy::cast_precision_loss, reason = "slot counts are small")]
         let mx = origin.x + mb as f32 * SLOT_W;
+        // The handle sits in the lane under the nodes, so that a target this wide takes no
+        // clicks from the two nodes beside it.
         let mrect = egui::Rect::from_center_size(
-            egui::pos2(mx, origin.y + NODE_TOP + NODE_H / 2.0),
-            egui::vec2(MARKER_W, NODE_H + 4.0),
+            egui::pos2(mx, origin.y + LANE_TOP + LANE_H / 2.0),
+            egui::vec2(MARKER_W, LANE_H),
         );
         let mid = ui.id().with("amg_timeline_marker");
         let mr = ui.interact(mrect, mid, egui::Sense::drag());
+        let top = origin.y + NODE_TOP - 2.0;
         painter.rect_filled(
-            egui::Rect::from_center_size(mrect.center(), egui::vec2(3.0, mrect.height())),
+            egui::Rect::from_min_max(
+                egui::pos2(mx - 1.5, top),
+                egui::pos2(mx + 1.5, mrect.center().y),
+            ),
             1.0,
             tokens.accent,
         );
-        painter.circle_filled(egui::pos2(mx, mrect.top() + 1.0), 3.0, tokens.accent);
+        painter.circle_filled(egui::pos2(mx, top + 1.0), 3.0, tokens.accent);
+        painter.circle_filled(mrect.center(), 6.0, tokens.accent);
         mr.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Slider, true, "Rollback marker")
         });

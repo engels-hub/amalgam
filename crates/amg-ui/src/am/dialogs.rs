@@ -241,7 +241,7 @@ impl NewSetupDialog {
     fn form(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label("Name");
-            ui.text_edit_singleline(&mut self.name);
+            ui.add(crate::theme::singleline(&mut self.name));
         });
         ui.label(egui::RichText::new("Machine").strong());
         egui::ScrollArea::vertical()

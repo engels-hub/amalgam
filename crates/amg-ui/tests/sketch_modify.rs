@@ -244,6 +244,11 @@ fn dims(s: &Sketch) -> Vec<Dimension> {
         .collect()
 }
 
+/// A click on the rectangle's corner at the origin, a hair outside it: both sides are then as
+/// far away as the corner point, which wins the tie. Exactly on the corner, the f32 screen
+/// position rounds to either side and a side can be nearer by some 1e-5 mm.
+const CORNER: Point2 = Point2::new(-0.01, -0.01);
+
 /// Two crossing lines: horizontal (0,0)–(40,0) and vertical (20,-10)–(20,10).
 fn cross(s: &mut Sketch) -> (EntityId, EntityId) {
     let a = s.add_line(pt(0.0, 0.0), pt(40.0, 0.0)).unwrap();
@@ -343,7 +348,7 @@ fn fillet_rounds_a_corner_and_binds_the_radius_expression() {
     let before = start(&mut h, ModifyKind::Fillet);
     type_into(&mut h, field::RADIUS, "5 mm");
     let undo = applied(&h);
-    click(&mut h, pt(0.0, 0.0));
+    click(&mut h, CORNER);
     let op = check_replay(&h, ModifyKind::Fillet, &before, undo);
     assert!(matches!(op, ModifyOp::Fillet { radius, .. } if (radius - 5.0).abs() < 1e-12));
     let s = sketch(&h);
@@ -382,7 +387,7 @@ fn chamfer_with_two_distances_cuts_the_corner() {
     type_into(&mut h, field::DISTANCE, "3 mm");
     type_into(&mut h, field::DISTANCE2, "4 mm");
     let undo = applied(&h);
-    click(&mut h, pt(0.0, 0.0));
+    click(&mut h, CORNER);
     let op = check_replay(&h, ModifyKind::Chamfer, &before, undo);
     assert!(matches!(
         op,

@@ -240,8 +240,10 @@ pub enum CameraAction {
     StartMode(nav::NavMode),
 }
 
-/// Side of the view-cube home button, points.
-const HOME_BUTTON_PT: f32 = 16.0;
+/// Side of the view-cube home button's click target, points (UI-25: at least 24).
+const HOME_BUTTON_PT: f32 = 24.0;
+/// Side of the square the house is drawn in, in the target's top-left corner, points.
+const HOME_ICON_PT: f32 = 16.0;
 
 /// The view-cube inset rectangle of `resp` in points (the layout of
 /// [`nav::ViewCube::for_scale`] at the viewport's scale, as the renderer draws it when
@@ -273,7 +275,8 @@ pub fn view_cube(ui: &mut egui::Ui, resp: &ViewportResponse, cam: &Camera) -> Op
     let home = ui
         .interact(home_rect, id.with("home"), egui::Sense::click())
         .on_hover_text("Home view");
-    paint_home_button(ui, home_rect, home.hovered());
+    let icon = egui::Rect::from_min_size(home_rect.min, egui::Vec2::splat(HOME_ICON_PT));
+    paint_home_button(ui, icon, home.hovered());
 
     if home.clicked() {
         return Some(CameraAction::SetView(nav::StandardView::Home));

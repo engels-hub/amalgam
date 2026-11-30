@@ -983,7 +983,7 @@ impl MeasureTool {
         ui.horizontal(|ui| {
             ui.label(format!("Precision: {}", self.prefs.precision));
             let fewer = ui
-                .add_enabled(self.prefs.precision > 0, egui::Button::new("−").small())
+                .add_enabled(self.prefs.precision > 0, crate::theme::square_button("−"))
                 .on_hover_text("Fewer decimals");
             fewer.widget_info(|| {
                 egui::WidgetInfo::labeled(
@@ -997,7 +997,7 @@ impl MeasureTool {
             }
             let more_ok = self.prefs.precision < MAX_PRECISION;
             let more = ui
-                .add_enabled(more_ok, egui::Button::new("+").small())
+                .add_enabled(more_ok, crate::theme::square_button("+"))
                 .on_hover_text("More decimals");
             more.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, more_ok, "More decimals")
@@ -1085,7 +1085,9 @@ impl MeasureTool {
                     ui.label(&r.label);
                     ui.label(&r.text);
                     let name = format!("Copy {}", r.label);
-                    let b = ui.small_button("⧉").on_hover_text(name.as_str());
+                    let b = ui
+                        .add(crate::theme::square_button("⧉"))
+                        .on_hover_text(name.as_str());
                     b.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.as_str())
                     });

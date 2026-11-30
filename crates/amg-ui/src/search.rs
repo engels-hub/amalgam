@@ -513,7 +513,7 @@ pub(crate) fn show(
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_min_width(380.0);
                 let resp = ui.add(
-                    egui::TextEdit::singleline(&mut st.query)
+                    crate::theme::singleline(&mut st.query)
                         .id(edit_id)
                         .hint_text("Search commands…")
                         .desired_width(f32::INFINITY),

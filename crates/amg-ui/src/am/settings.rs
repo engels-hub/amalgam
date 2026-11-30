@@ -319,14 +319,14 @@ impl SettingsDialog {
                 });
             ui.horizontal(|ui| {
                 ui.label("Executable");
-                ui.text_edit_singleline(&mut self.exe);
+                ui.add(crate::theme::singleline(&mut self.exe));
                 if ui.button("Browse…").clicked() {
                     self.pick(cx, PickFor::Exe);
                 }
             });
             ui.horizontal(|ui| {
                 ui.label("Arguments");
-                ui.text_edit_singleline(&mut self.args);
+                ui.add(crate::theme::singleline(&mut self.args));
             });
             ui.horizontal(|ui| {
                 ui.label("Format");
@@ -370,7 +370,7 @@ impl SettingsDialog {
         ui.label(egui::RichText::new("Folders").strong());
         ui.horizontal(|ui| {
             ui.label("Hand-off folder");
-            ui.text_edit_singleline(&mut self.handoff_dir);
+            ui.add(crate::theme::singleline(&mut self.handoff_dir));
             if ui.button("Browse…").clicked() {
                 self.pick(cx, PickFor::Handoff);
             }
@@ -378,7 +378,7 @@ impl SettingsDialog {
         ui.weak(format!("Default: {}", default_handoff_dir().display()));
         ui.horizontal(|ui| {
             ui.label("Machine folder");
-            ui.text_edit_singleline(&mut self.machines_dir);
+            ui.add(crate::theme::singleline(&mut self.machines_dir));
             if ui.button("Browse…").clicked() {
                 self.pick(cx, PickFor::Machines);
             }

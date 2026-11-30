@@ -163,6 +163,39 @@ fn gpu_diagnostics_overlay_is_off_by_default_and_toggles() {
     assert!(off.find("VRAM").is_none());
 }
 
+/// UI-25: the widgets the real viewport draws (the "Stats" toggle, S10's nav bar and the view
+/// cube's home button) are at least 24 pt under the app's hit-target spacing.
+#[test]
+fn gpu_viewport_buttons_are_hit_target_sized() {
+    let Some(gpu) = gpu() else { return };
+    let mut h = Harness::new(&gpu);
+    h.ctx
+        .all_styles_mut(|s| amg_ui::theme::apply_hit_targets(&mut s.spacing));
+    h.frame(Vec::new());
+    h.frame(Vec::new());
+    let widgets: Vec<egui::WidgetRect> = h.ctx.viewport(|v| {
+        v.prev_pass
+            .widgets
+            .layers()
+            .flat_map(|(_, w)| w.iter().copied())
+            .collect()
+    });
+    let buttons: Vec<egui::Rect> = widgets
+        .iter()
+        .filter(|w| w.sense.senses_click())
+        .map(|w| w.rect)
+        .collect();
+    // Stats, orbit, pan, zoom, fit, projection, visual style, grid, the view cube and its home
+    // button, and the viewport itself.
+    assert!(buttons.len() >= 11, "{buttons:?}");
+    let min = amg_ui::theme::MIN_TARGET_PT - 0.01;
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    for r in buttons {
+        assert!(r.width() >= min && r.height() >= min, "{r:?}");
+        assert!(screen.contains_rect(r), "clipped: {r:?}");
+    }
+}
+
 #[test]
 fn gpu_lost_device_leaves_only_the_placeholder() {
     let Some(gpu) = gpu() else { return };

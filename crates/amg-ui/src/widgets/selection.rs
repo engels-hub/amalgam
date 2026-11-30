@@ -132,6 +132,7 @@ impl<'a> SelectionField<'a> {
                         .selectable(false)
                         .sense(egui::Sense::click()),
                 );
+                let label_resp = crate::theme::expand_target(ui, &label_resp);
                 let text = format!("{} selected", items.len());
                 let mut r = ui
                     .add(egui::Button::new(text).selected(*active))
@@ -144,7 +145,7 @@ impl<'a> SelectionField<'a> {
                 }
                 let clear_label = format!("Clear {label}");
                 let clear = ui
-                    .add_enabled(!items.is_empty(), egui::Button::new("✕").small())
+                    .add_enabled(!items.is_empty(), crate::theme::square_button("✕"))
                     .on_hover_text(clear_label.as_str());
                 clear.widget_info(|| {
                     egui::WidgetInfo::labeled(

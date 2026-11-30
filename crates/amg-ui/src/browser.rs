@@ -222,14 +222,14 @@ pub enum RowItemKind {
 }
 
 /// Row height, points (uniform: `show_rows` needs it).
-pub const ROW_HEIGHT: f32 = 18.0;
+pub const ROW_HEIGHT: f32 = crate::theme::MIN_TARGET_PT;
 /// Indent per level, points.
 const INDENT: f32 = 12.0;
 /// Width of the expand arrow / eye columns, points.
 /// Node icon size, points (UI-23).
 const ICON_PT: f32 = 14.0;
 
-const ICON_W: f32 = 16.0;
+const ICON_W: f32 = crate::theme::MIN_TARGET_PT;
 
 /// One node of the flattened tree (pre-order).
 #[derive(Debug)]
@@ -591,7 +591,7 @@ impl BrowserState {
         }
         let renaming = self.renaming.as_mut().filter(|r| r.key == node.key);
         if let Some(r) = renaming {
-            let out = egui::TextEdit::singleline(&mut r.text)
+            let out = crate::theme::singleline(&mut r.text)
                 .desired_width(row.available_width() - 4.0)
                 .id_salt(("amg_browser_rename", node.key.as_str()))
                 .show(&mut row);
@@ -661,6 +661,11 @@ impl BrowserState {
             )
             .inner
         };
+        // The name is a click target as tall as the row, not just as tall as its text. A very
+        // short name gets room for the minimum width, so what follows it stays clear.
+        let target = crate::theme::expand_target(&row, &label);
+        row.add_space((target.rect.width() - label.rect.width()).max(0.0));
+        let label = target;
         match node.badge {
             Some(Severity::Error) => {
                 row.colored_label(ui.visuals().error_fg_color, "⚠")

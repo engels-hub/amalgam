@@ -52,7 +52,7 @@ pub(crate) fn show(app: &mut AmalgamApp, ctx: &egui::Context) {
                         }
                     }
                     if ui
-                        .small_button("Reset filter")
+                        .button("Reset filter")
                         .on_hover_text("Select every kind, automatic priority")
                         .clicked()
                     {

@@ -33,29 +33,34 @@ impl AppDialog for SketchPaletteDialog {
         };
         let dof = with_session(cx, |s, _| s.dof().map(|d| d.dof)).flatten();
         let mut finish = false;
-        egui::Window::new(PALETTE_TITLE)
+        let window = egui::Window::new(PALETTE_TITLE)
             .id(egui::Id::new("amg_sketch_palette"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -48.0))
+            .anchor(
+                egui::Align2::RIGHT_BOTTOM,
+                egui::vec2(-12.0, -(crate::shell::BOTTOM_PANELS_HEIGHT + 8.0)),
+            )
             .resizable(false)
-            .collapsible(true)
-            .show(ctx, |ui| {
-                ui.strong("Options");
-                ui.checkbox(&mut pal.grid, "Sketch grid");
-                ui.checkbox(&mut pal.snap, "Snap");
-                ui.checkbox(&mut pal.slice, "Slice");
-                ui.checkbox(&mut pal.show_profile, "Show profile");
-                ui.checkbox(&mut pal.show_points, "Show points");
-                ui.checkbox(&mut pal.show_dimensions, "Show dimensions");
-                ui.checkbox(&mut pal.show_constraints, "Show constraints");
-                ui.separator();
-                match dof {
-                    Some(n) => ui.label(format!("DOF: {n}")),
-                    None => ui.label("DOF: …"),
-                };
-                if ui.button("Finish Sketch").clicked() {
-                    finish = true;
-                }
-            });
+            .collapsible(true);
+        crate::theme::show_titled_window(ctx, window, |ui| {
+            // The 24 pt rows need no gap between them (UI-25), which keeps the palette short.
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.strong("Options");
+            ui.checkbox(&mut pal.grid, "Sketch grid");
+            ui.checkbox(&mut pal.snap, "Snap");
+            ui.checkbox(&mut pal.slice, "Slice");
+            ui.checkbox(&mut pal.show_profile, "Show profile");
+            ui.checkbox(&mut pal.show_points, "Show points");
+            ui.checkbox(&mut pal.show_dimensions, "Show dimensions");
+            ui.checkbox(&mut pal.show_constraints, "Show constraints");
+            ui.separator();
+            match dof {
+                Some(n) => ui.label(format!("DOF: {n}")),
+                None => ui.label("DOF: …"),
+            };
+            if ui.button("Finish Sketch").clicked() {
+                finish = true;
+            }
+        });
         with_session(cx, |s, _| s.palette = pal);
         if finish && let Some(l) = cx.doc_layer::<SketchLayer>() {
             l.request_finish();

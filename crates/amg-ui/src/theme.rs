@@ -159,6 +159,65 @@ impl ThemeTokens {
     }
 }
 
+/// Smallest clickable target, points (UI-25; WCAG 2.2 "target size, minimum").
+pub const MIN_TARGET_PT: f32 = 24.0;
+
+/// Horizontal button padding, points (egui's default is 4).
+const BUTTON_PADDING_X_PT: f32 = 5.0;
+
+/// The hit-target part of the theme (UI-25): buttons, selectable labels, combo boxes, check
+/// boxes, radio buttons, drag values, sliders, menu items and collapsing headers are at least
+/// [`MIN_TARGET_PT`] tall. Widgets egui does not size from the style (text fields, see
+/// [`singleline`]; custom rects) take the constant themselves.
+pub fn apply_hit_targets(spacing: &mut egui::Spacing) {
+    spacing.interact_size.y = MIN_TARGET_PT;
+    // Wide enough for the shortest word labels ("Pan", "XY"); one-glyph buttons use
+    // [`square_button`].
+    spacing.button_padding.x = BUTTON_PADDING_X_PT;
+}
+
+/// A one-line text field [`MIN_TARGET_PT`] tall with the text centred (egui sizes text
+/// fields from the font, not from the style).
+pub fn singleline(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text)
+        .min_size(egui::vec2(0.0, MIN_TARGET_PT))
+        .vertical_align(egui::Align::Center)
+}
+
+/// A button for a one-glyph label ("+", "✕"): padding alone leaves it narrower than
+/// [`MIN_TARGET_PT`].
+pub fn square_button<'a>(text: impl egui::IntoAtoms<'a>) -> egui::Button<'a> {
+    egui::Button::new(text).min_size(egui::Vec2::splat(MIN_TARGET_PT))
+}
+
+/// Grows the hit rect of a clickable widget that egui sizes from its text (a label with a
+/// click sense) to at least [`MIN_TARGET_PT`] square, without moving anything: to the right
+/// of its left edge and centred on its vertical middle. The row around it has to be that tall,
+/// or the target overlaps its neighbours.
+pub fn expand_target(ui: &egui::Ui, r: &egui::Response) -> egui::Response {
+    let size = r.rect.size().max(egui::Vec2::splat(MIN_TARGET_PT));
+    let min = egui::pos2(r.rect.left(), r.rect.center().y - 0.5 * size.y);
+    ui.interact(egui::Rect::from_min_size(min, size), r.id, r.sense)
+}
+
+/// Shows a window that has title bar buttons (close, collapse) with those buttons
+/// [`MIN_TARGET_PT`] square. egui sizes them from `spacing.icon_width`, which also sizes check
+/// boxes and radio buttons, so it is raised for the title bar only; `body` gets the normal one.
+pub fn show_titled_window<R>(
+    ctx: &egui::Context,
+    window: egui::Window<'_>,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<egui::InnerResponse<Option<R>>> {
+    let normal = ctx.global_style().spacing.icon_width;
+    ctx.global_style_mut(|s| s.spacing.icon_width = MIN_TARGET_PT);
+    let shown = window.show(ctx, |ui| {
+        ui.spacing_mut().icon_width = normal;
+        body(ui)
+    });
+    ctx.global_style_mut(|s| s.spacing.icon_width = normal);
+    shown
+}
+
 /// Applies a theme to egui only when the resolved theme changed, so an idle app never sets
 /// its style (and repaints) again. Returns the concrete theme and its tokens.
 #[derive(Debug, Default)]
@@ -175,6 +234,7 @@ impl ThemeState {
         self.applied = Some(theme);
         let tokens = ThemeTokens::for_theme(theme);
         ctx.set_visuals_of(theme, tokens.visuals(theme));
+        ctx.style_mut_of(theme, |s| apply_hit_targets(&mut s.spacing));
         ctx.set_theme(theme);
         Some(tokens)
     }

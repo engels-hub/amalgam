@@ -498,7 +498,7 @@ impl<'a> ExprInput<'a> {
 
         let inner = ui.horizontal(|ui| {
             let label_id = label.map(|l| ui.label(l).id);
-            let out = egui::TextEdit::singleline(&mut *src)
+            let out = crate::theme::singleline(&mut *src)
                 .id(text_id)
                 .desired_width(width)
                 .layouter(&mut layouter)
