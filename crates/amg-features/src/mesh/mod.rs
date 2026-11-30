@@ -27,6 +27,9 @@
 //!   region, sewn into a solid) or prismatic (fitted analytic surfaces trimmed by their
 //!   neighbours' intersections), and its feature [`MeshConvertFeature`] (`mesh.convert`).
 //!
+//! - [`MeshSoftMoveFeature`] (`mesh.soft_move`, MESH-15): direct edit, move / rotate face
+//!   groups with a radial or geodesic falloff.
+//!
 //! The feature types are plain serde structs registered with `register_feature!`; call
 //! [`link`] from a binary or test so the registrations are linked in.
 
@@ -47,6 +50,7 @@ pub mod section_sketch;
 mod segment;
 pub mod shell;
 mod smooth;
+mod soft_move;
 #[cfg(test)]
 mod tests;
 pub mod to_brep;
@@ -77,6 +81,7 @@ pub use repair::{MeshRepairFeature, RepairParams, SmallShellParams};
 pub use reverse::{MeshReverseNormalFeature, reverse_normals};
 pub use segment::{MeshFaceGroupsFeature, SegmentParams};
 pub use smooth::{MeshSmoothFeature, SmoothMethodParam, SmoothParams};
+pub use soft_move::{FalloffKind, MeshSoftMoveFeature, SoftMoveParams, soft_move_transform};
 pub use wrap_feature::{MeshWrapFeature, WRAP_FINE_VOXEL_PER_DIAGONAL};
 
 /// Forces the registrations of this module to be linked (registry `link()` convention).

@@ -768,3 +768,167 @@ fn bad_thresholds_fail_the_feature_and_the_json_round_trips() {
     assert!(!back.is_unknown());
     assert_eq!(back, f);
 }
+
+// ── MESH-15: soft move ──
+
+/// A UV sphere (radius 10) with a `cap` group on the faces whose centroid has z > 8.
+fn capped_sphere() -> (IndexedMesh, FaceGroupId) {
+    let mut m = uv_sphere(32, 64);
+    let cap = m.groups.alloc(FaceGroupInfo::new(GroupOrigin::User));
+    for f in 0..m.face_count() {
+        let id = FaceId(f as u32);
+        if m.triangle(id).iter().map(|p| p.z).sum::<f64>() / 3.0 > 8.0 {
+            m.groups.set(id, cap);
+        }
+    }
+    (m, cap)
+}
+
+fn soft_move(b: BodyId, mesh: &IndexedMesh, cap: FaceGroupId, dz: &str) -> MeshSoftMoveFeature {
+    let mut f = MeshSoftMoveFeature::new(b, vec![MeshEntityRef::new(mesh, cap).unwrap()]);
+    f.params.translate[2] = amg_doc::Expr::Inline(dz.into());
+    f.params.radius = amg_doc::Expr::Inline("6 mm".into());
+    f
+}
+
+fn top_z(m: &IndexedMesh) -> f64 {
+    m.positions.iter().map(|p| p.z).fold(f64::MIN, f64::max)
+}
+
+fn assert_clean_mesh(m: &IndexedMesh) {
+    let ctx = amg_jobs::JobCtx::detached();
+    let r = amg_mesh::analyze(m, &Default::default(), &ctx).unwrap();
+    assert!(r.is_manifold && r.is_closed && r.is_oriented);
+    let s = amg_mesh::MeshSpatial::build(Arc::new(m.clone()), &amg_mesh::BvhOpts::default(), &ctx)
+        .unwrap();
+    assert!(
+        amg_mesh::self_intersections(&s, &Default::default(), &ctx)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn soft_move_is_undoable_and_parametric() {
+    let mut fx = Fixture::new();
+    let (mesh, cap) = capped_sphere();
+    let src = fx.add(source(&mesh));
+    fx.recompute();
+    let h0 = fx.mesh(body(src)).content_hash();
+    let mv = fx.add(feature(soft_move(body(src), &mesh, cap, "2 mm")));
+    fx.recompute();
+    assert_eq!(fx.doc.evaluated().node(mv).unwrap().health, Health::Ok);
+    let moved = fx.mesh(body(src));
+    assert!((top_z(&moved) - 12.0).abs() < 1e-9, "{}", top_z(&moved));
+    assert_eq!(moved.tris, mesh.tris);
+    assert_eq!(moved.groups, mesh.groups);
+    assert_clean_mesh(&moved);
+    let h1 = moved.content_hash();
+
+    // Undo / redo restore the exact meshes.
+    assert!(fx.doc.undo());
+    fx.recompute();
+    assert_eq!(fx.mesh(body(src)).content_hash(), h0);
+    assert!(fx.doc.redo());
+    fx.recompute();
+    assert_eq!(fx.mesh(body(src)).content_hash(), h1);
+
+    // Parametric: the inline Z became a model parameter; editing it re-runs the move.
+    let f = fx
+        .doc
+        .design()
+        .timeline()
+        .node(mv)
+        .unwrap()
+        .1
+        .feature
+        .downcast_ref::<MeshSoftMoveFeature>()
+        .unwrap()
+        .clone();
+    let amg_doc::Expr::Param(dz) = f.params.translate[2] else {
+        panic!("{:?}", f.params.translate[2]);
+    };
+    fx.doc
+        .apply(Command::SetParamExpr {
+            id: dz,
+            expr: "3 mm".to_owned(),
+        })
+        .unwrap();
+    fx.recompute();
+    assert!(fx.computed().contains(&mv));
+    assert!((top_z(&fx.mesh(body(src))) - 13.0).abs() < 1e-9);
+    // An edit of the falloff re-runs it too (geodesic, same radius: the cap tip is the same).
+    let mut g = f.clone();
+    g.params.falloff = FalloffKind::Geodesic;
+    fx.edit(mv, feature(g));
+    fx.recompute();
+    let geo = fx.mesh(body(src));
+    assert!((top_z(&geo) - 13.0).abs() < 1e-9);
+    assert_clean_mesh(&geo);
+    assert!(fx.doc.undo());
+    fx.recompute();
+    assert!((top_z(&fx.mesh(body(src))) - 13.0).abs() < 1e-9);
+}
+
+#[test]
+fn soft_move_rotates_about_the_group_centroid_and_warns_past_half_the_radius() {
+    let mut fx = Fixture::new();
+    let (mesh, cap) = capped_sphere();
+    let src = fx.add(source(&mesh));
+    let mut f = soft_move(body(src), &mesh, cap, "0 mm");
+    f.params.rotate[0] = amg_doc::Expr::Inline("10 deg".into());
+    let mv = fx.add(feature(f.clone()));
+    fx.recompute();
+    assert_eq!(fx.doc.evaluated().node(mv).unwrap().health, Health::Ok);
+    let out = fx.mesh(body(src));
+    let faces: Vec<FaceId> = mesh.groups.faces_of(cap).collect();
+    let pivot = amg_mesh::soft_pivot(&mesh, &faces).unwrap();
+    let t = soft_move_transform(pivot, [0.0, 0.0, 0.0, 10f64.to_radians(), 0.0, 0.0]);
+    let v = mesh.tris[faces[0].0 as usize][0] as usize;
+    assert!((out.positions[v] - t.transform_point3(mesh.positions[v])).length() < 1e-12);
+    assert_clean_mesh(&out);
+
+    // 4 mm with a 6 mm radius: more than half, so a warning (the result is still produced).
+    let far = soft_move(body(src), &mesh, cap, "4 mm");
+    fx.edit(mv, feature(far));
+    fx.recompute();
+    let node = fx.doc.evaluated().node(mv).unwrap();
+    assert!(
+        matches!(&node.health, Health::Warning(w) if w[0].message.contains("half the falloff")),
+        "{:?}",
+        node.health
+    );
+}
+
+#[test]
+fn soft_move_validates_and_round_trips() {
+    let (mesh, cap) = capped_sphere();
+    let b = BodyId {
+        origin: FeatureId(3),
+        slot: 0,
+    };
+    let empty = MeshSoftMoveFeature::new(b, Vec::new());
+    assert!(amg_doc::Feature::validate(&empty).is_err());
+    let f = FeatureBox::new(soft_move(b, &mesh, cap, "1 mm"));
+    let s = serde_json::to_string(&f).unwrap();
+    assert!(s.contains("mesh.soft_move"), "{s}");
+    let back: FeatureBox = serde_json::from_str(&s).unwrap();
+    assert_eq!(serde_json::to_string(&back).unwrap(), s);
+
+    // A zero radius fails the feature; the None falloff ignores the radius.
+    let mut fx = Fixture::new();
+    let src = fx.add(source(&mesh));
+    let mut bad = soft_move(body(src), &mesh, cap, "1 mm");
+    bad.params.radius = amg_doc::Expr::Inline("0 mm".into());
+    let id = fx.add(feature(bad.clone()));
+    fx.recompute();
+    assert!(matches!(
+        fx.doc.evaluated().node(id).unwrap().health,
+        Health::Error(_)
+    ));
+    bad.params.falloff = FalloffKind::None;
+    fx.edit(id, feature(bad));
+    fx.recompute();
+    assert_eq!(fx.doc.evaluated().node(id).unwrap().health, Health::Ok);
+    assert!((top_z(&fx.mesh(body(src))) - 11.0).abs() < 1e-9);
+}
