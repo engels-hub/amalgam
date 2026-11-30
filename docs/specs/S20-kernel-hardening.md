@@ -509,10 +509,14 @@ pub mod skin {
 pub mod gordon {
     use super::*;
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-    pub struct GordonOpts { pub net_tol: f64 /* 1e-4 mm */, pub compat: skin::CompatOpts, pub degree: [usize; 2] /* [3,3] */ }
+    pub struct GordonOpts { pub net_tol: f64 /* 1e-4 mm */, pub compat: skin::CompatOpts /* max_poles 1000 */, pub degree: [usize; 2] /* [3,3] */ }
+    pub const DEFAULT_MAX_POLES: usize = 1000; // KH-15: GordonOpts::default().compat.max_poles
     #[derive(Clone, Debug)]
     pub struct Gordon { pub surface: NurbsSurface3, pub profile_params: Vec<f64>, pub guide_params: Vec<f64>, pub max_network_error: f64 }
+    // profile_params / guide_params in input order; u along the profiles, v along the guides, [0, 1]².
     pub fn gordon(profiles: &[NurbsCurve3], guides: &[NurbsCurve3], o: &GordonOpts) -> Result<Gordon, NurbsError>;
+    /// KH-15 Done-when 3 counter-example (`#[doc(hidden)]`): uniform parameters, degree-1 skins.
+    pub fn gordon_uniform_shortcut(profiles: &[NurbsCurve3], guides: &[NurbsCurve3], o: &GordonOpts) -> Result<Gordon, NurbsError>;
 }
 pub mod frames {
     use super::*;
@@ -861,7 +865,7 @@ open request.
 | KH-12 | `amg-nurbs` knot operations: insertion (A5.1/A5.3), refinement (A5.4/A5.5), Bézier decomposition (A5.6/A5.7), removal (A5.8), degree elevation (A5.9/A5.10), split/segment/join, `continuity_at`, `KnotVector::union`/`missing_from` | KH-07 | P1 | Done | 1. Proptests (512 cases): insertion, refinement, elevation, decomposition and split + join keep the shape within 1e-12·max(1, D) at 1000 samples. 2. Removal keeps deviation ≤ `tol` and removes the knot when the curve was produced by insertion (round trip). 3. Elevating by k then removing knots gives the original pole count back for Bézier inputs. 4. Matches curvo `try_refine_knot`/`try_elevate_degree` ≤ 1e-12·D. 5. Benchmarks: refine 20 knots into 50 poles < 10 µs; elevate 3→5 of 50 poles < 20 µs. |
 | KH-13 | `amg-nurbs` fitting: `parametrize`, averaging/approximation knots, `interpolate` (A9.1 with D1/D2 end rows, closed), `approximate_lsq` (A9.6 constrained), `approximate_to_tolerance` (adaptive + Hoschek), `approximate_onto_knots`, arc length + inverse, curve/surface `closest_point` | KH-12 | P1 | Done | 1. Interpolation reproduces data ≤ 1e-12·D and end derivatives within 1e-10 relative; P&T Ex. 9.1 data gives the book's parameters and knots. 2. `approximate_to_tolerance` on 1000 noisy samples of circles, helices and sine curves meets `tol` ∈ {1e-3, 1e-5} mm with ≤ 1.5× the pole count of a reference fit (the reference is the same algorithm without parameter correction, which proves that correction helps). 3. Reported `max_error` is within 1 % of the measured error at 2000 samples. 4. Closest point never exceeds the dense-sampling minimum + 1e-9 mm (10 k proptest queries, curves and surfaces). 5. Arc length of a circle arc is within 1e-12 relative. 6. Benchmarks: interpolate 200 points < 100 µs; fit 1000 points to 1e-5 mm < 5 ms. |
 | KH-14 | `amg-nurbs` compatibility + skinning: `make_compatible` (exact/approximated, rules in nurbs note §5.2), `loft_surfaces` (one patch per segment, shared v-params, shared corner derivatives), all `EndCondition`s with `CrossBoundaryField`, ruled/closed, `check` module | KH-13 | P1 | Done | 1. Exact path: outputs equal the inputs ≤ 1e-12·D; approximated path: ≤ `fit_tol` (1e-5 mm) with ≤ `max_poles`; it falls back to approximation exactly when the union exceeds `exact_pole_limit` (unit test at the boundary). 2. Skins reproduce every section at its v-parameter (≤ 1e-12·D exact path, ≤ `fit_tol` approximated). 3. Neighbouring patches have bit-identical shared boundaries (`to_bits`), and G1 across tangent-merged segments is ≤ 1e-8 rad. 4. G1 end condition against analytic planes/cylinders: angle ≤ 1e-8 rad at 100 boundary samples; G2: normal-curvature mismatch ≤ 1e-6 relative; `PointTangent` apex tangent plane ⊥ `normal` within 1e-9 rad. 5. Two sections without end conditions give a ruled surface. 6. Benchmarks: 6 sections × 8 segments exact < 2 ms; approximated < 10 ms. |
-| KH-15 | `amg-nurbs` Gordon surfaces (network sort, Fritsch–Carlson reparametrisation, compatible families, boolean sum, closed networks) + `frames::rotation_minimizing` + `frames::centerline_sections` | KH-14 | P1 | Todo | 1. Every network curve is reproduced within `max(fit_tol, 1e-12·D)` on synthetic networks (bilinear, 3×3 … 6×6, non-uniform intersection parameters, closed) and all TiGL `CurveNetworks` fixtures (Apache-2.0, attributed). 2. Networks that miss by > `net_tol` give `NetworkMiss` with the right indices; a doubly-crossing guide gives `NetworkMultiple`. 3. A counter-test shows the uniform-parameter/degree-1-tensor shortcut fails these fixtures (guards the design choice). 4. RMF: orthonormal to 1e-12; planar curve normal constant to 1e-12; helix rotation vs Frenet = −∫τ ds within 1e-6 rad at 1000 steps. 5. Centerline sections: original sections are reproduced exactly; intermediate frames follow the RMF. 6. Gordon 5×5 < 20 ms. |
+| KH-15 | `amg-nurbs` Gordon surfaces (network sort, Fritsch–Carlson reparametrisation, compatible families, boolean sum, closed networks) + `frames::rotation_minimizing` + `frames::centerline_sections` | KH-14 | P1 | Review | 1. Every network curve is reproduced within `max(fit_tol, 1e-12·D)` on synthetic networks (bilinear, 3×3 … 6×6, non-uniform intersection parameters, closed) and all TiGL `CurveNetworks` fixtures (Apache-2.0, attributed). 2. Networks that miss by > `net_tol` give `NetworkMiss` with the right indices; a doubly-crossing guide gives `NetworkMultiple`. 3. A counter-test shows the uniform-parameter/degree-1-tensor shortcut fails these fixtures (guards the design choice). 4. RMF: orthonormal to 1e-12; planar curve normal constant to 1e-12; helix rotation vs Frenet = −∫τ ds within 1e-6 rad at 1000 steps. 5. Centerline sections: original sections are reproduced exactly; intermediate frames follow the RMF. 6. Gordon 5×5 < 20 ms. |
 | KH-16 | `amg_brep::nurbs_conv`: amg-nurbs ↔ OCCT `Geom_BSplineCurve/Surface` (+ knots/mults), `curve_seg_to_nurbs`, `surface_to_nurbs`, `edge_to_nurbs`, `wire_to_chain`, `nurbs_face` (on S02 `make_face`); OCCT differential tests (incl. `GeomFill_Gordon` on TiGL networks when OCCT ≥ 8.0.0p1) | KH-07, KH-12, BREP-03 | P1 | Done | 1. amg-nurbs → OCCT → amg-nurbs round-trips bit-identically (poles, weights, knots). 2. OCCT `D0/D1/D2` vs `eval/derivs` on 10 k random parameters of 200 random curves/surfaces ≤ 1e-11·max(1, D). 3. Lines, circles, ellipses, planes, cylinders, cones, spheres and tori from OCCT convert to exact NURBS (radius error ≤ 1e-12·r). 4. `nurbs_face` on a skinned patch gives a BRepCheck-valid face whose OCCT tessellation lies within 1e-6 mm of `eval`. 5. With OCCT ≥ 8.0.0p1, KH-15 Gordon results lie within 1e-4 mm of `GeomFill_Gordon` on the TiGL set (or the differences are explained in the PR). |
 | KH-17 | `amg_brep::robust` framework: `RetryPolicy` presets, `validate` gate, `Attempt`/`RobustReport`, deterministic chain runner (deadline aborts), fuzzy ladder + glue + non-destructive in `robust_boolean`, `heal` levels with composed history, `POLICY_VERSION`, `HardenedKernel` decorator; boolean near-coincidence generator + proptests | KH-01, BREP-04, BREP-10 | P1 | Done | 1. On the BREP-04 boolean corpus plus 100 generated near-coincident cases (offsets 0…1e-4 mm, tangent cylinders, coplanar faces), `robust_boolean` gives valid `Ok` on ≥ 95 % of the generated cases with zero invalid `Ok`. Baseline raw OCCT and the improvement are recorded in `kernel-metrics.md`. 2. `exact_only` reproduces raw OCCT bit-identically. 3. Determinism: identical `.brep` bytes and `RobustReport` across two runs and across 1 vs 8 rayon threads. 4. A deadline expiry yields `Timeout` and never a later strategy's result (test with an injected slow strategy). 5. Healing history composition: a test feature filleting after `Unify` resolves names through the composed history (`ShapeHistory` test). 6. Every non-direct acceptance adds a warning. |
 | KH-02 | Fillet corpus + harness: `robust::corpus` generators (`prism_vertical_edges` with exact volume oracle, `prism_mixed_edges`, `boolean_stack`, `radius_too_large`), ≥ 50 handmade cases, case schema, process-isolated harness (`kernel-harness` example / `amg-cli kernel harness`), report JSON, `docs/notes/kernel-metrics.md`, baseline files + smoke-subset CI test | KH-01, BREP-06 | P1 | Done | 1. ≥ 200 cases (≥ 120 synthetic from `seeds.toml`, ≥ 50 handmade committed, the rest harvested/owner under `AMG_TESTDATA_DIR` when present). 2. The exact-volume oracle agrees with a high-resolution tessellation volume within 1e-4 relative on 20 cases (validates the formula). 3. Baseline raw `MakeFillet` success, clean-failure, invalid-Ok and crash counts plus p50/p95 time are recorded in `kernel-metrics.md`. 4. The smoke subset (≈ 40 cases) runs in CI `golden` in < 2 min and fails when a baseline-passing case is broken on purpose. 5. An OCCT access violation in one case (injected) is reported as `Crash` and the run completes. |
@@ -2124,6 +2128,161 @@ touches OCCT through `amg-brep`, and that gate is cleared (2026-10-20).
 - **Leftovers:** the `CrossBoundaryField` implementation for B-rep faces belongs to KH-08
   (amg-brep). `check` uses the certified closest point and is slow (≈ 0.1 ms per surface
   sample); fine for tests and validation, not for inner loops.
+
+### 2026-11-30 - KH-15 amg-nurbs Gordon surfaces, rotation-minimising frames, centerline sections (lane A)
+- **Landed** in `crates/amg-nurbs` (no new dependency): `pub mod gordon` (`gordon/mod.rs` build
+  and boolean sum, `gordon/network.rs` crossings / sort / orientation / trimming,
+  `gordon/reparam.rs` Fritsch–Carlson maps and family fits) and `pub mod frames`
+  (`rotation_minimizing`, `centerline_sections`) with the Interfaces signatures. Tests:
+  `tests/gordon.rs` (synthetic networks, errors, sorting, counter-test),
+  `tests/gordon_tigl.rs` (TiGL fixtures and counter-test), `tests/frames.rs`,
+  `tests/golden_gordon.rs` with `tests/golden/nurbs/gordon_3x3.json` and `gordon_closed.json`
+  (`AMG_BLESS=1` rewrites them); bench `benches/gordon.rs`. Fixtures: the 12 TiGL
+  `CurveNetworks` (`profiles.brep` / `guides.brep`, Apache-2.0, commit d6a562c6, 852 KB,
+  plain files, not LFS) in `testdata/kernel/loft/tigl/`, with an attribution README and the
+  licence text. The `THIRD_PARTY.md` row moved from Planned to In use. The test reads the
+  BRep text subset the fixtures use (type 7 B-splines, type 8 trimmed curves) and takes the
+  full curve of each edge, as TiGL's own test does. The amg-nurbs suite has 133 tests and runs
+  in about 80 s under nextest (the two TiGL tests take about 50 s and 45 s).
+- **Algorithm** (nurbs note §6; deviations below):
+  1. **Crossings.** Each curve is sampled into a polyline with two levels of bounding boxes.
+     Candidate segment pairs seed a clamped Newton iteration on `|f(s) − g(t)|²`. Crossings
+     closer than `max(10·net_tol, 1e-9·D)` count as one. No crossing within `net_tol` gives
+     `NetworkMiss` (input indices and the closest distance found); two or more give
+     `NetworkMultiple`.
+  2. **Sorting.** Profiles are ordered along the first guide and guides along the first
+     profile, and reversed curves are flipped (cyclically for closed curves). A closed family
+     crossed by only two curves is oriented by its tangents. Open curves are trimmed to their
+     outer crossings, closed curves are split and rejoined at the first crossing, and all are
+     normalised to `[0, 1]`. A curve whose crossings all sit at the same points as an earlier
+     curve's is dropped and reports the earlier curve's parameter (the spiralwing and wing3
+     fixtures list the seam guide twice).
+  3. **Common parameters.** `ū` / `v̄` are the mean crossing parameters. A non-rational family
+     whose crossings are already within 1e-12 of them goes through `skin::make_compatible`
+     unchanged (exact, the maps are the identity). Otherwise each curve is refitted as `c ∘ φ`,
+     with `φ` the Fritsch–Carlson map from `ū` to the curve's crossings (periodic end slopes
+     for closed curves). The whole family shares **one** knot vector:
+     - the common parameters, with multiplicity p − 1 (φ is C1 there);
+     - every C0 joint of an input, mapped through `φ⁻¹`, with multiplicity p;
+     - the other input knots, mapped and clustered across the family;
+     - uniform knots in every interval, refined until each curve is within `fit_tol / 4`.
+
+     The error is the geometric distance at span midpoints, and the parametric distance at
+     the crossing nodes, which get weight 1e4 in the least squares. End points and end
+     derivatives `c'·φ'` are exact. The output degree is `max(3, input degrees)`.
+  4. **Boolean sum.** Each crossing point is the mean of the profile and guide point. `S_p`
+     (profiles skinned at `v̄`), `S_g` (guides skinned at `ū`) and `T` (the crossing grid) use
+     the same interpolation in each direction: `fit::interpolate` with explicit parameters,
+     or `closed_core` for closed families, at degree `min(degree, count − 1)`. Degree
+     elevation and knot union make the three surfaces compatible exactly, then
+     `S = S_p + S_g − T` pole-wise.
+  5. **`max_network_error`.** 101 samples `c(φ(t))` per prepared curve are measured to
+     `S(t, v̄_i)` (guides: `S(ū_j, t)`). Above `fit_tol / 100`, a Newton foot point from that
+     parameter replaces the value. The result is an upper bound of the true distance at those
+     samples.
+- **Measured** (the tests print these; "certified" means `check::curve_surface_deviation`):
+  1. **Network reproduction**, limit `max(fit_tol 1e-5, 1e-12·D)` (the TiGL figures are in model
+     units):
+     - Bilinear 2×2: exact (7.3e-15 mm), and equal to the bilinear patch within 1e-12.
+     - Iso-curve 5×6 of a bicubic patch at non-uniform parameters (exact path): 4.3e-14 mm,
+       below ε, 9×7 poles.
+     - Non-uniform 3×3, 3×4, 4×4, 4×5, 5×5, 5×6, 6×6, 6×7 and 2×4: `max_network_error`
+       1.1e-6…2.4e-6 mm, certified 2.1e-7…1.9e-6 mm, 158…245 × 24…133 poles.
+     - Shuffled and reversed 5×5: the same error, and the parameters follow the input order.
+     - Closed tubes 3×4, 4×5 and 5×6 (seams away from the guides) and the transposed 4×5:
+       1.2e-6…1.8e-6 / 7.3e-7…1.3e-6 mm, 615…741 × 39…59 poles.
+     - TiGL fixtures, `max_network_error` / certified (7 samples per curve, only on surfaces up
+       to 40 000 poles):
+
+       | Fixture | max_network_error | certified | note |
+       |---|---|---|---|
+       | nacelle | 4.2e-6 | 4.5e-7 | |
+       | full_nacelle | 1.9e-12 | 1.4e-12 | closed, exact path |
+       | wing2 | 1.8e-6 | 4.7e-8 | |
+       | test_surface4, test_surface4_sorted | 7.4e-7 | 3.0e-7 | |
+       | wing3 | 1.2e-6 | 1.2e-7 | closed, 2 guides |
+       | bellyfairing | 2.2e-6 | 1.6e-6 | |
+       | helibody 6×73 | 2.3e-6 | 6.6e-7 | closed |
+       | fuselage1 10×9 | 1.8e-6 | not run | closed |
+       | fuselage2 | 1.1e-6 | not run | |
+       | ffd 6×11 | 1.9e-6 | not run | 1484×448 poles |
+       | **spiralwing** | **2.0e-4** | **1.9e-4** | network itself misses by 3.84e-4 |
+
+     Spiralwing's own curves miss each other by up to 3.84e-4 (the closest distance of a
+     profile × guide pair), so no surface can do better than about half that. The test holds
+     spiralwing to `max(fit_tol, ε, mismatch)` and every other fixture to `max(fit_tol, ε)`.
+     The fixture runs need `net_tol` 1e-3 (TiGL's own intersection tolerance) and
+     `max_poles` 2000 (ffd has a 416-pole guide).
+  2. **Network errors.** A guide lifted 0.5 mm gives `NetworkMiss { profile: 0, guide: 2,
+     distance: 0.497 }`. A guide lifted 5e-5 mm still builds, and lifting it a further 1e-4 mm
+     makes it miss. A guide crossing a profile twice gives
+     `NetworkMultiple { profile: 1, guide: 1 }`.
+  3. **Counter-test.** `gordon_uniform_shortcut` uses uniform crossing parameters and degree-1
+     skins and tensor term. It misses the synthetic 3×3…6×6 networks by 9.4e-2…1.8e-1 mm,
+     where the KH-15 Gordon stays within 1.1e-6…1.9e-6 mm. It misses every TiGL fixture by more
+     than 100·fit_tol (certified, at the first interior sample over that limit: from 1.0e-3 for
+     helibody to 27.8 for nacelle).
+  4. **RMF.**
+     - Orthonormal to 1.5e-15 (40 random curves × 1001 frames).
+     - Planar quintic: normal drift 4.2e-15.
+     - Quintic helix (3 turns), 1000 steps: RMF − Frenet = −2.234142463444 rad against
+       `−∫τ ds` = −2.234142463439 rad (Gauss–Legendre on the spline's own torsion), so the
+       error is 4.9e-12 rad.
+  5. **Centerline sections.**
+     - The originals come back bit-identical at positions `k·(per_gap + 1)`.
+     - Identical rectangles at 4 feet on a non-planar centerline give intermediates within
+       7.2e-14 mm of the rectangle placed on an independently computed fine RMF.
+     - Twisted, growing sections ending in an apex: the largest frame-angle step between
+       neighbours is 1.67°.
+  6. **Bench** (criterion, release build, shared machine):
+
+     | Case | Time |
+     |---|---|
+     | Gordon 5×5 non-uniform (budget < 20 ms, 235×134 poles) | **15.2 ms** (median of 21 runs 18.1 ms) |
+     | Gordon 5×5 iso-curves, exact path | 3.1 ms |
+     | Gordon 6×6 non-uniform | 20.4 ms |
+     | `rotation_minimizing`, 1000 frames | 0.17 ms |
+     | `centerline_sections`, 4 sections × 4 per gap | 0.19 ms |
+- **Deviations and semantics:**
+  - `GordonOpts::default().compat.max_poles` is 1000 (`gordon::DEFAULT_MAX_POLES`), not the
+    `CompatOpts` default of 200. A reparametrised family on one knot vector needs 150–250
+    poles at `fit_tol` 1e-5 mm on the synthetic networks and up to 1484 on ffd; the tight
+    error budget (about 1e-7 relative) drives this. The note's per-curve "approximate onto a
+    knot vector containing ū_j" was tried first, but the per-curve knot vectors unite into
+    much larger families.
+  - The reparametrised curves are least-squares fits of `c ∘ φ` on shared knots, with the
+    input joints clustered, rather than `approximate_onto_knots` per curve. Hoschek correction
+    was tried and did not help here.
+  - Crossing nodes are weighted (1e4), not interpolated exactly. Their error is measured and
+    stays within `fit_tol / 4`.
+  - Rational inputs are always approximated to non-rational unless the family is
+    non-rational and already on common parameters. The note's rule that exact circle
+    networks stay exact when every family shares weights is not implemented (leftover).
+  - Open curves are trimmed to their outer crossings, so a rail that runs past the first or
+    last section is cut. The note does not cover this case.
+  - Duplicate curves are dropped (see Algorithm 2). `NetworkMiss` reports the first missing
+    pair in input order, profile-major.
+  - `centerline_sections` cannot see the skin's v-scheme, so it interpolates the local poles
+    with a cubic at the centerline foot parameters. Each foot point is the closest centerline
+    point to the mean of 16 samples per segment. The result does not depend on the initial
+    normal, because the RMF is rotation-equivariant.
+- **Gates:**
+  - Formatting: `cargo fmt -p amg-nurbs --check` and rustfmt `--check` over every workspace
+    `.rs` file are clean. `cargo fmt --all --check` itself still fails with os error 206 (see
+    KH-14).
+  - `cargo clippy --workspace --all-targets -- -D warnings` is clean, with
+    `AMG_VCPKG_INSTALLED` pointing at an existing vcpkg tree.
+  - `cargo nextest run -p amg-nurbs`: 133/133 pass, 2 skipped as before. The KH-14 goldens are
+    unchanged.
+- **Leftovers:**
+  - KH-16 Done-when 5 (KH-15 Gordon against OCCT `GeomFill_Gordon` on the TiGL set, within
+    1e-4 mm) lives in the `amg-brep` tests, outside this WP's target. The fixtures are now in
+    the repository for it.
+  - Exact rational circle networks (note §6) are approximated within `fit_tol`.
+  - Gordon surfaces carry many poles for strongly non-uniform networks (600–740 in u for the
+    tubes). A shared knot vector that aligns the mapped joints would reduce this.
+  - The TiGL tests are slow under the dev profile (about 50 s and 45 s) and could move to a
+    corpus job.
 
 ## Interface changes
 
