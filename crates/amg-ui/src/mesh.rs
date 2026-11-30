@@ -21,11 +21,16 @@
 //! MESH-11: **Wall Thickness** ([`THICKNESS_CMD`], *Inspect*) opens [`thickness::ThicknessPanel`];
 //! [`thickness::ThicknessLayer`] computes the per-vertex thickness as a cancellable job (GPU
 //! when the renderer has one, else CPU) and shows it as an RND-08 field overlay with a legend.
+//!
+//! MESH-15: **Soft Move** ([`SOFT_MOVE_CMD`], *Modify*) opens [`soft_move::SoftMoveTool`]: move
+//! face groups with the UI-06 triad, the surface around them following with a radial or
+//! geodesic falloff; the drag previews a proxy of the moving region as a tool overlay.
 
 pub mod analysis;
 pub mod combine;
 pub mod convert;
 pub mod ops;
+pub mod soft_move;
 pub mod thickness;
 pub mod tool;
 
@@ -41,6 +46,7 @@ pub use analysis::{ANALYSIS_PANEL, AnalysisPanel, DefectFaces, MeshAnalysis, ana
 pub use combine::CombineTool;
 pub use convert::{ConvertMenu, ConvertTool};
 pub use ops::{MeshOp, OpParams};
+pub use soft_move::{SOFT_MOVE_CMD, SoftMoveTool};
 pub use thickness::{
     THICKNESS_CMD, THICKNESS_LAYER, THICKNESS_PANEL, ThicknessLayer, ThicknessPanel,
     ThicknessResult, ThicknessSettings,
@@ -112,6 +118,11 @@ starters! {
     start_face_groups => MeshOp::FaceGroups,
 }
 
+/// The Soft Move tool (MESH-15).
+fn start_soft_move(init: &ToolInit<'_>) -> Box<dyn Tool> {
+    Box::new(SoftMoveTool::new(init))
+}
+
 /// Registers the module's workspaces, tabs, groups and panels.
 pub fn register(r: &mut Registrar<'_>) {
     crate::icons::register_set(r, crate::icons::cmd::MESH_SET);
@@ -152,6 +163,30 @@ pub fn register(r: &mut Registrar<'_>) {
                 }),
         );
     }
+    r.command(
+        CommandDef::new(
+            SOFT_MOVE_CMD.0,
+            "Soft Move…",
+            CmdAction::StartTool(start_soft_move),
+        )
+        .with_icon(crate::icons::cmd::MESH_SOFT_MOVE)
+        .with_tooltip("Move face groups; the surface around them follows with a smooth falloff")
+        .with_keywords(&[
+            "direct edit",
+            "push",
+            "pull",
+            "deform",
+            "falloff",
+            "sculpt",
+            "move",
+        ])
+        .with_enabler(Enabler::When(has_mesh_body))
+        .placed(Placement::Toolbar {
+            group: ops::GROUP_MODIFY,
+            pinned: false,
+            order: 1000,
+        }),
+    );
     r.command(
         CommandDef::new(
             ANALYSIS_CMD.0,

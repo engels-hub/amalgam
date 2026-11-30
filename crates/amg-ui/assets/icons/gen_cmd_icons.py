@@ -230,6 +230,7 @@ icon("mesh-shell", circle(12, 12, 9), circle(12, 12, 5.5, DASH),
      *[line(*apt(12, 12, 5.5, a), *apt(12, 12, 9, a + 22), THIN) for a in range(0, 360, 45)],
      P("M3 12a9 9 0 0 1 18 0h-3.5a5.5 5.5 0 0 0-11 0z", RES))
 icon("mesh-smooth", P("M3 9l3-4 3 5 3-5 3 6 3-5 3 3", THIN), P("M3 19c3-5 6-5 9-2s6 3 9-2", RES))
+icon("mesh-soft-move", line(2, 20, 22, 20, DASH, THIN), P("M2 20c5 0 6-9 10-9s5 9 10 9", RES), arrow(12, 9, 12, 2))
 icon("mesh-wrap", P("M12 3c5 0 9 3 9 8s-4 10-9 10-9-5-9-10 4-8 9-8z", RES), tri(6, 15, 5, THIN),
      poly([(12, 9), (17, 9), (17, 15), (12, 15)], THIN))
 

@@ -108,6 +108,10 @@ name = "mesh_thickness"
 harness = false
 
 [[bench]]
+name = "mesh_soft"
+harness = false
+
+[[bench]]
 name = "mesh_boolean"
 harness = false
 required-features = ["manifold"]

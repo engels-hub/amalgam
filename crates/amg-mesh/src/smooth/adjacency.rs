@@ -5,7 +5,7 @@ use rayon::prelude::*;
 use crate::IndexedMesh;
 
 /// CSR adjacency of an indexed mesh.
-pub(super) struct Adjacency {
+pub(crate) struct Adjacency {
     vf_off: Vec<u32>,
     vf: Vec<u32>,
     vv_off: Vec<u32>,

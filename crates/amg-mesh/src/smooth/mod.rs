@@ -6,7 +6,7 @@
 //! unchanged; only `positions` move. Vertices that are not selected, that lie on a locked
 //! boundary or that are unreferenced stay where they are.
 
-mod adjacency;
+pub(crate) mod adjacency;
 mod bilateral;
 
 use amg_core::{Point3, Vec3};

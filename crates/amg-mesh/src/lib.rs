@@ -32,6 +32,7 @@ mod repair;
 mod segment;
 mod selfint;
 mod smooth;
+mod soft;
 mod spatial;
 mod thickness;
 mod weld;
@@ -76,6 +77,9 @@ pub use selfint::{
     remove_self_intersections_with, self_intersections,
 };
 pub use smooth::{LaplacianWeights, SmoothMethod, SmoothOpts, smooth};
+pub use soft::{
+    Falloff, SOFT_PREVIEW_FACES, SoftPreview, SoftWeights, soft_pivot, soft_transform, soft_weights,
+};
 pub use spatial::{
     Bvh, BvhNode, BvhNodeKind, BvhOpts, ClosestPoint, DEFAULT_WINDING_BETA, MeshSpatial, RayHit,
     TriFeature,
