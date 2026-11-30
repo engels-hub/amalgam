@@ -25,6 +25,10 @@
 //! - `full_loft_corpus` (ignored, Done-when 2 and 3): the whole corpus with both strategies,
 //!   every failing case labelled with its failure class, the numbers of `kernel-metrics.md`.
 //!
+//! S20 KH-06: both loft runs also run the `prepared` strategy (`robust::loft::prepare`, then
+//! `ThruSections` on the prepared wires) and assert that none of its records fails in a
+//! preprocessing class (Done-when 1; `assert_no_preprocessing_failures`).
+//!
 //! The worker processes are this test binary run again with `--exact worker_entry`
 //! ([`WORKER_ENV`] set), which serves the harness protocol on stdin/stdout.
 
@@ -608,6 +612,84 @@ fn loft_cases_prepare_and_are_deterministic() {
     }
 }
 
+/// KH-06 Done-when 1: no `prepared` record fails in a preprocessing class.
+fn assert_no_preprocessing_failures(records: &[amg_brep::robust::corpus::harness::CaseRecord]) {
+    use amg_brep::robust::corpus::loft::LoftStage;
+    let bad: Vec<String> = records
+        .iter()
+        .filter(|r| r.strategy == Strategy::Prepared && !r.passed)
+        .filter(|r| {
+            r.loft_failure
+                .is_some_and(|f| f.stage() == LoftStage::Preprocessing)
+        })
+        .map(|r| {
+            format!(
+                "{} {:?}: {}",
+                r.id,
+                r.loft_failure.map(|f| f.name()),
+                r.message.clone().unwrap_or_else(|| r.problems.join("; "))
+            )
+        })
+        .collect();
+    assert!(bad.is_empty(), "prepared preprocessing failures: {bad:#?}");
+}
+
+/// KH-06, S20 Open question 5: the angles at every segment joint of every loft corpus section,
+/// to place the tangent-merge threshold (`robust::loft::MERGE_ANGLE`) in the gap between G1
+/// joints and corners.
+#[test]
+#[ignore = "measurement for kernel-metrics.md (builds every loft case)"]
+fn loft_corpus_joint_angles() {
+    use amg_brep::nurbs_conv::wire_to_chain;
+    use amg_brep::robust::corpus::loft::section_wires;
+    if !OCCT_BACKEND {
+        panic!("needs the occt feature");
+    }
+    let k = OcctKernel::new(KernelConfig::default());
+    let mut angles: Vec<f64> = Vec::new();
+    for c in loft_corpus() {
+        let Ok(p) = c.prepare(&k) else { continue };
+        for w in section_wires(&p.op, &p.inputs) {
+            let Ok(chain) = wire_to_chain(w) else {
+                continue;
+            };
+            let n = chain.len();
+            let closed = chain[0].start().distance(chain[n - 1].end()) < 1e-5;
+            let joints = if closed { n } else { n - 1 };
+            for j in 0..joints {
+                let (a, b) = (&chain[j], &chain[(j + 1) % n]);
+                let ta = a.derivs(a.domain().1, 1)[1].normalize();
+                let tb = b.derivs(b.domain().0, 1)[1].normalize();
+                angles.push(ta.cross(tb).length().atan2(ta.dot(tb)));
+            }
+        }
+    }
+    angles.sort_by(f64::total_cmp);
+    let below = |x: f64| angles.iter().filter(|a| **a <= x).count();
+    let g1_max = angles
+        .iter()
+        .copied()
+        .filter(|a| *a <= 1e-3)
+        .fold(0.0, f64::max);
+    let corner_min = angles
+        .iter()
+        .copied()
+        .find(|a| *a > 1e-3)
+        .unwrap_or(f64::NAN);
+    eprintln!(
+        "{} joints: <= 1e-12: {}, <= 1e-9: {}, <= 1e-6: {}, <= 1e-4: {}, <= 1e-3: {};          largest G1 joint {g1_max:.3e} rad, smallest corner {corner_min:.3e} rad",
+        angles.len(),
+        below(1e-12),
+        below(1e-9),
+        below(1e-6),
+        below(1e-4),
+        below(1e-3)
+    );
+    // The merge angle sits in the gap.
+    assert!(g1_max <= amg_brep::robust::loft::MERGE_ANGLE);
+    assert!(corner_min > 1e-2);
+}
+
 fn loft_cfg() -> HarnessConfig {
     HarnessConfig {
         strategies: Strategy::LOFT.to_vec(),
@@ -640,6 +722,7 @@ fn golden_loft_smoke() {
             r.strategy.name()
         );
     }
+    assert_no_preprocessing_failures(&report.cases);
     let base = Baseline::load(&loft_baseline_path()).unwrap();
     let regressions = base.regressions(&report.cases);
     assert!(
@@ -760,6 +843,7 @@ fn full_loft_corpus() {
             r.message.clone().unwrap_or_else(|| r.problems.join("; "))
         );
     }
+    assert_no_preprocessing_failures(&report.cases);
     for r in &report.cases {
         assert_ne!(r.verdict, Verdict::SetupError, "{}: {:?}", r.id, r.message);
         assert!(
@@ -790,7 +874,8 @@ fn full_loft_corpus() {
 
 const LOFT_BASELINE_HEADER: &str = "\
 # KH-05 loft regression baseline: the case ids each strategy passes (raw = OCCT ThruSections,
-# pipe_shell = OCCT MakePipeShell through every section). Regenerate after a run on the full
+# pipe_shell = OCCT MakePipeShell through every section, prepared = OCCT ThruSections on the
+# sections prepared by robust::loft::prepare, KH-06). Regenerate after a run on the full
 # corpus with the ignored test `kernel_corpus::full_loft_corpus` and AMG_HARNESS_WRITE_BASELINE=1,
 # or `kernel-harness run --loft --write-baseline <this file>`.
 # Never drop an id to make a regression pass.

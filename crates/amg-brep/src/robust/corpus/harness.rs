@@ -80,15 +80,25 @@ pub enum Strategy {
     /// along the case's centerline or the spine through the section centres
     /// ([`super::loft::to_pipe`]). Other cases are setup errors.
     PipeShell,
+    /// Loft cases only (KH-06): `robust::loft::prepare` on the sections, then the raw OCCT
+    /// `ThruSections` on the prepared wires ([`super::loft::to_prepared`]; KH-08's builder
+    /// stubbed). A preprocessing error is the case's result. Other cases are setup errors.
+    Prepared,
 }
 
 impl Strategy {
     /// The strategies the fillet corpus runs (`--strategy all`).
     pub const ALL: [Strategy; 2] = [Strategy::Raw, Strategy::Hardened];
-    /// The strategies the loft corpus runs (KH-05): raw `ThruSections` and raw `MakePipeShell`.
-    pub const LOFT: [Strategy; 2] = [Strategy::Raw, Strategy::PipeShell];
+    /// The strategies the loft corpus runs: raw `ThruSections` and raw `MakePipeShell` (KH-05),
+    /// `ThruSections` on prepared sections (KH-06).
+    pub const LOFT: [Strategy; 3] = [Strategy::Raw, Strategy::PipeShell, Strategy::Prepared];
     /// Every strategy.
-    pub const EVERY: [Strategy; 3] = [Strategy::Raw, Strategy::Hardened, Strategy::PipeShell];
+    pub const EVERY: [Strategy; 4] = [
+        Strategy::Raw,
+        Strategy::Hardened,
+        Strategy::PipeShell,
+        Strategy::Prepared,
+    ];
 
     /// Its name.
     pub fn name(self) -> &'static str {
@@ -96,6 +106,7 @@ impl Strategy {
             Strategy::Raw => "raw",
             Strategy::Hardened => "hardened",
             Strategy::PipeShell => "pipe_shell",
+            Strategy::Prepared => "prepared",
         }
     }
 
@@ -199,6 +210,10 @@ pub struct CaseRecord {
     /// Failing loft cases: the stage the failure showed up in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loft_stage: Option<LoftStage>,
+    /// The `prepared` strategy: wall time of the rewrite (`robust::loft::prepare`, the prepared
+    /// wires and the trial loft on the merged form, `loft::to_prepared`), ms (KH-06).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepare_millis: Option<f64>,
     /// Wall time of the op alone (not the input build or the judging), ms; for crashes and
     /// timeouts the time until the parent noticed.
     pub millis: f64,
@@ -228,6 +243,7 @@ impl CaseRecord {
             g1_max: None,
             loft_failure: None,
             loft_stage: None,
+            prepare_millis: None,
             millis: 0.0,
         }
     }
@@ -329,15 +345,29 @@ pub fn run_case_phased(
         }
     };
     rec.expect = prepared.expect.outcome;
-    let prepared = if strategy == Strategy::PipeShell {
+    let prepared = if matches!(strategy, Strategy::PipeShell | Strategy::Prepared) {
         if !loft::is_loft_op(&prepared.op) {
-            rec.message = Some("pipe_shell runs loft cases only".to_owned());
+            rec.message = Some(format!("{} runs loft cases only", strategy.name()));
             return rec;
         }
-        match catch_unwind(AssertUnwindSafe(|| loft::to_pipe(k, prepared))) {
+        // A preprocessing error is a result of the prepared strategy (it may be the expected
+        // clean failure); pipe-shell rewrite errors are not.
+        let want = (strategy == Strategy::Prepared)
+            .then_some(prepared.expect.failure_class)
+            .flatten();
+        let start = Instant::now();
+        let rewritten = catch_unwind(AssertUnwindSafe(|| {
+            if strategy == Strategy::PipeShell {
+                loft::to_pipe(k, prepared)
+            } else {
+                loft::to_prepared(k, prepared)
+            }
+        }));
+        rec.prepare_millis = (strategy == Strategy::Prepared).then(|| millis(start.elapsed()));
+        match rewritten {
             Ok(Ok(p)) => p,
             Ok(Err(e)) => {
-                failed(&mut rec, &e, None);
+                failed(&mut rec, &e, want);
                 rec.passed = passes(rec.expect, rec.verdict);
                 loft::label_record(&mut rec);
                 return rec;
@@ -516,7 +546,7 @@ impl Kernels {
     /// The kernel of `s`.
     pub fn get(&self, s: Strategy) -> &dyn BrepKernel {
         match s {
-            Strategy::Raw | Strategy::PipeShell => self.raw.as_ref(),
+            Strategy::Raw | Strategy::PipeShell | Strategy::Prepared => self.raw.as_ref(),
             Strategy::Hardened => self.hardened.as_ref(),
         }
     }

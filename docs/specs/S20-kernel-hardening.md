@@ -805,13 +805,30 @@ pub mod loft {
     pub enum LoftError {
         #[error("section {section}: {reason}")] Section { section: usize, reason: SectionProblem },
         #[error("rail {rail} misses section {section} by {distance:e} mm")] RailMiss { rail: usize, section: usize, distance: f64 },
-        #[error("loft failed with every engine")] AllEnginesFailed { diagnostics: LoftDiagnostics, report: RobustReport },
+        #[error("loft failed with every engine")] AllEnginesFailed { diagnostics: Box<LoftDiagnostics>, report: Box<RobustReport> }, // boxed (KH-06, clippy result_large_err)
         #[error(transparent)] Cancelled(#[from] amg_core::Cancelled),
     }
-    #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-    pub enum SectionProblem { MixedClosedOpen, SelfIntersecting, ZeroLength, PointNotAtEnd, NotConnected, MappingOutOfRange }
+    // KH-06 (additive): LoftError also has `Input { section: usize, error: KernelError }` (a
+    // section shape that is not a wire/edge/face or has no exact NURBS form), and
+    // `class()` (SectionPreprocess for Section/Input/RailMiss), `section()` and
+    // `to_kernel_error()` (LocalOpFailed { op: "loft", message: "SectionPreprocess: …" }).
+    // `LoftSpec::new(sections)` gives the defaults.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    pub enum SectionProblem { MixedClosedOpen, SelfIntersecting, ZeroLength, PointNotAtEnd, NotConnected, MappingOutOfRange,
+        MappingConflict /* KH-06: mapping points of one gap cross */,
+        Coincident /* KH-06: a section in its neighbour's plane */,
+        TooFew /* KH-06: < 2 sections or no curve section; section = the count */ }
+    pub const MERGE_ANGLE: f64 = 1e-6;   // rad, tangent-chain merge (KH-06 measured, Open question 5)
+    pub const SNAP_FRACTION: f64 = 0.02; // arc-length fraction within which a vertex is reused
+    pub const HIGH_TWIST_DEG: f64 = 90.0;
     /// KH-06 preprocessing only (fast; used by the dialog for live correspondence lines).
+    /// One output Section per input; every Chain has the same segment count (KH-08 input).
     pub fn prepare(k: &dyn BrepKernel, spec: &LoftSpec, tol: &amg_core::Tolerance)
+        -> Result<(Vec<amg_nurbs::skin::Section>, LoftDiagnostics), LoftError>;
+    /// KH-06: the kernel-free core of `prepare` on chains (tests, benches, other front ends).
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct PrepareOpts { pub closed: bool, pub merge_tangent_edges: bool, pub merge_angle: f64, pub mapping: Vec<MapPoint> }
+    pub fn prepare_sections(sections: &[amg_nurbs::skin::Section], o: &PrepareOpts, tol: &amg_core::Tolerance)
         -> Result<(Vec<amg_nurbs::skin::Section>, LoftDiagnostics), LoftError>;
     /// Full pipeline with fallback chain (design §5).
     pub fn build(k: &dyn BrepKernel, spec: &LoftSpec, p: &RetryPolicy, cx: &RobustCtx<'_>) -> Result<LoftOutput, LoftError>;
@@ -873,7 +890,7 @@ open request.
 | KH-04 | Analytic fast-path fillet: edge classification, exact blend surfaces (cylinder/torus/cone/pipe), trimming tools, General Fuse booleans with the fuzzy ladder, tangent chains; runs only after the direct `MakeFillet` attempt fails or is refused, before the rest of the KH-03 chain (owner 2026-11-29, QUESTIONS #105) | KH-03, KH-16, BREP-09 | P1 | Done | 1. ≥ 98 % success on the analytic-edge subset **without** 3-edge corners (tag `analytic & !corner3`). 2. Exact-oracle cases match volume within 1e-6 relative; all results BRepCheck-valid with `max_tolerance ≤ 1e-5 mm`. 3. p50 of the cases the direct attempt solves is unchanged vs KH-03 (their result and time are KH-03's); the fast path runs only after a direct failure or refusal (owner 2026-11-29, QUESTIONS #105). 4. Out-of-scope cases fall through unchanged (the chain result is bit-identical to KH-03 alone). 5. Zero regressions on the full corpus. |
 | KH-19 | 3-edge corner patches: setback blends, G1 N-sided fill with OCCT `GeomPlate` and our own patch candidate, sewing; decides Open question 2 | KH-04 | P1 | Todo | 1. ≥ 95 % success on the `corner3` subset (convex box corners, mixed convex/concave, unequal radii). 2. G1 deviation along patch boundaries ≤ 0.5° at 50 samples per boundary, G0 ≤ 1e-5 mm. 3. Both patch candidates are measured; the winner and its numbers are recorded in `kernel-metrics.md`, and Open question 2 is closed. 4. Zero regressions on the full corpus. |
 | KH-05 | Loft corpus + harness: generators (`loft_translated`/`loft_similar_ruled` exact oracles, `loft_random_stack`, `loft_tangent_chains`, `loft_apex`, `loft_rails`, `loft_centerline`), ≥ 30 handmade classics, owner lofts (`$AMG_TESTDATA_DIR/kernel/loft/owner/`, QUESTIONS #7), failure-taxonomy label per case | KH-01, KH-02, BREP-15 | P1 | Done | 1. ≥ 150 cases (≥ 100 synthetic, ≥ 30 handmade; owner cases when supplied). 2. Each failing case is labelled with its failure class (preprocessing vs surface vs sewing vs validity). 3. Baselines for raw `ThruSections` and `MakePipeShell` are recorded in `kernel-metrics.md`. 4. Loft smoke subset in CI with its own baseline file. |
-| KH-06 | Section preprocessing (`robust::loft::prepare`): validation, orientation, tangent-chain merge, twist-minimising start alignment, arc-length edge-count matching, point sections, user mapping, twist/crossing warnings, `LoftDiagnostics` | KH-05, KH-12, KH-13, KH-16 | P1 | Todo | 1. Run on the corpus with KH-08's builder stubbed by `ThruSections` on the prepared wires, **zero** cases fail in the preprocessing classes (orientation, start vertex/twist, edge count, tangent chains, point sections). 2. Proptests: matched segment counts equal; arc length preserved within 1e-9 relative; user-mapped points correspond exactly; alignment invariant under cyclic relabelling and reversal of inputs. 3. Every `SectionProblem` variant has a fixture with the right section index. 4. `prepare` takes < 5 ms for 6 sections × 32 segments (dialog live preview). |
+| KH-06 | Section preprocessing (`robust::loft::prepare`): validation, orientation, tangent-chain merge, twist-minimising start alignment, arc-length edge-count matching, point sections, user mapping, twist/crossing warnings, `LoftDiagnostics` | KH-05, KH-12, KH-13, KH-16 | P1 | Review | 1. Run on the corpus with KH-08's builder stubbed by `ThruSections` on the prepared wires, **zero** cases fail in the preprocessing classes (orientation, start vertex/twist, edge count, tangent chains, point sections). 2. Proptests: matched segment counts equal; arc length preserved within 1e-9 relative; user-mapped points correspond exactly; alignment invariant under cyclic relabelling and reversal of inputs. 3. Every `SectionProblem` variant has a fixture with the right section index. 4. `prepare` takes < 5 ms for 6 sections × 32 segments (dialog live preview). |
 | KH-08 | Loft builder: `robust::loft::build` (prepare → `loft_surfaces` → faces → caps → sewing → solid → validation incl. self-interference), end conditions from adjacent faces (`CrossBoundaryField` impl), fallback chain (Own → ThruSections → PipeShell), `LoftOutput`, failure capture | KH-06, KH-14, KH-16, KH-17, BREP-09, BREP-10, SOL-01 | P1 | Todo | 1. ≥ 98 % success on the loft corpus excluding rails/centerline cases. 2. 100 % of `Ok` results are BRepCheck-valid; closed sections give closed solids. 3. Sections reproduced within `fit_tol` (1e-5 mm); exact-oracle volumes within 1e-6 relative. 4. G1/G2 end conditions to adjacent planar/cylindrical faces measured on the B-rep: ≤ 1e-6 rad / ≤ 1e-5 relative. 5. `LoftReport` engine recorded; failures are captured as dumps. 6. Typical loft (≤ 6 sections × ≤ 8 edges) builds in < 100 ms (preview budget, S04) and < 300 ms including validation. |
 | KH-18 | Loft rails + centerline in the builder: rail intersection and splitting, per-patch Gordon networks, centerline frames + intermediate sections, optional OCCT `GeomFill_Gordon` engine (OCCT ≥ 8.0.0p1) | KH-08, KH-15 | P1 | Todo | 1. ≥ 98 % success on the full loft corpus including rails and centerline cases, with zero invalid `Ok`. 2. Rails reproduced within `fit_tol`; lateral faces watertight (sewing adds no tolerance above 1e-5 mm). 3. A rail missing a section gives `RailMiss` with indices. 4. Centerline lofts keep sections exact and show no twist flip (frame angle continuity ≤ 5° between neighbouring intermediate sections). |
 | KH-09 | Upstream OCCT bug reports/patches for isolated issues found by the harnesses | KH-02 | P3 | Todo | Ongoing. Each report links a minimal Draw script or a C++ reproducer and its corpus case id; the list is kept in `kernel-metrics.md`. |
@@ -960,6 +977,9 @@ touches OCCT through `amg-brep`, and that gate is cleared (2026-10-20).
 5. Tangent-merge angle threshold for loft sections (provisional `1e3 × Tolerance::angular` =
    1e-6 rad). It may need to be looser (about 1e-4 rad) for DXF-imported sketches. KH-06 measures
    on the corpus and records the value.
+   **Measured 2026-11-30 (KH-06):** the loft corpus joints are G1 within 2.1e-14 rad or corners of
+   at least 0.162 rad, so `MERGE_ANGLE` stays 1e-6 rad. DXF-imported sketches are not measured
+   yet (no such cases).
 6. **Resolved 2026-10-20 (owner, QUESTIONS #27):** the vcpkg baseline bump to a tag shipping
    OCCT 8.0.1 (R15) is scheduled as S00 WP FND-13, before BREP-01. KH-16 and KH-18 can rely on
    the 8.0.1 Gordon engine once FND-13 is Done.
@@ -2284,6 +2304,129 @@ touches OCCT through `amg-brep`, and that gate is cleared (2026-10-20).
   - The TiGL tests are slow under the dev profile (about 50 s and 45 s) and could move to a
     corpus job.
 
+### 2026-11-30 - KH-06 loft section preprocessing `robust::loft::prepare` (lane A)
+- **Landed in `amg-brep`** (additive; see Interface changes):
+  - New public module `robust::loft`:
+    - the loft types of the Interfaces (`SectionInput`, `EndSpec`, `MapPoint`, `Guide`,
+      `LoftSpec` with `LoftSpec::new`, `LoftEngine`, `LoftDiagnostics`, `LoftWarning`,
+      `LoftOutput`, `LoftError`, `SectionProblem`);
+    - `prepare`, plus its kernel-free core `prepare_sections` with `PrepareOpts`;
+    - the constants `MERGE_ANGLE`, `SNAP_FRACTION` and `HIGH_TWIST_DEG`.
+
+    `build` and `LoftSpecRecord` are left for KH-08.
+  - `prepare` reads each section as a chain: `wire_to_chain`, or a face's outer wire with
+    every edge turned to follow its predecessor. It then runs these stages (module docs):
+    1. validation;
+    2. tangent-chain merge with `join`;
+    3. orientation;
+    4. user mapping points become hard splits;
+    5. start alignment of closed sections;
+    6. edge-count matching;
+    7. diagnostics.
+  - Details of the stages:
+    - Orientation: closed sections run counter-clockwise about the loft direction, the first
+      one about first → last centroid and every later one consistently with its predecessor.
+      Open sections run so that their ends are closest to the previous section's ends.
+    - Start alignment: the twist cost is computed over 64 arc-length samples as
+      Σ(1 − cos of the radial angle about the gap axis) + Σ(corresponding distance / size)².
+      Candidates are a section's vertices. A **free seam** (a closed section that is G1
+      everywhere, merged into one curve) is placed by grid + golden search on Catmull-Rom
+      interpolated exact samples, then one exact parabola step. Alignment starts at the
+      first section with corners. A gap with user mapping takes its start from the mapping
+      (piecewise linear through the mapped pairs).
+    - Matching: every section maps its arc-length fractions to one global list of matched
+      vertices. Along that chain the maps are composed through the mapped gaps. A vertex
+      within 2 % of a global vertex is reused (an order-preserving DP; each global vertex at
+      most once, hard vertices only exactly). Every other vertex becomes a new global vertex,
+      which the other sections are split at, proportionally between their own matched
+      vertices. Splits and joins are exact, so arc length is kept and mapped points are
+      vertices.
+    - Diagnostics: correspondence lines per gap (the closing gap included for a closed loft),
+      the signed mean twist per gap, and the `HighTwist` and `CrossingCorrespondence`
+      warnings.
+  - `LoftError::{class, section, to_kernel_error}`. `to_kernel_error` gives
+    `LocalOpFailed { op: "loft" }` with a `"SectionPreprocess: …"` message, and
+    `FailureClass::tagged` now also knows `SectionPreprocess`. `impl Diagnostic for
+    LoftError`.
+  - Corpus: `Strategy::Prepared` (`"prepared"`; in `Strategy::LOFT` and `EVERY`), with
+    `corpus::loft::to_prepared`. `CaseRecord::prepare_millis` (serde default, omitted when
+    absent). For `prepared`, `label_record` uses a hazard class only when `prepare` failed;
+    otherwise it uses the observed stage. `observed_stage` counts a `SectionPreprocess` error
+    as preprocessing. The `kernel-harness` example accepts `--strategy prepared`.
+  - `tests/golden/kernel/loft-baseline.toml` gained `[strategy.prepared]` (150 ids). The raw and
+    pipe_shell sets are unchanged and were re-measured identical.
+- **Done-when evidence** (tables in `kernel-metrics.md`):
+  1. Met. `full_loft_corpus` (OCCT 8.0.1) asserts that no `prepared` record fails in a
+     preprocessing class. `golden_loft_smoke` asserts the same on the smoke subset.
+     - Before → after: `preprocessing:*` failures 4 (raw) → 0. Success 146 → 148 of 162,
+       clean failures 1 → 2 of 2, with the expected `SectionPreprocess` class (0 → 2 class
+       matches).
+     - The 3 mixed-segment `NotDone`s and the coincident open shell are fixed.
+     - What remains is 13 `surface` failures (11 rail and 2 centerline cases, KH-18) and 1
+       `validity` failure. That one is `loft_random_stack-0021`, an `InvalidPointOnCurve` from
+       `ThruSections`, tagged with four hazards. Raw passes it, so it is the one
+       hazard-tagged `prepared` failure (leftover).
+  2. Met (`tests/loft_prepare.rs`, 256 fixed-seed cases per property). The generator makes
+     2–5 tilted star polygons (3–11 corners), a quarter of them circles of 3–11 arcs, with
+     random starts and directions. Checked:
+     - segment counts equal;
+     - arc length kept within 1e-9 relative, with every polygon corner still a vertex;
+     - one random mapping per gap: both mapped points are the same matched vertex (within
+       1e-8 mm);
+     - correspondence lines unchanged when every section but the alignment anchor is
+       relabelled cyclically and reversed (and the anchor reversed): within 1e-8 mm with
+       polygons only, within 1e-5 mm when free seams are involved (seen ≤ 3e-10).
+
+     During development the properties also passed 3 × 3000 random cases.
+  3. Met. `every_section_problem_has_a_fixture_with_the_right_index` covers all 9 variants
+     with 15 fixtures, among them a bow tie, a crossing open section, an apex in the
+     neighbour's plane, a mapping onto a point section and crossing mapping points.
+  4. Met. `benches/loft_prepare.rs` (release): 6 × 32-gon sections 1.65 ms; with every other
+     section a circle of 32 arcs (free seams) 3.86 ms. Budget 5 ms. `prepare_is_fast_enough`
+     asserts the budget in optimised builds and prints 1.8–2.9 ms at the test profile.
+- **Deviations:**
+  - Additive interface items: `SectionProblem::{MappingConflict, Coincident, TooFew}`,
+    `LoftError::Input`, `prepare_sections` and `PrepareOpts`, `SectionProblem: Copy + Eq`.
+  - `LoftError::AllEnginesFailed` holds `Box<LoftDiagnostics>` and `Box<RobustReport>`. Unboxed,
+    they make every `Result<_, LoftError>` large, which `clippy::result_large_err` rejects.
+    Nothing constructs the variant yet (KH-08).
+  - A mapping on the closing gap of a closed loft is `MappingOutOfRange` (not supported; the
+    alignment cannot satisfy both neighbours of section 0).
+  - Twist alignment does not use the centerline tangent (`prepare` ignores rails and
+    centerlines, KH-18).
+  - Self-intersection is tested for planar sections only (2D in their plane), as the design
+    note says. Non-planar sections are not tested.
+  - The corpus stub (`to_prepared`) is more than "ThruSections on the prepared wires":
+    - Segments lying on an input edge's curve are rebuilt on that curve. Converting circle and
+      ellipse edges to their exact rational B-spline copies alone made `ThruSections`
+      `NotDone` on 4 of 4 probed random stacks.
+    - The merged preparation is tried first. If `ThruSections` errs on it, the unmerged one is
+      used: merged-only gave 13 `NotDone`s, unmerged-only 5 G1 breaks on tangent chains.
+
+    These are OCCT weaknesses on B-spline sections that KH-08's own builder does not share.
+    The fallback stands in for KH-08's engine chain.
+  - Joining makes each piece's parameter span its arc length (`join_by_length`). Plain `join`
+    keeps the arcs' angle spans next to the lines' length spans, which made OCCT's ruled
+    `ThruSections` pair scaled sections wrongly (5 `loft_similar_ruled` volumes 0.2–3 % off).
+- **Findings:**
+  - Open question 5: the merge angle stays 1e-6 rad. The corpus has G1 joints ≤ 2.1e-14 rad and
+    corners ≥ 0.162 rad (`loft_corpus_joint_angles`, ignored measurement test).
+  - A sum of plain angles as twist cost has a flat minimum (a median), so free seams were not
+    reproducible. The smooth `1 − cos` + squared-distance cost fixes that. Polyline centroids
+    and Gauss rules that straddle knots each moved the seam by up to 1e-4. Both are now
+    computed per knot span.
+- **Leftovers:**
+  - `loft_random_stack-0021` (`InvalidPointOnCurve` with `ThruSections` on the prepared wires)
+    for KH-08's own builder.
+  - DXF-imported sections: measure the merge angle again when such cases exist (Open
+    question 5).
+  - Mapping on the closing gap of a closed loft.
+  - The prepared strategy's `prepare_millis` includes the trial loft of the merged form.
+- **Gates:** `cargo fmt -p amg-brep --check` and rustfmt `--check` over every workspace `.rs`
+  file are clean. `cargo fmt --all --check` still fails with os error 206 on this machine, as
+  KH-14 noted. Clippy with and without `occt` and `cargo nextest run -p amg-brep` with and
+  without `occt` are in the WP report (`D:/coding/amalgam-handoff/KH-06.md`).
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -2449,3 +2592,21 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   wakes first, the fast path returns `Timeout` while `Deadline::fired` is still false. Suggested
   S04 fix (not applied): in preview, treat a `Timeout` failure as the preview deadline
   (`timed_out = fired || f.class == FailureClass::Timeout`).
+
+### 2026-11-30: KH-06 -> S02 (`amg-brep` shared crate, lane A)
+- `amg-brep` (additive):
+  - new public `robust::loft` (types, `prepare`, `prepare_sections`, `PrepareOpts`,
+    constants);
+  - `FailureClass::tagged` also recognises `SectionPreprocess` (no OCCT message starts with
+    it);
+  - `Strategy::Prepared`, with `Strategy::LOFT` now `[Raw, PipeShell, Prepared]` (array length
+    3) and `EVERY` of length 4;
+  - `CaseRecord::prepare_millis` (serde default, omitted when absent);
+  - `corpus::loft::to_prepared`;
+  - `label_record` and `observed_stage` changes, which only affect `prepared` and
+    `SectionPreprocess` records.
+
+  No `BrepKernel`, `KernelOp`, `KernelError` or `amg-occt-sys` change; no new dependency.
+  `Strategy::ALL`, the fillet corpus and the raw and pipe_shell baselines are unchanged.
+- `amg-cli kernel harness` (lane E) needs no change: `--strategy prepared` resolves through
+  `Strategy::from_name`, and `all` stays `Strategy::ALL`.
