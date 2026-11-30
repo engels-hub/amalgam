@@ -6,16 +6,21 @@ use std::cell::{OnceCell, RefCell};
 
 use amg_core::{Dir3, Plane, Point3, Tolerance, Vec3};
 use amg_jobs::JobCtx;
+use amg_nurbs::gordon::{DEFAULT_MAX_POLES, GordonOpts};
 use amg_nurbs::skin::CompatOpts;
-use amg_nurbs::skin::{EndCondition, LoftSurfaces, Section, SkinOpts, loft_surfaces};
+use amg_nurbs::skin::{EndCondition, Section, SkinOpts, loft_surfaces};
 use amg_nurbs::{NurbsCurve3, NurbsError, NurbsSurface3, Side, UV};
 
 use super::field::{DraftField, FaceField};
+use super::guide::{
+    RAIL_NET_TOL, centerline_curve, orient_to, own_gordon, rail_columns, rail_patches, rail_plan,
+    split_single_segments,
+};
 use super::interference::{Cap, interference, mesh_interference};
 use super::wires::{Original, originals_of, originals_of_edges, prepared_wires};
 use super::{
     EndSpec, Guide, LoftEngine, LoftError, LoftOutput, LoftSpec, LoftSpecRecord, LoftWarning,
-    SectionInput, prepare,
+    SectionInput, prepare, read_sections,
 };
 use crate::capture::{FailureClass, FailureInfo, InputRef, KernelOp};
 
@@ -56,33 +61,145 @@ struct OwnInfo {
 /// The prepared `ThruSections` wires, built once (fallback and failure dump).
 type Wires = KResult<(Vec<Shape>, Vec<LoftSection>)>;
 
+/// Every engine of the loft chain, in chain order.
+const ENGINES: [StrategyId; 4] = [
+    StrategyId::LoftOwn,
+    StrategyId::LoftThruSections,
+    StrategyId::LoftPipeShell,
+    StrategyId::LoftOcctGordon,
+];
+
+/// The guides of a spec as curves (KH-18).
+#[derive(Clone, Debug, Default)]
+struct Guides {
+    /// Rails, each running from the first section toward the last.
+    rails: Vec<NurbsCurve3>,
+    /// The centerline and the intermediate sections per gap.
+    centerline: Option<(NurbsCurve3, usize)>,
+}
+
+/// Reads the spec's guides. With rails, the returned spec has the rail crossings appended to
+/// its mapping (hard split points, `guide` module docs).
+fn read_guides(spec: &LoftSpec) -> Result<(LoftSpec, Guides), LoftError> {
+    match &spec.guide {
+        Guide::None => Ok((spec.clone(), Guides::default())),
+        Guide::Rails(shapes) => {
+            let sections = read_sections(spec)?;
+            let plan = rail_plan(&sections, shapes, RAIL_NET_TOL)?;
+            let mut guided = spec.clone();
+            guided.mapping.extend(plan.mapping);
+            Ok((
+                guided,
+                Guides {
+                    rails: plan.rails,
+                    centerline: None,
+                },
+            ))
+        }
+        Guide::Centerline { path, per_gap } => Ok((
+            spec.clone(),
+            Guides {
+                rails: Vec::new(),
+                centerline: Some((centerline_curve(path)?, usize::from(*per_gap))),
+            },
+        )),
+    }
+}
+
+/// The sections the own engine skins for `prepared` (KH-18): with rails, closed one-segment
+/// sections split in two (every patch needs two different bounding split lines); with a
+/// centerline, `per_gap` intermediate sections per gap on rotation-minimising frames
+/// (`amg_nurbs::frames::centerline_sections`, the originals unchanged).
+fn skin_sections(
+    prepared: &[Section],
+    guides: &Guides,
+    compat: &CompatOpts,
+    tol: &Tolerance,
+) -> Result<Vec<Section>, NurbsError> {
+    let mut out = if guides.rails.is_empty() {
+        prepared.to_vec()
+    } else {
+        split_single_segments(prepared)
+    };
+    if let Some((c, per_gap)) = &guides.centerline {
+        // The local sections go through `make_compatible`: when approximation needs too many
+        // poles, the exact path (as for the skin).
+        out = amg_nurbs::frames::centerline_sections(&out, c, *per_gap, compat, tol).or_else(
+            |e| match e {
+                NurbsError::TooManyPoles { .. } => {
+                    let exact = CompatOpts {
+                        exact_pole_limit: Some(usize::MAX),
+                        ..compat.clone()
+                    };
+                    amg_nurbs::frames::centerline_sections(&out, c, *per_gap, &exact, tol)
+                }
+                e => Err(e),
+            },
+        )?;
+    }
+    Ok(out)
+}
+
+/// KH-18: the sections the own engine skins for `spec`: [`prepare`]'s sections (with the rail
+/// crossings as hard split points) plus, for a centerline, `per_gap` intermediate sections per
+/// gap on rotation-minimising frames. The dialog can draw them; the tests measure the frame
+/// continuity on them.
+///
+/// # Errors
+/// As [`prepare`], plus [`LoftError::RailMiss`] and [`LoftError::Guide`] (also when the
+/// intermediate sections cannot be placed, e.g. sections not in order along the centerline).
+pub fn centerline_skin_sections(
+    k: &dyn BrepKernel,
+    spec: &LoftSpec,
+    tol: &Tolerance,
+) -> Result<Vec<Section>, LoftError> {
+    let (guided, guides) = read_guides(spec)?;
+    let (prepared, _) = prepare(k, &guided, tol)?;
+    skin_sections(&prepared, &guides, &guided.compat, tol).map_err(|e| LoftError::Guide {
+        index: 0,
+        error: KernelError::InvalidInput {
+            what: "centerline",
+            reason: e.to_string(),
+            offending: Vec::new(),
+        },
+    })
+}
+
 /// Full pipeline with the fallback chain (S20 §5, design note §4):
 ///
-/// 1. [`prepare`]: a preprocessing error is returned at once ([`LoftError::Section`],
+/// 1. Guides (KH-18): rails and the centerline are read as curves ([`LoftError::Guide`]); every
+///    rail must cross every section within [`super::RAIL_NET_TOL`] ([`LoftError::RailMiss`]),
+///    and its crossings are added to the mapping as hard split points.
+/// 2. [`prepare`]: a preprocessing error is returned at once ([`LoftError::Section`],
 ///    [`LoftError::Input`]); it never falls through to another engine.
-/// 2. The engines run as a [`Chain`] under `p` (deterministic order, per-attempt deadline,
+/// 3. The engines run as a [`Chain`] under `p` (deterministic order, per-attempt deadline,
 ///    validation gate):
 ///    1. [`StrategyId::LoftOwn`]: `amg_nurbs::skin::loft_surfaces` on the prepared sections
-///       (end conditions from [`EndSpec`]: adjacent faces through [`FaceField`]), one B-spline
-///       face per patch (KH-16 `nurbs_face`), planar caps from the boundary iso-curves (the
-///       section face when the section is a non-planar face), sewing at
+///       (end conditions from [`EndSpec`]: adjacent faces through [`FaceField`]; a centerline
+///       adds `per_gap` intermediate sections per gap on rotation-minimising frames), one
+///       B-spline face per patch (KH-16 `nurbs_face`; with rails, a Gordon surface for every
+///       patch next to a rail, `guide` module docs), planar caps from the boundary iso-curves
+///       (the section face when the section is a non-planar face), sewing at
 ///       `max(fit_tol, tol.linear)` and the solid;
 ///    2. [`StrategyId::LoftThruSections`]: OCCT `ThruSections` on the prepared wires (merged
 ///       tangent chains, then unmerged when OCCT fails on the merged form; KH-06 log);
 ///    3. [`StrategyId::LoftPipeShell`]: OCCT `MakePipeShell` with every prepared section as a
 ///       profile along the centerline, or a spine through the section centres (an apex fed
-///       first).
+///       first);
+///    4. [`StrategyId::LoftOcctGordon`] (rails only): the own engine with OCCT
+///       `GeomFill_Gordon` patches (OCCT ≥ 8.0.0p1; `BackendUnavailable` without OCCT).
 ///
 ///    The OCCT engines cannot honour end conditions, so they run only when both ends are
-///    [`EndSpec::Free`]; `ThruSections` and the own engine ignore guides, so with rails or a
-///    centerline (KH-18) only `MakePipeShell` (centerline) runs. `MakePipeShell` cannot close
-///    a loft.
-/// 3. The gate: `p.validation` with `require_solid` when a solid of closed sections is asked
+///    [`EndSpec::Free`]; `ThruSections` ignores guides, so it runs only without one, and
+///    `MakePipeShell` does not take rails. `MakePipeShell` cannot close a loft, and rails on a
+///    closed loft are not supported (the own engines fail).
+/// 4. The gate: `p.validation` with `require_solid` when a solid of closed sections is asked
 ///    for, and the self-interference check whenever BRepCheck runs (a policy with
 ///    `brepcheck: false` is a preview without validation).
 ///
 /// # Errors
-/// [`LoftError::Section`] / [`LoftError::Input`] from preprocessing; [`LoftError::Cancelled`];
+/// [`LoftError::Guide`] / [`LoftError::RailMiss`] from the guides; [`LoftError::Section`] /
+/// [`LoftError::Input`] from preprocessing; [`LoftError::Cancelled`];
 /// [`LoftError::AllEnginesFailed`] when every engine failed, was rejected or the deadline
 /// expired (the report says which), after the failure was dumped through `cx.recorder`.
 pub fn build(
@@ -91,9 +208,27 @@ pub fn build(
     p: &RetryPolicy,
     cx: &RobustCtx<'_>,
 ) -> Result<LoftOutput, LoftError> {
+    build_with(k, spec, &ENGINES, p, cx)
+}
+
+/// [`build`] with the chain restricted to `engines` (kept in the chain's own order; other
+/// strategies are ignored). Tests and benches use it to run one engine alone.
+///
+/// # Errors
+/// As [`build`].
+pub fn build_with(
+    k: &dyn BrepKernel,
+    original: &LoftSpec,
+    engines: &[StrategyId],
+    p: &RetryPolicy,
+    cx: &RobustCtx<'_>,
+) -> Result<LoftOutput, LoftError> {
     cx.job.checkpoint()?;
+    let (guided, guides) = read_guides(original)?;
+    let spec = &guided;
     let (prepared, mut diagnostics) = prepare(k, spec, &cx.tol)?;
     cx.job.checkpoint()?;
+    let on = |id: StrategyId| engines.contains(&id);
     let chains_closed = prepared.iter().all(|s| match s {
         Section::Chain(c) => is_closed(c),
         Section::Point(_) => true,
@@ -113,21 +248,33 @@ pub fn build(
     };
     let free_ends = matches!(spec.start, EndSpec::Free) && matches!(spec.end, EndSpec::Free);
     let no_guide = matches!(spec.guide, Guide::None);
+    let rails = matches!(spec.guide, Guide::Rails(_));
 
     let mut strategies: Vec<Strategy<'_>> = Vec::new();
     // The own engine checks self-interference on its patches (`interference`); OCCT's
     // analyzer would take ~400 ms on a typical loft.
     let check_si = validation.self_interference;
-    if no_guide {
-        let own_validation = Validation {
-            self_interference: false,
-            ..validation.clone()
+    let own_validation = Validation {
+        self_interference: false,
+        ..validation.clone()
+    };
+    let own_run = |ctx: &JobCtx, occt_gordon: bool| {
+        let run = OwnRun {
+            spec,
+            guides: &guides,
+            prepared: &prepared,
+            want_solid,
+            check_si,
+            occt_gordon,
         };
+        own_engine(k, &run, &cx.tol, ctx, &own)
+    };
+    if on(StrategyId::LoftOwn) {
         strategies.push(Strategy::new(
             StrategyId::LoftOwn,
-            own_validation,
+            own_validation.clone(),
             "the own loft builder",
-            |ctx| own_engine(k, spec, &prepared, want_solid, check_si, &cx.tol, ctx, &own),
+            |ctx| own_run(ctx, false),
         ));
     }
     // The OCCT engines' results get the crossing test on their tessellation
@@ -153,7 +300,7 @@ pub fn build(
         }
         Ok(r)
     };
-    if no_guide && free_ends {
+    if no_guide && free_ends && on(StrategyId::LoftThruSections) {
         strategies.push(Strategy::new(
             StrategyId::LoftThruSections,
             occt_validation.clone(),
@@ -166,7 +313,7 @@ pub fn build(
             },
         ));
     }
-    if free_ends && !spec.closed && !matches!(spec.guide, Guide::Rails(_)) {
+    if free_ends && !spec.closed && !rails && on(StrategyId::LoftPipeShell) {
         strategies.push(Strategy::new(
             StrategyId::LoftPipeShell,
             occt_validation,
@@ -177,6 +324,15 @@ pub fn build(
                     ctx,
                 )
             },
+        ));
+    }
+    // KH-18: the own topology with OCCT `GeomFill_Gordon` patches (OCCT >= 8.0.0p1, R15).
+    if rails && on(StrategyId::LoftOcctGordon) {
+        strategies.push(Strategy::new(
+            StrategyId::LoftOcctGordon,
+            own_validation,
+            "the loft builder with OCCT GeomFill_Gordon patches",
+            |ctx| own_run(ctx, true),
         ));
     }
 
@@ -198,10 +354,11 @@ pub fn build(
             let engine = match out.report.accepted {
                 Some(StrategyId::LoftThruSections) => LoftEngine::OcctThruSections,
                 Some(StrategyId::LoftPipeShell) => LoftEngine::OcctPipeShell,
+                Some(StrategyId::LoftOcctGordon) => LoftEngine::OcctGordon,
                 _ => LoftEngine::Own,
             };
             let max_section_error = match engine {
-                LoftEngine::Own => own.max_section_error,
+                LoftEngine::Own | LoftEngine::OcctGordon => own.max_section_error,
                 _ => own.occt_section_error,
             }
             .unwrap_or_else(|| section_error(k, &out.result.shape, &prepared));
@@ -221,7 +378,7 @@ pub fn build(
             if diagnostics.offending_section.is_none() {
                 diagnostics.offending_section = own.non_planar_caps.first().copied();
             }
-            record_loft_failure(k, spec, cx, &merged_wires, want_solid, &e);
+            record_loft_failure(k, original, cx, &merged_wires, want_solid, &e);
             Err(LoftError::AllEnginesFailed {
                 diagnostics: Box::new(diagnostics),
                 report: Box::new(e.report),
@@ -253,20 +410,40 @@ fn wrap(class: FailureClass, what: &str, e: KernelError) -> KernelError {
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the engine closure's captures, spelled out"
-)]
-fn own_engine(
-    k: &dyn BrepKernel,
-    spec: &LoftSpec,
-    prepared: &[Section],
+/// What one run of the own engine works on.
+struct OwnRun<'a> {
+    spec: &'a LoftSpec,
+    guides: &'a Guides,
+    prepared: &'a [Section],
     want_solid: bool,
     check_si: bool,
+    /// Rail patches from OCCT's `GeomFill_Gordon` instead of `amg_nurbs::gordon` (KH-18).
+    occt_gordon: bool,
+}
+
+fn own_engine(
+    k: &dyn BrepKernel,
+    run: &OwnRun<'_>,
     tol: &Tolerance,
     ctx: &JobCtx,
     info: &RefCell<OwnInfo>,
 ) -> KResult<OpResult> {
+    let OwnRun {
+        spec,
+        guides,
+        prepared,
+        want_solid,
+        check_si,
+        occt_gordon,
+    } = *run;
+    let rails = !guides.rails.is_empty();
+    if rails && spec.closed {
+        return Err(engine_error(
+            FailureClass::SurfaceConstruction,
+            "rails",
+            "rails on a closed loft are not supported",
+        ));
+    }
     let n = prepared.len();
     let centre = |i: usize| section_centre(&prepared[i]);
     // End-condition fields live here; the conditions borrow them.
@@ -290,6 +467,11 @@ fn own_engine(
         end_face.as_ref(),
         end_draft.as_ref(),
     )?;
+    // The skinned sections: the prepared ones plus the guides' changes (KH-18).
+    let expand = |sections: &[Section]| {
+        skin_sections(sections, guides, &spec.compat, tol)
+            .map_err(|e| engine_error(FailureClass::SurfaceConstruction, "guide sections", e))
+    };
     let skin_with = |sections: &[Section], compat: &CompatOpts| {
         loft_surfaces(
             sections,
@@ -307,19 +489,20 @@ fn own_engine(
     // Rungs: the spec's compatibility options; when approximation needs too many poles, the
     // exact path (degree elevation + knot union, whatever the union's size); then the sections
     // without tangent-chain merging (simpler segments, smaller unions).
-    let skin = match skin_with(prepared, &spec.compat) {
-        Ok(s) => s,
+    let first_sections = expand(prepared)?;
+    let (skinned, skin) = match skin_with(&first_sections, &spec.compat) {
+        Ok(s) => (first_sections, s),
         Err(first) => {
             let exact = CompatOpts {
                 exact_pole_limit: Some(usize::MAX),
                 ..spec.compat.clone()
             };
             let retry = match &first {
-                NurbsError::TooManyPoles { .. } => skin_with(prepared, &exact).ok(),
+                NurbsError::TooManyPoles { .. } => skin_with(&first_sections, &exact).ok(),
                 _ => None,
             };
             match retry {
-                Some(s) => s,
+                Some(s) => (first_sections, s),
                 None if spec.merge_tangent_edges => {
                     let unmerged = LoftSpec {
                         merge_tangent_edges: false,
@@ -327,11 +510,13 @@ fn own_engine(
                     };
                     let (sections, _) = prepare(k, &unmerged, tol)
                         .map_err(|e| engine_error(FailureClass::SurfaceConstruction, "skin", e))?;
-                    skin_with(&sections, &spec.compat)
+                    let sections = expand(&sections)?;
+                    let s = skin_with(&sections, &spec.compat)
                         .or_else(|_| skin_with(&sections, &exact))
                         .map_err(|_| {
                             engine_error(FailureClass::SurfaceConstruction, "skin", first)
-                        })?
+                        })?;
+                    (sections, s)
                 }
                 None => {
                     return Err(engine_error(
@@ -344,9 +529,43 @@ fn own_engine(
         }
     };
     ctx.checkpoint()?;
+    // Rails: Gordon patches between the split lines (`guide` module docs).
+    let (patches, gordon_error) = if rails {
+        let columns = rail_columns(&skinned, &guides.rails, RAIL_NET_TOL)
+            .map_err(|e| engine_error(FailureClass::SurfaceConstruction, "rails", e))?;
+        let opts = GordonOpts {
+            net_tol: RAIL_NET_TOL,
+            compat: CompatOpts {
+                max_poles: spec.compat.max_poles.max(DEFAULT_MAX_POLES),
+                ..spec.compat.clone()
+            },
+            ..GordonOpts::default()
+        };
+        let made = if occt_gordon {
+            rail_patches(
+                &skinned,
+                &skin.patches,
+                &guides.rails,
+                &columns,
+                &occt_patch_gordon,
+            )
+        } else {
+            rail_patches(
+                &skinned,
+                &skin.patches,
+                &guides.rails,
+                &columns,
+                &own_gordon(&opts),
+            )
+        };
+        made.map_err(|e| engine_error(FailureClass::SurfaceConstruction, "rails", e))?
+    } else {
+        (skin.patches.clone(), 0.0)
+    };
+    ctx.checkpoint()?;
     {
         let mut i = info.borrow_mut();
-        i.max_section_error = Some(skin.max_section_error);
+        i.max_section_error = Some(skin.max_section_error.max(gordon_error));
         i.approximated = skin
             .compat
             .iter()
@@ -354,11 +573,12 @@ fn own_engine(
                 amg_nurbs::skin::CompatMethod::Approximated { max_error } => Some(*max_error),
                 amg_nurbs::skin::CompatMethod::Exact => None,
             })
+            .chain((gordon_error > 0.0).then_some(gordon_error))
             .reduce(f64::max);
     }
     let sew_tol = spec.compat.fit_tol.max(tol.linear);
     let mut faces: Vec<Shape> = Vec::with_capacity(skin.patches.len() + 2);
-    for patch in &skin.patches {
+    for patch in &patches {
         for piece in split_c0_v(patch) {
             let f = crate::nurbs_conv::nurbs_face(k, &piece, &FaceBounds::Natural, tol.linear)
                 .map_err(|e| wrap(FailureClass::SurfaceConstruction, "lateral face", e))?;
@@ -373,13 +593,13 @@ fn own_engine(
             if matches!(prepared[index], Section::Point(_)) {
                 continue;
             }
-            match cap_face(k, spec, &skin, index, side, sew_tol, tol)? {
+            match cap_face(k, spec, &patches, index, side, sew_tol, tol)? {
                 Some((f, planar)) => {
                     faces.push(f);
                     cap_sections.push(index);
                     if planar {
                         let boundary: Vec<NurbsCurve3> =
-                            skin.patches.iter().map(|p| p.boundary(side)).collect();
+                            patches.iter().map(|p| p.boundary(side)).collect();
                         caps.push(Cap {
                             boundary: chain_samples(&boundary),
                         });
@@ -396,8 +616,10 @@ fn own_engine(
             }
         }
     }
-    if check_si {
-        let hits = interference(&skin.patches, &caps);
+    // Rail patches have their own v-parametrisations, so their boundary samples do not weld:
+    // railed results get the crossing test on the tessellation after sewing instead.
+    if check_si && !rails {
+        let hits = interference(&patches, &caps);
         if !hits.is_empty() {
             let n = hits.len();
             info.borrow_mut().interference = hits;
@@ -442,7 +664,44 @@ fn own_engine(
     roles.sort_by_key(|(s, _)| (s.kind, s.index));
     roles.dedup_by_key(|(s, _)| (s.kind, s.index));
     sewn.history.roles = roles;
+    if check_si && rails {
+        let hits = mesh_self_interference(k, &sewn.shape, ctx)?;
+        if !hits.is_empty() {
+            let n = hits.len();
+            info.borrow_mut().interference = hits;
+            return Err(engine_error(
+                FailureClass::SelfInterference,
+                "tessellation",
+                format!("{n} self-interference point(s)"),
+            ));
+        }
+    }
     Ok(sewn)
+}
+
+/// One rail patch from OCCT's `GeomFill_Gordon` (the KH-18 fallback engine), turned like the
+/// own patches; its network error is measured here (32 samples per curve).
+fn occt_patch_gordon(
+    profiles: &[NurbsCurve3],
+    guides: &[NurbsCurve3],
+) -> Result<(NurbsSurface3, f64), String> {
+    use crate::nurbs_conv::oracle::{GordonOracle, gordon};
+    let o = gordon(profiles, guides, RAIL_NET_TOL).map_err(|e| e.to_string())?;
+    let surface = match o.surface {
+        Some(s) if o.status == GordonOracle::DONE => s,
+        _ => return Err(format!("GeomFill_Gordon status {}", o.status)),
+    };
+    let Some(first) = profiles.first() else {
+        return Err("no profile".to_owned());
+    };
+    let s = orient_to(&surface, first.start(), first.end());
+    let tol = Tolerance::DEFAULT;
+    let err = profiles
+        .iter()
+        .chain(guides)
+        .map(|c| amg_nurbs::check::curve_surface_deviation(c, &s, 32, &tol))
+        .fold(0.0, f64::max);
+    Ok((s, err))
 }
 
 /// `patch` split at its interior v-knots of full multiplicity (C0 across a section: every
@@ -561,13 +820,13 @@ fn end_condition<'a>(
 fn cap_face(
     k: &dyn BrepKernel,
     spec: &LoftSpec,
-    skin: &LoftSurfaces,
+    patches: &[NurbsSurface3],
     index: usize,
     side: Side,
     sew_tol: f64,
     tol: &Tolerance,
 ) -> KResult<Option<(Shape, bool)>> {
-    let boundary: Vec<NurbsCurve3> = skin.patches.iter().map(|p| p.boundary(side)).collect();
+    let boundary: Vec<NurbsCurve3> = patches.iter().map(|p| p.boundary(side)).collect();
     let pts = chain_samples(&boundary);
     if let Some(plane) = fitted_plane(&pts, sew_tol) {
         let segs: Vec<CurveSeg> = boundary

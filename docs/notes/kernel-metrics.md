@@ -731,3 +731,62 @@ ran for more than 10 minutes on 14-patch random stacks, so the loft gate does no
 engine tests its sampled patches for crossings, the OCCT engines' results are tested on OCCT's
 tessellation the same way. Corpus timing of own-engine results: p50 14 ms, p95 143 ms; the
 slowest are two random stacks with 14 matched segments (625 ms, 2.3 s).
+
+## 2026-11-30 — KH-18: rails and centerlines in the loft builder, before/after
+
+Source: `kernel_corpus::full_loft_corpus` (OCCT 8.0.1, `--features occt`, 4 workers), strategy
+`builder` = `robust::loft::build` under `RetryPolicy::recompute()`, which since KH-18 takes the
+case's rails (own engine with Gordon patches, then the own topology with OCCT `GeomFill_Gordon`
+patches) and centerline (own engine with RMF intermediate sections, then `MakePipeShell`). The raw,
+pipe_shell and prepared rows are unchanged; `loft-baseline.toml` `[strategy.builder]` gained the 11
+rail ids (160), no other list changed.
+
+| set | cases | valid Ok / expecting success | clean failures / expecting one | invalid Ok | crashes | timeouts | p50 ms | p95 ms |
+|---|---|---|---|---|---|---|---|---|
+| all, builder (KH-08) | 164 | 149 / 162 (92.0 %) | 2 / 2 | 1 | 0 | 0 | 16.30 | 362.83 |
+| **all, builder (KH-18)** | 164 | **160 / 162 (98.8 %)** | 2 / 2 | 1 | 0 | 0 | 18.33 | 186.11 |
+| `loft_rails`, builder | 10 | 10 / 10 (100.0 %) | 0 / 0 | 0 | 0 | 0 | 47.94 | 86.59 |
+| `loft_centerline`, builder | 12 | 12 / 12 (100.0 %) | 0 / 0 | 0 | 0 | 0 | 19.93 | 483.45 |
+| `rails` (+ `rails-pinched-square`), builder | 11 | 11 / 11 (100.0 %) | 0 / 0 | 0 | 0 | 0 | 47.94 | 86.59 |
+| `centerline` (+ 2 handmade), builder | 14 | 14 / 14 (100.0 %) | 0 / 0 | 0 | 0 | 0 | 19.93 | 483.45 |
+| `synthetic`, builder | 120 | 119 / 120 (99.2 %) | 0 / 0 | 0 | 0 | 0 | 29.15 | 269.49 |
+| `handmade`, builder | 44 | 41 / 42 (97.6 %) | 2 / 2 | 1 | 0 | 0 | 6.95 | 80.79 |
+| `loft_random_stack`, builder | 40 | 39 / 40 (97.5 %) | 0 / 0 | 0 | 0 | 0 | 53.36 | 678.27 |
+| `exact`, builder | 56 | 55 / 56 (98.2 %) | 0 / 0 | 1 | 0 | 0 | 6.93 | 34.70 |
+
+**Done-when 1** (≥ 98 % on the whole corpus, rails and centerlines included): 160 of 162 cases
+expecting success (98.8 %); without rails and centerlines unchanged at 135 / 137 (98.5 %).
+Engines of the 161 builder `Ok`s: own 155 (11 railed, 13 centerline), `ThruSections` 5,
+`MakePipeShell` 1 (`loft_centerline-0000`, below). The two misses are KH-08's:
+`loft_random_stack-0019` (self-intersecting with every engine) and the one invalid `Ok`,
+`handmade/circle-3-arcs-to-4-arcs` (valid solid, volume 2.4e-5 below its cylinder oracle from
+`amg_nurbs`' G1 repair; excepted by name since KH-08). No other invalid `Ok`.
+
+**Done-when 2** (railed own results, corpus judge on the B-rep): rails within 2.0e-6 mm (`fit_tol`
+1e-5; p50 4.6e-7), sections within 7.2e-11 mm, largest result tolerance after sewing 4.4e-6 mm
+(sewing at 1e-5 adds nothing above it). `loft_guides` tests: hexagons with an outward and an
+inward rail 7.8e-7 / 9.0e-7 mm (rail / tolerance), circles with one rail 2.7e-11 / 1e-7, a square
+with four pinching rails 3.9e-15 / 1e-7; the OCCT `GeomFill_Gordon` engine alone on the hexagons
+8.4e-15 / 1e-7.
+
+**Done-when 3**: a rail ending 0.5 mm off the last hexagon gives `RailMiss { rail: 1, section: 2,
+distance: 0.482 }` (the closest approach is to an edge next to the vertex), a rail missing the
+middle section `RailMiss { rail: 0, section: 1, .. }`.
+
+**Done-when 4**: centerline own results keep their sections within 1.3e-13 mm (13 cases;
+`MakePipeShell` gave up to 5.9e-5). Pappus volumes of constant sections: −7.0e-4 … +1.9e-4
+relative (oracle slack 5e-3). `loft_guides::centerline_loft_keeps_sections_and_does_not_flip`:
+four turned rectangles on a non-planar spline path, 4 intermediates per gap; the largest frame
+step between neighbouring skinned sections (first-vertex direction after a minimal-rotation
+transport between their normals) is 3.0° (limit 5°), sections within 2.6e-14 mm. Circles on a
+120° arc: volume 1.1e-6 off Pappus with the centerline, 4.3e-3 without it.
+
+`loft_centerline-0000` (rounded rects scaled 0.7–1.3 along an arc) still goes to `MakePipeShell`:
+with the intermediate sections the own skin crosses its start cap (the first two sections differ
+by a factor 1.8 in area 6.6 mm apart), which the own patch test finds and the gate rejects.
+
+**Speed** (`benches/loft_build.rs`, release, shared machine): `4x8-rails-2` (four octagons, two
+rails) 50.0 ms preview / 59.8 ms validated; `4x8-centerline` (four octagons on a quarter circle,
+4 intermediates per gap) 33.7 / 44.4 ms; KH-08's typical 6 × 8 loft unchanged at 14.7 / 17.2 ms
+(budgets 100 / 300 ms). Corpus: railed results p95 87 ms (the validated railed result is also
+tessellated for the crossing test, since Gordon patches do not share v-samples).
