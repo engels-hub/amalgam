@@ -571,6 +571,50 @@ impl std::fmt::Debug for DispatchRegistration {
 
 inventory::collect!(DispatchRegistration);
 
+/// S04 addition (SOL-11): live viewport guides of an open dialog, computed from the feature
+/// `build` gives for the current values (the loft's correspondence lines). Cheap by contract
+/// (the dialog calls it on the UI thread when the values change; budget 20 ms).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DialogGuides {
+    /// Line segments in world space.
+    pub lines: Vec<(amg_core::Point3, amg_core::Point3)>,
+    /// Points to mark in world space.
+    pub points: Vec<amg_core::Point3>,
+    /// Read-outs shown under the fields (one line each).
+    pub notes: Vec<String>,
+}
+
+/// S04 addition (SOL-11): the [`DialogGuides`] of a feature kind's dialog.
+pub struct GuideRegistration {
+    /// Feature kind (`"solid.loft"`).
+    pub kind: &'static str,
+    /// The guides of `feature` placed in `context`, against the evaluated state `eval`.
+    pub guides: fn(
+        feature: &dyn Feature,
+        design: &Design,
+        eval: &Evaluated,
+        context: amg_doc::ComponentId,
+    ) -> DialogGuides,
+}
+
+impl std::fmt::Debug for GuideRegistration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GuideRegistration")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+inventory::collect!(GuideRegistration);
+
+/// The live-guide registration of `kind`, if it has one.
+pub fn guides(kind: &str) -> Option<&'static GuideRegistration> {
+    crate::solid::link();
+    inventory::iter::<GuideRegistration>
+        .into_iter()
+        .find(|g| g.kind == kind)
+}
+
 /// The dialog registration of `kind`.
 pub fn registration(kind: &str) -> Option<&'static DialogRegistration> {
     registrations().find(|r| r.kind == kind)

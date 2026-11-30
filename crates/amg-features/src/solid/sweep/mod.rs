@@ -23,7 +23,7 @@
 //!   twist don't change names.
 
 pub(crate) mod dialog;
-mod path;
+pub(crate) mod path;
 mod rail;
 
 use std::sync::Arc;

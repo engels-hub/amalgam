@@ -494,6 +494,78 @@ fn run_builder(
     }
 }
 
+/// What the caller's loft of [`run_loft_with`] returns: the result and, when known, the engine
+/// that built it.
+pub type LoftRun = Result<(Shape, Option<LoftEngine>), KernelError>;
+
+/// Runs loft case `case` through the caller's loft `run` instead of `robust::loft::build`
+/// (S04 SOL-11 drives `solid.loft` with it) and judges the result exactly like the `builder`
+/// strategy: `run` gets [`loft::loft_spec`] of the prepared case, an error is classified by
+/// [`FailureClass::of`], an `Ok` is judged against the case's own sections and rails, and an
+/// own-engine result gets the tessellation self-interference cross-check. The record's
+/// strategy is [`Strategy::Builder`]. In process: a panic in `run` is caught, a crash ends the
+/// process.
+pub fn run_loft_with(
+    k: &dyn BrepKernel,
+    case: &Case,
+    run: &mut dyn FnMut(&crate::robust::loft::LoftSpec) -> LoftRun,
+) -> CaseRecord {
+    let mut rec = CaseRecord::new(case, Strategy::Builder, case.expect.outcome);
+    let prepared = match catch_unwind(AssertUnwindSafe(|| case.prepare(k))) {
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => {
+            rec.message = Some(e.to_string());
+            if let CaseError::Kernel(ke) = &e {
+                rec.failure_class = Some(FailureClass::of(ke));
+            }
+            return rec;
+        }
+        Err(_) => {
+            rec.message = Some("preparing the case panicked".to_owned());
+            rec.failure_class = Some(FailureClass::Panic);
+            return rec;
+        }
+    };
+    rec.expect = prepared.expect.outcome;
+    if !loft::is_loft_op(&prepared.op) {
+        rec.message = Some("run_loft_with runs loft cases only".to_owned());
+        return rec;
+    }
+    let spec = match loft::loft_spec(&prepared) {
+        Ok(s) => s,
+        Err(e) => {
+            rec.message = Some(e.to_string());
+            return rec;
+        }
+    };
+    let start = Instant::now();
+    let result = catch_unwind(AssertUnwindSafe(|| run(&spec)));
+    rec.millis = millis(start.elapsed());
+    match result {
+        Err(payload) => panicked(&mut rec, payload.as_ref()),
+        Ok(Err(e)) => failed(&mut rec, &e, prepared.expect.failure_class),
+        Ok(Ok((shape, engine))) => {
+            rec.outcome = Outcome::Ok;
+            rec.engine = engine;
+            judge(k, &prepared, Some(&shape), &mut rec);
+            if engine == Some(LoftEngine::Own)
+                && let Ok(hits) =
+                    crate::robust::loft::mesh_self_interference(k, &shape, &JobCtx::detached())
+                && !hits.is_empty()
+            {
+                rec.problems.push(format!(
+                    "self-interference on the tessellation at {} point(s)",
+                    hits.len()
+                ));
+                rec.verdict = Verdict::InvalidOk;
+            }
+        }
+    }
+    rec.passed = passes(rec.expect, rec.verdict);
+    loft::label_record(&mut rec);
+    rec
+}
+
 /// Runs an injected fault: ends or blocks the process, panics, or returns the injected error.
 fn injected(inject: Inject) -> KernelError {
     match inject {

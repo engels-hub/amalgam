@@ -2812,3 +2812,10 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   `KernelError`, corpus API or `amg-occt-sys` change, no new dependency; `POLICY_VERSION` stays
   5 (`HardenedKernel` does not route lofts).
 - `tests/golden/kernel/loft-baseline.toml`: `[strategy.builder]` gained the 11 rail case ids.
+
+### 2026-11-30: SOL-11 (S04, lane A) -> `amg-brep` corpus harness
+- `robust::corpus::harness::{run_loft_with, LoftRun}` (additive): runs a loft case through a
+  caller's loft (S04 drives `solid.loft` with it) and judges the result exactly like the
+  `builder` strategy (same `judge`, the own-engine tessellation cross-check, labels); the
+  record's strategy is `Builder`. In process. No existing function, record field or baseline
+  changed.
