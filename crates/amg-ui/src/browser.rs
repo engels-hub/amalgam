@@ -21,6 +21,11 @@
 //!   menu → [`BrowserProvider::context_menu`]; hover → hover highlight of the node's target;
 //!   click → select it (Ctrl/Shift toggles); double-click → [`BrowserProvider::double_click`].
 //!
+//! **Row icons** (UI-27): the arrow, the eye and the decoration items sit in a
+//! [`ROW_HEIGHT`]-tall, 24 pt wide column that is filled with the hover background while the
+//! pointer is over it; they and the node icon are drawn at
+//! [`icons::SIZE_PT`](crate::icons::SIZE_PT).
+//!
 //! Accessibility names (what kittest queries): the row label is the node label; the eye is a
 //! button "Hide <label>" / "Show <label>"; the arrow is "Expand <label>" / "Collapse <label>".
 
@@ -225,10 +230,12 @@ pub enum RowItemKind {
 pub const ROW_HEIGHT: f32 = crate::theme::MIN_TARGET_PT;
 /// Indent per level, points.
 const INDENT: f32 = 12.0;
-/// Width of the expand arrow / eye columns, points.
-/// Node icon size, points (UI-23).
-const ICON_PT: f32 = 14.0;
-
+/// Row icon size, points (UI-23; UI-27).
+const ICON_PT: f32 = crate::icons::SIZE_PT;
+/// Font size of the eye glyph, points: the emoji font draws it smaller than its font size,
+/// and this makes the drawn eye at least [`ICON_PT`] wide.
+const EYE_FONT_PT: f32 = 22.0;
+/// Width of the expand arrow / eye / item columns, points.
 const ICON_W: f32 = crate::theme::MIN_TARGET_PT;
 
 /// One node of the flattened tree (pre-order).
@@ -543,6 +550,8 @@ impl BrowserState {
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         row.spacing_mut().item_spacing.x = 2.0;
+        // The icon buttons are exactly one column wide: padding would widen them.
+        row.spacing_mut().button_padding = egui::Vec2::ZERO;
         // What providers add to this row, tagged with the provider that gets the clicks.
         let mut emphasized = false;
         let mut items: Vec<(usize, RowItem)> = Vec::new();
@@ -563,10 +572,8 @@ impl BrowserState {
             } else {
                 ("⏵", "Expand")
             };
-            let r = row.add_sized(
-                [ICON_W, ROW_HEIGHT],
-                egui::Button::new(egui::RichText::new(text).small()).frame(false),
-            );
+            let text = egui::RichText::new(text).size(ICON_PT);
+            let r = icon_button(&mut row, egui::Button::new(text));
             let label = format!("{name} {}", node.label);
             r.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone())
@@ -578,9 +585,8 @@ impl BrowserState {
             row.add_space(ICON_W);
         }
         if let Some(visible) = node.visible {
-            let text = egui::RichText::new("👁").small();
-            let text = if visible { text } else { text.weak() };
-            let r = row.add_sized([ICON_W, ROW_HEIGHT], egui::Button::new(text).frame(false));
+            let r = icon_button(&mut row, egui::Button::new(""));
+            paint_eye(&row, &r, visible);
             let label = format!("{} {}", if visible { "Hide" } else { "Show" }, node.label);
             r.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone())
@@ -668,11 +674,13 @@ impl BrowserState {
         let label = target;
         match node.badge {
             Some(Severity::Error) => {
-                row.colored_label(ui.visuals().error_fg_color, "⚠")
+                let text = egui::RichText::new("⚠").size(ICON_PT);
+                row.colored_label(ui.visuals().error_fg_color, text)
                     .on_hover_text("Error");
             }
             Some(Severity::Warning) => {
-                row.colored_label(ui.visuals().warn_fg_color, "⚠")
+                let text = egui::RichText::new("⚠").size(ICON_PT);
+                row.colored_label(ui.visuals().warn_fg_color, text)
                     .on_hover_text("Warning");
             }
             Some(Severity::Info) | None => {}
@@ -731,19 +739,54 @@ impl BrowserState {
     }
 }
 
+/// A button filling one icon column, framed only while hovered or pressed.
+fn icon_button(ui: &mut egui::Ui, button: egui::Button<'_>) -> egui::Response {
+    ui.add_sized([ICON_W, ROW_HEIGHT], button.frame_when_inactive(false))
+}
+
+/// Paints the eye over its button, weak when the node is hidden. The glyph is centred by its
+/// ink and not laid out in the button: at this size its text line is taller than the row.
+fn paint_eye(ui: &egui::Ui, button: &egui::Response, visible: bool) {
+    let color = if visible {
+        ui.style().interact(button).text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    let font = egui::FontId::proportional(EYE_FONT_PT);
+    let galley = ui.painter().layout_no_wrap("👁".to_owned(), font, color);
+    let pos = button.rect.center() - galley.mesh_bounds.center().to_vec2();
+    ui.painter().galley(pos, galley, color);
+}
+
 /// Draws one decoration item; true if it was clicked.
 fn row_item(row: &mut egui::Ui, item: &RowItem) -> bool {
     let clickable = item.kind != RowItemKind::Mark;
-    let sense = if clickable {
-        egui::Sense::click()
+    let image = crate::icons::image(row, item.icon, ICON_PT, true);
+    let r = if clickable {
+        let button = match image {
+            Some(img) => egui::Button::image(img),
+            None => egui::Button::new(item.fallback),
+        };
+        icon_button(row, button)
     } else {
-        egui::Sense::hover()
-    };
-    let size = [ICON_W, ROW_HEIGHT];
-    let r = match crate::icons::image(row, item.icon, ICON_PT, true) {
-        Some(img) if clickable => row.add_sized(size, egui::Button::image(img).frame(false)),
-        Some(img) => row.add_sized(size, img.sense(sense)),
-        None => row.add_sized(size, egui::Label::new(item.fallback).sense(sense)),
+        // A mark is not a button, but hovering it highlights it like one (it has a tooltip).
+        let (rect, r) =
+            row.allocate_exact_size(egui::vec2(ICON_W, ROW_HEIGHT), egui::Sense::hover());
+        if r.hovered() {
+            let hovered = &row.visuals().widgets.hovered;
+            row.painter()
+                .rect_filled(rect, hovered.corner_radius, hovered.weak_bg_fill);
+        }
+        match image {
+            Some(img) => img.paint_at(
+                row,
+                egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(ICON_PT)),
+            ),
+            None => {
+                row.put(rect, egui::Label::new(item.fallback).selectable(false));
+            }
+        }
+        r
     };
     let label = item.label.clone();
     r.widget_info(|| match item.kind {
