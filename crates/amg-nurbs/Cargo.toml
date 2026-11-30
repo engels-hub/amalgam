@@ -38,5 +38,9 @@ harness = false
 name = "skin"
 harness = false
 
+[[bench]]
+name = "gordon"
+harness = false
+
 [lints]
 workspace = true

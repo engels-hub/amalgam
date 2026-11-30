@@ -16,7 +16,8 @@
 //! squares, approximation to a tolerance and onto given knots, P&T ch. 9), arc length and its
 //! inverse, and global curve / surface `closest_point`. KH-14 adds [`skin`] (curve
 //! compatibility, multi-patch skinning with end conditions, P&T §10.3) and [`check`]
-//! (boundary continuity and deviation measures). Gordon surfaces (KH-15) build on them.
+//! (boundary continuity and deviation measures). KH-15 adds [`gordon`] (Gordon surfaces
+//! through curve networks) and [`frames`] (rotation-minimising frames, centerline sections).
 //!
 //! Nothing panics on user-reachable input: constructors validate every invariant and return
 //! [`NurbsError`]; evaluation clamps parameters into the domain.
@@ -33,6 +34,8 @@ mod curve;
 mod curve_ops;
 mod error;
 pub mod fit;
+pub mod frames;
+pub mod gordon;
 mod grid;
 mod knot_ops;
 mod knots;
