@@ -285,7 +285,8 @@ fn a_tool_cursor_gives_way_to_the_viewport_widgets() {
     };
     assert_eq!(cursor_at(rect.center()), egui::CursorIcon::Crosshair);
     assert_eq!(
-        cursor_at(rect.min + egui::vec2(40.0, 40.0)),
+        // Below the shell's own overlay at the viewport's top edge (24 pt tall since UI-25).
+        cursor_at(rect.min + egui::vec2(40.0, 70.0)),
         egui::CursorIcon::PointingHand
     );
     assert_eq!(cursor_at(rect.center()), egui::CursorIcon::Crosshair);
