@@ -285,6 +285,12 @@ icon("assembly-joint", COMP(2, 14, 7, RES), COMP(14, 3, 7), circle(12, 12, 3.2),
      line(9.5, 14.5, 10, 14, THIN), line(14, 10, 14.5, 9.5, THIN))
 icon("assembly-joint-origin", COMP(2, 12, 9, RES), arrow(16, 11, 16, 3, s=2), arrow(16, 11, 22.5, 11, s=2),
      circle(16, 11, 2.6), dot(16, 11, 1.1))
+# ASM-05: As-built Joint (two components touching, held where they are: a pin on the joint) and
+# Rigid Group (three components tied by one dashed outline).
+icon("assembly-as-built-joint", COMP(2, 12, 8, RES), COMP(10, 4, 8), circle(10, 12, 2.6), dot(10, 12, 1.1),
+     P("M15 19h6M18 16v6", 'stroke-width="2"'))
+icon("assembly-rigid-group", poly([(1.5, 1.5), (22.5, 1.5), (22.5, 22.5), (1.5, 22.5)], DASH), COMP(4, 11, 6, RES),
+     COMP(13, 9, 6), COMP(8, 20, 5, RES), line(10, 12, 13, 12, THIN), line(10, 17, 10, 18, THIN))
 
 # ============================ construct ===================================================
 # Base vocabulary: plane = filled parallelogram, axis = line with dash-dot, point = dot.

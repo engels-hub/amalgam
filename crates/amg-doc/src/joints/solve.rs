@@ -492,6 +492,7 @@ impl ContextModel {
             }
         }
         m.clusters = u32::try_from(members.iter().filter(|v| v.len() > 1).count()).unwrap_or(0);
+        m.follow_pending_members(design, &members);
         // Non-rigid joints and links.
         let mut joint_index: BTreeMap<FeatureId, usize> = BTreeMap::new();
         for (it, (f, item)) in items.iter().enumerate() {
@@ -677,6 +678,47 @@ impl ContextModel {
         Ok(())
     }
 
+    /// ASM-05: a moving cluster follows a member that was moved on its own. A cluster is one
+    /// unknown seeded from its root (its lowest node). When the Move tool moved another member
+    /// of a rigid group (or of rigidly joined occurrences), that member's pending seed
+    /// disagrees with the cluster (beyond 1e-9 mm); the root's seed is then taken from it, so
+    /// the whole cluster moves with it instead of snapping back. It applies when the root has
+    /// no pending move (first move of a member), or when it is the only pending member that
+    /// disagrees while at least two pending members (the root among them) still agree (a move
+    /// after a drag that left every member pending). Otherwise the root's seed wins.
+    fn follow_pending_members(&mut self, design: &Design, members: &[Vec<usize>]) {
+        const GAP: f64 = 1e-9;
+        let pending = design.pending_positions();
+        for (r, group) in members.iter().enumerate() {
+            if r == FIXED || group.len() < 2 || self.root[r] != r {
+                continue;
+            }
+            let is_pending = |x: usize| pending.get(self.nodes[x - 1]).is_some();
+            let mut agree = 0usize;
+            let mut odd = Vec::new();
+            for &x in group {
+                if x == FIXED || !is_pending(x) {
+                    continue;
+                }
+                let implied = self.seeds[r] * self.rel[x];
+                if x == r || transform_gap(&implied, &self.seeds[x], self.l) <= GAP {
+                    agree += 1;
+                } else {
+                    odd.push(x);
+                }
+            }
+            let follow = match odd.as_slice() {
+                [] => None,
+                [x, ..] if !is_pending(r) => Some(*x),
+                [x] if agree >= 2 => Some(*x),
+                _ => None,
+            };
+            if let Some(x) = follow {
+                self.seeds[r] = self.seeds[x] * self.rel[x].inverse();
+            }
+        }
+    }
+
     /// Root poses at the seed: `P_root = seed(root)` (identity for the fixed node).
     pub fn seeds_as_poses(&self) -> Vec<Transform> {
         (0..self.root.len())
@@ -732,7 +774,9 @@ impl ContextModel {
         for (i, o) in self.nodes.iter().enumerate() {
             let node = i + 1;
             let pose = self.pose_with(node, &|r| self.solved_root(solved, r));
-            let seed = self.seeds[node];
+            // The incoming placement (a cluster root's seed may have been moved to follow a
+            // member, ASM-05).
+            let seed = p.local(*o).unwrap_or(self.seeds[node]);
             let scale = 1.0 + seed.translation.abs().max_element();
             if transform_gap(&pose, &seed, 1.0) > 1e-13 * scale {
                 p.set_local(*o, pose);

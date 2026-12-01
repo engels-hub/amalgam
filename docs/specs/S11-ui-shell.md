@@ -3627,3 +3627,10 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
   handlers in registration order before the select tool's box; the first `Some(tool)` becomes the
   active tool and gets the `DragStart`. Without a handler (or when every handler declines) nothing
   changes. `amg-ui::assembly` registers one to drag components through `AsmDrag`.
+
+### 2026-12-01 - ASM-05 (lane E, S06 As-built Joint / Rigid Group dialogs) - additive
+- `icons::cmd::ASSEMBLY_SET` gains `ASSEMBLY_AS_BUILT_JOINT` ("assembly-as-built-joint") and
+  `ASSEMBLY_RIGID_GROUP` ("assembly-rigid-group"); both come from
+  `assets/icons/gen_cmd_icons.py` (only the two new SVGs were copied from a generator run, so
+  `cmd/mesh-wall-thickness.svg` is untouched). No other framework change: both dialogs are
+  hand-built tools in `amg-ui::assembly::as_built`.
