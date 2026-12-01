@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol13_u_channel_rib_center (S04 SOL-13). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000000001
+
+[metrics]
+volume = 2720.0000000000005
+area = 2960.0
+faces = 14
+edges = 36
+vertices = 24
+bbox_min = [0.0, -30.0, -12.0]
+bbox_max = [20.0, 0.0, 0.0]

@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol13_l_bracket_gusset_side1 (S04 SOL-13). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000000001
+
+[metrics]
+volume = 8124.999999999999
+area = 4545.710678118656
+faces = 11
+edges = 27
+vertices = 18
+bbox_min = [0.0, -10.0, 0.0]
+bbox_max = [40.0, 10.0, 40.0]
