@@ -336,6 +336,8 @@ icon("solid-rib", poly([(3, 21), (21, 21), (21, 17), (7, 17), (7, 3), (3, 3)]), 
 icon("solid-web", poly([(3, 3), (21, 3), (21, 21), (3, 21)]), poly([(6, 6), (18, 6), (18, 18), (6, 18)], THIN),
      poly([(6, 9.5), (18, 9.5), (18, 11), (6, 11)], RES), poly([(6, 13.5), (18, 13.5), (18, 15), (6, 15)], RES),
      poly([(11.25, 6), (12.75, 6), (12.75, 18), (11.25, 18)], RES))
+icon("solid-boundary-fill", circle(9, 12, 6, DASH), circle(15, 12, 6, DASH),
+     P("M12 6.8A6 6 0 0 1 12 17.2A6 6 0 0 1 12 6.8Z", RES))
 icon("solid-box", box(3, 9, 12, 12, 6, RES))
 # Surface repair (SOL-27): a sheet with its opening filled, two sheets sewn along a seam, two
 # sheets pulled apart, a sheet with its normal flipped.

@@ -504,7 +504,12 @@ impl Emboss { pub fn new(profiles: Vec<EntityRef>, face: TopoRef, depth: &str, k
 
 /// Surface tools (SOL-14 boundary fill, SOL-27 patch/stitch/unstitch/reverse normal).
 pub struct BoundaryFill { pub tools: Vec<RefInput>, pub cells: Vec<CellRef>, pub target: OpTarget, pub remove_tools: bool }
-pub struct CellRef { pub fingerprint: amg_doc::GeomFingerprint /* volume, centroid, bbox of the cell */ }
+pub struct CellRef { pub fingerprint: amg_doc::GeomFingerprint /* volume, centroid, bbox of the cell */,
+                     pub tools: Vec<u32> /* SOL-14: indices of the bounding tools; serde default */ }
+impl BoundaryFill { pub fn new(tools: Vec<RefInput>, cells: Vec<CellRef>, target: OpTarget) -> BoundaryFill;
+                    pub fn cells(&self, ctx: &RecomputeCtx<'_>) -> Result<Vec<boundary_fill::Cell>, FeatureError>; }
+// boundary_fill::cells: enumerate, match_cell, match_cells, cell_distance, solid_fingerprint, outline;
+// Cell { shape, naming, fingerprint, tools }, CellMatch { cell, distance, ratio }, CellMiss.
 pub enum PatchContinuity { Connected, Tangent, Curvature }
 pub struct Patch { pub boundary: Vec<EntityRef> /* edges or sketch curves */, pub continuity: PatchContinuity, pub merge: bool }
 pub struct Stitch { pub bodies: Vec<BodyId>, pub tolerance: Expr, pub keep_tools: bool }
@@ -677,7 +682,7 @@ note §5.2 checked by at least one edit-and-resolve test per feature.
 | SOL-11 | Loft feature + dialog (profiles, rails, centerline, end conditions, point mapping) on the S20 loft builder (`robust::loft::build`), not raw `ThruSections`; live correspondence lines from `loft::prepare`; `LoftDiagnostics` in the dialog | SOL-01, KH-08, KH-18, SK-06 | P1 | Done | 1. ≥ 98 % success on the loft corpus (KH-05) driven through `solid.loft` (matches KH-18 Done-when 1). 2. Preview uses `RetryPolicy::interactive()`; correspondence lines come from `prepare` in < 20 ms on corpus median. 3. Warnings (`HighTwist`, `CrossingCorrespondence`) appear as feature warnings. 4. TNP-X4 meets its `expect`. |
 | SOL-12 | Hole: placements (sketch points, on face with two edge distances, at point), types (simple, counterbore, countersink), tap types (simple, clearance, tapped, taper tapped), drill point, extents; ISO metric coarse + fine table (`standards`); cosmetic threads (`cosmetic_threads`) and modeled tapped threads via the BREP-11 helper | SOL-02, BREP-11 | P1 | Todo | 1. Golden cases for every hole type × {simple, clearance, tapped} × {flat, 118°}, on distance, to-object and all extents, within 1e-9 relative (analytic). 2. Holes at 3 sketch points; deleting point 1 keeps the names of the others (TNP-X5 meets its `expect`). 3. The ISO metric table covers ISO 261 M1.6–M64 coarse and fine; the test recomputes D1, D2, d3 from ISO 68-1 within 1e-3 mm and checks tap drills and ISO 273 clearances against the source table. 4. A modeled M6 tapped hole is valid and its minor diameter measures 4.917 ± 1e-3 mm. 5. `cosmetic_threads` lists a tapped hole with its size and length. 6. `clearance` = 0.2 on an M6 clearance hole and a modeled thread enlarges the hole radius / thread diameters by exactly 0.2 mm (measured); a parameter-driven `clearance` recomputes; default 0 reproduces pure ISO values (QUESTIONS #53). |
 | SOL-13 | Rib and web: open sketch curves, thickness and side, depth to next or distance, normal-to-sketch and parallel-to-sketch modes (parallel: lines only), curve ends extended to the body | SOL-18, CON-03 | P1 | Done | 1. A straight rib between two walls of a U-channel fills to the floor (to next): analytic volume within 1e-9. 2. A curved rib in normal mode, 2 mm thick, matches the reference within 1e-6. 3. A web of 3 crossing lines gives one fused body with the expected face count. 4. Parallel mode with an arc fails with a clear `Invalid` error. |
-| SOL-14 | Boundary fill: tools (bodies, planes, faces), cell enumeration (`split` of all tools), cell selection by fingerprint (`CellRef`), `OpTarget`, remove tools | SOL-07 | P1 | Todo | 1. Three intersecting cylinders give the expected cell count; filling the common cell gives the analytic Steinmetz volume within 1e-6. 2. A cell selection survives a 10 % tool dimension edit (fingerprint match, warning only above the naming thresholds). 3. A cell that no longer exists gives a clear error. |
+| SOL-14 | Boundary fill: tools (bodies, planes, faces), cell enumeration (`split` of all tools), cell selection by fingerprint (`CellRef`), `OpTarget`, remove tools | SOL-07 | P1 | Review | 1. Three intersecting cylinders give the expected cell count; filling the common cell gives the analytic Steinmetz volume within 1e-6. 2. A cell selection survives a 10 % tool dimension edit (fingerprint match, warning only above the naming thresholds). 3. A cell that no longer exists gives a clear error. |
 | SOL-15 | Rule fillet (rule-based edge selection: all edges, between faces/features, rules for concave/convex) | SOL-05 | P2 | Todo | Refine before Phase 5: rule set, its naming (edges re-derived per recompute), and Done-when. |
 | SOL-16 | Derive / insert design as component | DOC-07, ASM-01, SOL-01 | P2 | Todo | Refine before Phase 5: external design reference, update semantics, naming via `BodyNaming::for_import`. |
 | SOL-17 | Sheet metal (flange, bend, unfold, flat pattern) | SOL-01, SOL-06 | P3 | Todo | Placeholder: split into 1–3-day WPs before Phase 6. |
@@ -2590,6 +2595,113 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
   - Interior rails and points and per-edge continuity in the Patch dialog; Unstitch "Keep
     chains".
 
+### 2026-12-01 - SOL-14 boundary fill (lane A)
+- **Landed** (`amg_features::solid::boundary_fill`): `solid.boundary_fill` v1 with the Interfaces'
+  `BoundaryFill` and `CellRef` (plus `CellRef::tools`, see Deviations), `BoundaryFill::{new,
+  cells}`, `register_tool!`, the dialog registration (`boundary_fill/dialog.rs`, SOLID ▸ CREATE,
+  order 60, not pinned, icon `solid-boundary-fill`) and a `CheckListRegistration` for the cells
+  (new in `amg_features::dialog`, rendered by the generic dialog: S11 Interface changes
+  2026-12-01). Modules: `cells` (enumeration, matching, outlines) and `dialog`.
+- **Behaviour.**
+  - Tools: bodies (solid or sheet), faces (as they are, not extended), origin and construction
+    planes. Points, axes, edges and sketch curves are `Invalid { tools }`. At least one body or
+    face is needed ("planes alone bound no cell").
+  - Cells: the boxes of the bodies and faces give the work box `W`; a box `B` = `W` grown by
+    `max(0.1 · diag W, 1 mm)` is split by every tool at once (one `BrepKernel::split`, planes as
+    SOL-02's `plane_face` over `B`). Pieces that come within half the margin of `B`'s boundary are
+    open and dropped; the rest are the cells, ordered by volume (descending) then centroid,
+    quantised to 1e-6. Each cell records the tools whose faces bound it (from the split history).
+  - Cell selection (`CellRef`): the fingerprint (class `Other`, measure = volume, centroid, bbox)
+    and the bounding tools. A stored cell is looked for among the cells bounded by the same tools,
+    like the resolver's stages (naming note §6.4) with them as the candidates: none → error "no
+    longer exists"; one → the match (`FarMatch` warning above `FAR`); several → the nearest,
+    ambiguous (error) above `PICK_RATIO`, `LowMargin` warning above `QUIET_RATIO`, `FarMatch`
+    above `FAR`. The distance is the §6.3 metric with `cbrt(volume)` as the measure (a size, like
+    a face's area or an edge's length) plus a bbox term `(|Δmin| + |Δmax|) / 2s` (weight 1).
+    Two picks of one cell fill it once, with a warning.
+  - Fill: one cell is the tool as is; several are fused (`boolean` + `simplify`), so adjacent
+    cells become one solid. The tool goes through `apply_body_op` (new body, join, cut,
+    intersect; "New component" through the shared dialog option).
+  - Remove tools: the tool *bodies* are `Deleted` after the fill; a tool body the operation
+    changed (a join / cut participant) is kept; face and plane tools are left alone; a tool body
+    of another component is kept with a warning. The dialog defaults to removing (as Fusion).
+  - Naming: cell faces from a tool body keep that body's names through the split and fuse
+    history; faces from a plane or face tool are `Gen { self, FillFace#i, Sel(key) |
+    Construction(id) }` (`i` = tool index); `FillBox#0` for the box's faces (open pieces only).
+  - Dialog (Fusion's Boundary Fill): Tools; Cells (a check box per cell, "Cell k · V mm³", in
+    a scroll area, listed in a job whenever the tools change; every cell outlined in the viewport,
+    checked ones bright, the hovered row orange); Remove tools; Operation; Objects (for join, cut,
+    intersect). OK is disabled ("check at least one cell") until a cell is checked. The checked
+    cells are stored in the `cells` field as JSON (scripts can set it). Editing lists the cells
+    from the design rolled back to just before the fill (its removed tools are back), with the
+    stored cells checked by the same matching.
+- **Done-when evidence** (`crates/amg-features/tests/solid_boundary_fill.rs` +
+  `solid_boundary_fill/occt.rs`, 10 tests, 8 with OCCT; 8 unit tests in the modules;
+  `crates/amg-ui/tests/solid_boundary_fill.rs`; goldens `tests/golden/solid/sol14_*.toml`, 4
+  cases; every fill BRepCheck-valid; OCCT 8.0.1):
+  1. Met. Three cylinders r 10, 60 long, along X, Y and Z through (30, 30, 30): **19 cells**
+     (the common cell, 3 × 4 two-cylinder lobes, 3 × 2 arms), enumerated in 257–261 ms (debug
+     test build); the cell volumes sum to the cylinders' fused volume (rel 1e-9). The common cell
+     is 4686.291506001 mm³ against the Steinmetz 8 (2 − √2) r³ = 4686.291501015 (**rel 1.06e-9**,
+     bound 1e-6); filled as a new body the same (golden `tricylinder`: 12 faces, 24 edges, area
+     1405.8874518 against 24 (2 − √2) r² = 1405.8874503). Filling all 19 cells with remove tools
+     gives one solid of the union's volume (rel 1e-9) and deletes the three cylinders (golden
+     `three_cylinders_union`).
+  2. Met. Every cylinder radius +10 % (10 → 11 mm): the stored common cell matches cell 7 at
+     **d = 0.0814** (FAR 1.0), **ratio 0.131** (QUIET 0.25), so the fill stays `Ok` with no
+     warning, 6237.453995 mm³ against 8 (2 − √2) 11³ (rel 1.07e-9), centroid unchanged. Above the
+     thresholds: a 10 mm box inside a 100 mm box, its cell filled, the small box moved 5 mm stays
+     quiet; moved 30 mm the fill warns "Selected cell 1 matched cell 2 only loosely (distance
+     2.45); check the cells." and fills the moved box (1000 mm³).
+  3. Met. A 20 mm cube and a construction plane z = 10: the upper cell (4000 mm³, golden
+     `cube_upper_half`) follows the plane to z = 12 (3200 mm³); with the plane at z = 30 (above
+     the cube) the fill fails "invalid value for cells: … selected cell 1 (4000.000 mm³ at
+     (10.000, 10.000, 15.000)) no longer exists: its tools no longer enclose a region together;
+     check the cells to fill again" and its body is gone; back at z = 10 it computes again. Also:
+     planes alone, no checked cell and an axis as a tool fail with clear messages.
+  - Also: a cut of the upper cell from the cube keeps the cube's id (4000 mm³, 6 faces, golden
+    `cube_cut_upper`, no new body); remove tools with a new body deletes the cube and keeps the
+    plane; the cube's six faces (picked as faces) and the plane enclose 2 cells (8000 mm³ in
+    all); a 2 mm fillet on an edge of a filled cell resolves `Exact` after the cube is widened
+    20 → 24 mm (volume 24 · 20 · 10 − (4 − π) · 24, rel 1e-6). Unit tests: same-tool matching,
+    ambiguity, far and repeated matches, dialog round trips for every operation, check-box
+    rewrites, bad cell text, labels.
+  - In the app (`amg-ui`, `--features testing,occt`): the command shows its icon; two crossing
+    cylinders picked as tools list **5 cells in 200 ms** (4 arms of 6758.11 mm³ and the lens of
+    5333.33) as check boxes and at least 5 outline polylines; OK is disabled until the lens's
+    check box is clicked; the preview shows only the lens (16 r³ / 3, rel 1e-6; the tools removed);
+    OK adds one `solid.boundary_fill` (undo label "Boundary Fill"). Editing it lists the 5 cells
+    from the state before the fill with the lens checked; checking all and OK gives the union
+    2π r² · 60 − lens (rel 1e-6).
+- **Deviations.**
+  - `CellRef` gains `tools: Vec<u32>` (serde default, skipped when empty): volume, centroid and
+    bbox alone can't tell the region between three cylinders from the region between two of
+    them (same centroid; the 10 % edit test would quietly fill the bicylinder after a cylinder
+    moved away). A `CellRef` without tools is matched against every cell.
+  - Cell distance: `cbrt(volume)` instead of the volume as the §6.3 measure, plus the bbox term
+    (above). With the raw volume a 10 % dimension edit (≈ 33 % volume) gave `LowMargin`.
+  - Remove tools deletes tool bodies only (faces and planes stay; Fusion's tools are bodies).
+  - Face tools are used as they are (no "extend" option).
+  - No viewport click on a cell yet: cells are toggled in the list; hovering a row highlights
+    its outline.
+  - Editing recomputes the design up to the edited fill in the listing job with a fresh
+    geometry cache (correct, but a full recompute of the earlier features on large designs).
+  - `cargo fmt --all --check` still fails with os error 206 on this machine (as SOL-11 / SOL-13
+    noted); `cargo fmt -p amg-features -p amg-ui --check` and `rustfmt --check` over every
+    workspace `.rs` file are clean (the only rustfmt error is the existing `#[path]` lookup).
+- **Interface changes elsewhere** (additive): S11 the generic dialog's check list
+  (`feature_dialog::check_list`, `GenericFeatureTool::{check_items, check_flags, set_check,
+  check_list_busy}`) and the `SOLID_BOUNDARY_FILL` icon; S04 `amg_features::dialog::{CheckItem,
+  CheckListRegistration, ListItems, check_list}`. No `amg-brep`, `amg-doc` or dependency change.
+- **Leftovers.**
+  - Click a cell in the viewport to toggle it (needs a pick target per cell, e.g. ray
+    classification against the cells).
+  - Stored tool indices go stale when tools are reordered or removed in the dialog (the cells
+    must be checked again); tools could be keyed by reference instead.
+  - Reuse the document's cache when listing cells in edit mode.
+  - No bench: the vision sets no boundary-fill budget (listing 19 cells of three cylinders takes
+    ≈ 0.26 s in the debug test build).
+
 ## Interface changes
 
 ### 2026-11-30: UI-26 (lane D, S11) - additive change in `amg_features::dialog`
@@ -2622,3 +2734,19 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
   (were private); no behaviour change.
 - The Interfaces' `Continuity` (R-S04-9) is `amg_brep::Continuity` in `amg_brep::opts`, with
   the same variants.
+
+### 2026-12-01: SOL-14 (lane A) - boundary fill and dialog check lists
+- `amg_features::dialog` (S04-owned, consumed by S11): `CheckItem { label, outline, key }`,
+  `CheckListRegistration { kind, title, field, inputs, items, checked, set, none_checked }`
+  (inventory) and `check_list(kind)`. A kind may show a list of check boxes whose items come from
+  the model (listed in a job when `inputs` change), drawn in place of its storage `field`, with
+  outlines in the viewport; `solid.boundary_fill` registers its cells. Existing registrations need
+  no change. The generic dialog's support is S11's (Interface changes 2026-12-01, SOL-14).
+- New public items in `amg_features::solid` (S04-owned): `boundary_fill::{BoundaryFill, CellRef}`
+  as in the Interfaces (re-exported from `solid`) plus `BoundaryFill::{new, cells}` and the
+  `boundary_fill::cells` module (`Cell`, `CellMatch`, `CellMiss`, `enumerate`, `match_cell`,
+  `match_cells`, `cell_distance`, `solid_fingerprint`, `outline`). `CellRef` gains `tools`
+  (additive, serde default). Kind `solid.boundary_fill` (v1), tool and dialog registrations.
+  Reuses the crate-visible `split::{split_tool, SplitTool, tool_dependency}` and
+  `common::{follow, finish_naming, identity_result, with_job}` unchanged. No `amg-brep`, `amg-doc`
+  or dependency change.

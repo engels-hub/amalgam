@@ -615,6 +615,74 @@ pub fn guides(kind: &str) -> Option<&'static GuideRegistration> {
         .find(|g| g.kind == kind)
 }
 
+/// S04 addition (SOL-14): one row of a dialog's [`CheckListRegistration`] list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CheckItem {
+    /// Row text ("Cell 1 · 4686.29 mm³").
+    pub label: String,
+    /// What the item looks like in the viewport: polylines in world space, drawn while the
+    /// dialog is open (highlighted when checked or hovered in the list).
+    pub outline: Vec<Vec<amg_core::Point3>>,
+    /// The item's identity as the registration stores it (opaque to the dialog).
+    pub key: String,
+}
+
+/// The items of a [`CheckListRegistration`] for `values`, against the evaluated state `eval` of
+/// `design` (a feature placed in `context`; `editing` is the feature being edited).
+pub type ListItems = fn(
+    values: &FieldValues,
+    design: &Design,
+    eval: &Evaluated,
+    context: amg_doc::ComponentId,
+    editing: Option<amg_doc::FeatureId>,
+    job: &amg_jobs::JobCtx,
+) -> Result<Vec<CheckItem>, String>;
+
+/// S04 addition (SOL-14): a list of check boxes a dialog shows under its fields, whose items
+/// come from the model (Boundary Fill's cells). Listing may be slow (it runs kernel ops), so
+/// the dialog lists in a job, again whenever one of `inputs` changes; checking an item only
+/// rewrites the field values through `set`.
+pub struct CheckListRegistration {
+    /// Feature kind (`"solid.boundary_fill"`).
+    pub kind: &'static str,
+    /// Heading of the list (`"Cells"`).
+    pub title: &'static str,
+    /// The field that stores the checked items (shown as the list, in its place in the
+    /// schema; its value is the registration's business).
+    pub field: &'static str,
+    /// The fields the items depend on.
+    pub inputs: &'static [&'static str],
+    /// The items for `values`, against the evaluated state `eval` of `design` (a feature
+    /// placed in `context`; `editing` is the feature being edited, whose own result the list
+    /// must not see). `Err` is a message shown instead of the list.
+    pub items: ListItems,
+    /// Which items `values` check (one flag per item).
+    pub checked: fn(values: &FieldValues, items: &[CheckItem]) -> Vec<bool>,
+    /// Checks (`true`) or unchecks item `index` in `values`.
+    pub set: fn(values: &mut FieldValues, items: &[CheckItem], index: usize, on: bool),
+    /// OK stays disabled with this reason while nothing is checked.
+    pub none_checked: &'static str,
+}
+
+impl std::fmt::Debug for CheckListRegistration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CheckListRegistration")
+            .field("kind", &self.kind)
+            .field("title", &self.title)
+            .finish_non_exhaustive()
+    }
+}
+
+inventory::collect!(CheckListRegistration);
+
+/// The check-list registration of `kind`, if it has one.
+pub fn check_list(kind: &str) -> Option<&'static CheckListRegistration> {
+    crate::solid::link();
+    inventory::iter::<CheckListRegistration>
+        .into_iter()
+        .find(|g| g.kind == kind)
+}
+
 /// The dialog registration of `kind`.
 pub fn registration(kind: &str) -> Option<&'static DialogRegistration> {
     registrations().find(|r| r.kind == kind)
