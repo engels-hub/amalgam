@@ -3609,3 +3609,13 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
 - `browser::framework`: a construction whose geometry is the new `ConstructionGeom::Frame` (an
   `assembly.joint_origin`) is listed in the Construction folder with the default label
   "Joint Origin<n>" (one match arm; no other change).
+
+### 2026-12-01 - ASM-11 (lane E, S06 Joint / Joint Origin dialogs, joint glyphs) - additive
+- `icons::cmd::ASSEMBLY_SET` gains `ASSEMBLY_JOINT` ("assembly-joint") and
+  `ASSEMBLY_JOINT_ORIGIN` ("assembly-joint-origin"); both pictograms come from
+  `assets/icons/gen_cmd_icons.py`, which now also writes the seven joint-type glyphs
+  (`assets/icons/joint-*.svg`, registered by `amg-ui::assembly`, not commands). No other
+  framework change: the dialogs are hand-built tools, the glyphs are drawn by the assembly
+  document layer with existing RND-07 primitives.
+- Note for lane D: running the generator deletes `cmd/mesh-wall-thickness.svg`, which is not in
+  the script (restore it from git, or add it to the script).

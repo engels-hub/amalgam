@@ -280,6 +280,11 @@ icon("assembly-capture-position", COMP(3, 11, 9, RES),
 icon("assembly-revert-position", COMP(12, 9, 8, DASH), COMP(3, 13, 7, RES), P("M16 6a7 7 0 0 0-9.5 2", ""),
      head(9, 6.6, 6.5, 8, 2.2))
 icon("assembly-move", COMP(3, 13, 8, RES), cross_arrows(17, 7, 5, s=2))
+# ASM-11: Joint (two components held at one joint origin) and Joint Origin (a frame on a part).
+icon("assembly-joint", COMP(2, 14, 7, RES), COMP(14, 3, 7), circle(12, 12, 3.2), dot(12, 12, 1.3),
+     line(9.5, 14.5, 10, 14, THIN), line(14, 10, 14.5, 9.5, THIN))
+icon("assembly-joint-origin", COMP(2, 12, 9, RES), arrow(16, 11, 16, 3, s=2), arrow(16, 11, 22.5, 11, s=2),
+     circle(16, 11, 2.6), dot(16, 11, 1.1))
 
 # ============================ construct ===================================================
 # Base vocabulary: plane = filled parallelogram, axis = line with dash-dot, point = dot.
@@ -475,6 +480,19 @@ icon("sketch-intersection-curve", circle(12, 10, 7.5), plane(2, 18, 16, 5, 5, RE
 icon("sketch-project-to-surface", P("M2 18c6-5 14-5 20 0", RES), P("M7 15.6c3-1.5 7-1.5 10 0", 'stroke-width="2.5"'),
      P("M7 4h10", DASH), arrow(7, 4, 7, 13, s=1.8), arrow(17, 4, 17, 13, s=1.8))
 
+# ---- ASM-11 joint type glyphs (not commands): written to the parent folder as joint-*.svg --------
+JOINT_ICONS = {
+    "joint-rigid": poly([(3, 3), (14, 3), (14, 14), (3, 14)]) + poly([(10, 10), (21, 10), (21, 21), (10, 21)], RES)
+    + dot(12, 12, 1.8),
+    "joint-revolute": line(12, 2, 12, 22, 'stroke-dasharray="3 2"') + arc_arrow(12, 12, 8, 210, -40)
+    + dot(12, 12, 2),
+    "joint-slider": poly([(8, 8), (16, 8), (16, 16), (8, 16)], RES) + arrow(2.5, 12, 21.5, 12, s=2.4, both=True),
+    "joint-cylindrical": arrow(12, 2.5, 12, 21.5, s=2.4, both=True) + arc_arrow(12, 12, 7.5, 200, -20),
+    "joint-pin-slot": slot(5, 19, 12, 4.5) + circle(8.5, 12, 2.2, RES) + arrow(12.5, 12, 19, 12, s=2),
+    "joint-planar": plane(2, 19, 15, 10, 5, RES) + cross_arrows(12, 10.5, 5, s=2),
+    "joint-ball": circle(12, 12, 8.5) + ellipse(12, 12, 8.5, 3, DASH) + circle(12, 12, 2.5, RES),
+}
+
 os.makedirs(OUT, exist_ok=True)
 for old in os.listdir(OUT):
     if old.endswith(".svg"):
@@ -482,4 +500,8 @@ for old in os.listdir(OUT):
 for name, body in ICONS.items():
     with open(os.path.join(OUT, name + ".svg"), "w", newline="\n") as fh:
         fh.write(HEAD + body + "</svg>\n")
-print(len(ICONS), "icons")
+parent = os.path.dirname(os.path.abspath(OUT))
+for name, body in JOINT_ICONS.items():
+    with open(os.path.join(parent, name + ".svg"), "w", newline="\n") as fh:
+        fh.write(HEAD + body + "</svg>\n")
+print(len(ICONS), "icons,", len(JOINT_ICONS), "joint glyphs")

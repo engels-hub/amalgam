@@ -550,7 +550,7 @@ pub fn link() {}
 | ASM-02 | Ground, move/rotate occurrences: Move/Copy tool for occurrences (triad free move, point to point, numeric fields) ending in one `SetPendingPositions` (Direct mode: `SetOccurrenceTransforms`); Position panel (Capture Position, Revert); Capture / Revert / Cancel prompt registered as the S11 position guard and used by Joint Origin | ASM-10, ASM-13, UI-06 | P0 | Done | 1. Scripted triad drag of 12.5 mm along X and 90° about Z gives the exact pending transform (1e-12) in one undo entry. 2. A grounded occurrence cannot be moved (tool shows why). 3. Point to point puts a vertex on a vertex within 1e-9 mm. 4. Moving recomputes no feature in the moved component (counter). 5. With 100 occurrences on screen, UI frame time during the drag stays < 16 ms (tracing span). 6. Kittest: after a move the Position panel shows; Capture Position adds one timeline node and hides the panel; Revert puts the occurrence back (1e-12) and hides it. 7. Kittest: dragging the timeline marker or starting Joint Origin with a pending move shows the prompt; Cancel leaves design and pending unchanged, Revert and Capture do what their buttons say. |
 | ASM-03 | Joint origins, joint types and limits: `amg-doc::joints` data (`JointKind`, `JointEval`, `AsmItem`, `JointState`, `joint_values`, `snap_placement`), `FeatureOutput::assembly`, `ConstructionGeom::Frame`; `amg-features::assembly` `JointOrigin` + `origin_frame(_in)` + `keypoints` (snaps, x rule, align), features `assembly.joint` and `assembly.joint_origin` | ASM-01, DOC-06, CON-03 | P1 | Done | 1. On a box-with-hole + pin fixture, every `OriginAt` variant gives the expected frame within 1e-9 (table test, ≥ 14 cases incl. the x-rule fallback and flip/angle/offset). 2. For all 7 joint types, `joint_values` recovers the values of a constructed relative pose within 1e-12 and the note §5.2 rows are zero on it. 3. `snap_placement` puts the pin in the hole: axes coincide within 1e-9 mm. 4. Editing the hole position upstream moves the joint frame with it (DOC-06 naming); deleting the hole face gives the joint an `Error` naming the ref. 5. Moving an occurrence does not re-run joint features (counter). 6. Joint offsets are model parameters: editing one changes the frame. |
 | ASM-04 | Joint solver (3D), assembly stage of recompute and drag: residuals per note §5.2 with analytic Jacobians, LM with SE(3) retraction on `amg_sketch::solve::system`, decomposition (contexts, rigid clusters, connected components), limits active set, DOF, `AsmDiagnostic` → health, `Design::joint_states` (layered per ASM-13), seed from `Design::seed_transform`, `AsmDrag`, `test.joint` feature, golden mechanisms `tests/golden/asm/` | ASM-03, ASM-13, SK-03 | P1 | Todo | 1. 4-bar linkage drags correctly: scripted crank drag through 360° in 1° steps keeps the rocker within 1e-9 rad of the closed-form solution at every step with no branch flip; drag frame p95 < 2 ms. 2. Golden mechanisms 1–6 of note §10 pass. 3. Every residual's Jacobian matches finite differences (relative error < 1e-6) on 100 random poses. 4. 100 runs give bit-identical placements. 5. Budgets of note §9 (assembly stage rows) met in criterion. 6. An over-constrained loop reports `Overconstrained` on the later joint and leaves the earlier result in place. 7. With a pending move on a jointed occurrence, editing a joint offset re-solves from the pending seed (same branch) and keeps the move pending; Revert re-solves from the captured seed. |
-| ASM-11 | Joint tools UI: Joint dialog (type, two origin picks with keypoint hover snapping, align fields, limits tab, animate preview), Joint Origin dialog, edit joint, joint glyph overlay (RND-07) | ASM-03, ASM-02, UI-05, UI-06, RND-07 | P1 | Todo | 1. Kittest: pick the pin's circular edge, then the hole's → preview snaps; OK gives `AddFeature` + `SetOccurrenceTransforms` in one undo entry and leaves nothing pending. 2. Hover keypoints update within one frame. 3. Each joint shows one glyph at its origin with the type icon (overlay count test). 4. Editing a joint's type from revolute to slider keeps its origins. |
+| ASM-11 | Joint tools UI: Joint dialog (type, two origin picks with keypoint hover snapping, align fields, limits tab, animate preview), Joint Origin dialog, edit joint, joint glyph overlay (RND-07) | ASM-03, ASM-02, UI-05, UI-06, RND-07 | P1 | Review | 1. Kittest: pick the pin's circular edge, then the hole's → preview snaps; OK gives `AddFeature` + `SetOccurrenceTransforms` in one undo entry and leaves nothing pending. 2. Hover keypoints update within one frame. 3. Each joint shows one glyph at its origin with the type icon (overlay count test). 4. Editing a joint's type from revolute to slider keeps its origins. |
 | ASM-12 | Joint-aware drag in the viewport: drag tool on `AsmDrag`, rest value on release, limit/stop feedback, DOF arrows on glyphs, scene placement overlay during drag; release gives a pending move | ASM-04, ASM-11 | P1 | Todo | 1. Kittest on the 4-bar: dragging the coupler moves crank and rocker consistently (positions vs ASM-04 golden within 1e-9) and commits one `SetPendingPositions` undo entry holding every occurrence that moved and the joint states; Capture Position then stores the same values (1e-12); Revert restores the pre-drag placements. 2. A revolute with limits 0..90° stops at 90° and the status bar says why. 3. A joint with `rest` returns to it on release. 4. No recompute runs during the drag (counter); UI frame < 16 ms. |
 | ASM-05 | As-built joints, rigid groups: features `assembly.as_built_joint` (captured frame) and `assembly.rigid_group`, rigid-cluster substitution, dialogs | ASM-04, ASM-11 | P1 | Todo | 1. An as-built revolute between two occurrences changes no placement on creation (1e-12), then a drag rotates about the picked axis only. 2. A rigid group of 3 occurrences moves as one (relative transforms unchanged within 1e-12); `AsmStats::clusters` shows the substitution. 3. A rigid group that contradicts a rigid joint reports `Overconstrained`. |
 | ASM-06 | Motion links, drive joints, motion study: `assembly.motion_link`, link residual, Drive Joints tool, `motion::MotionStudy` ExtRecord, playback job, Motion Study panel with "use this frame" (pending move) | ASM-04, ASM-12 | P2 | Todo | 1. Gear pair linked 2:1 driven through 5 turns: phase error < 1e-9 rad. 2. Rack and pinion (revolute ↔ slider, 360° ↔ 2π·10 mm) tracks within 1e-9 mm. 3. Drive Joints sets 45° exactly and commits one `SetPendingPositions` undo entry; a motion-study "use this frame" does the same for that frame. 4. 4-bar motion study, 360 steps: playback job < 200 ms; frames equal the ASM-04 golden values. 5. A study survives save/load and undo. |
@@ -1020,6 +1020,95 @@ blocks > 16 ms):
   `-p amg-ui`: 529 passed, 2 skipped. `cargo clippy --workspace --all-targets -- -D warnings` and
   `cargo clippy -p amg-features --features occt --all-targets -- -D warnings` clean.
 
+### 2026-12-01 - ASM-11 (Joint / Joint Origin dialogs, edit joint, joint glyphs, lane E; status Review)
+- **Landed** (`crates/amg-ui/src/assembly/{joint, snap, glyphs}.rs`, additions to `mod.rs` and
+  `state.rs`; tests `crates/amg-ui/tests/assembly_joint.rs`):
+  - **Joint** (`assembly.joint`, `JointTool`; Solid tab Assemble group, S-key search). Fusion
+    layout: **Position** tab with *Component 1* (moves, the feature's `from`) and *Component 2*
+    (stays, `to`) snap selections, then *Angle*, *Offset X / Y / Z* (on Component 2's origin,
+    `to.align`) and *Flip* (Component 1's, `from.align.flip`); **Motion** tab with the seven
+    types as icon buttons (own pictograms `joint-*`), the rotation / slide axis and the pin-slot
+    slide axis; **Limits** tab with Minimum / Maximum / Rest (check box + expression) per value
+    of the type; **Animate / Stop**. Default type Rigid (Fusion). OK is disabled with the reason
+    (missing origin, origin outside the active component, same occurrence, bad expression,
+    min > max).
+  - **Snap picking** (`snap::SnapPicker`): the tools pick faces, edges, vertices and
+    construction geometry; the framework's hover answer becomes `keypoints(...)` in the same
+    `update` (recomputed only when the hovered entity changes) and the snapped keypoint is chosen
+    for the cursor: a point keypoint (vertex, edge start / middle / end, axis ends) within 10 pt
+    wins, else the centre (circle centre, face centre, axis middle), else the nearest. Keypoints
+    are drawn as points, the snapped one larger with its triad; picked origins show a ring and a
+    triad. A click picks again at the click position and moves on to the next selection.
+  - **Preview** without recompute: `snap_placement` of the moving side (values 0, or the
+    animation's) through a trial `SetOccurrenceTransforms` and `Placements::from_design`, shown
+    with `AppCx::set_placement_overlay` (held after OK until the evaluation catches up, as in
+    ASM-02). A grounded Component 1 with a free Component 2 snaps the other way.
+  - **OK** commits one `CommitBatch` "Joint": `AddFeature` (context = active component, origin
+    paths relative to it) + `SetOccurrenceTransforms` for the snap, so nothing stays pending for
+    the moved occurrence and no Position panel appears.
+  - **Edit joint** (timeline `EditAction::StartTool` for `assembly.joint`): loads type, axes,
+    origins, alignment (bound model parameters shown with their expressions) and limits; OK gives
+    "Edit Joint": `EditFeature` if the definition changed, `SetParamExpr` for changed bound
+    expressions, and the re-snap when the placement changes. Changing the type keeps both
+    origins; limits of values the new type lacks are dropped.
+  - **Joint Origin** (`assembly.joint_origin`, `JointOriginTool`): one snap selection + Angle,
+    Offsets, Flip; OK adds `assembly.joint_origin` in the active component; editable from the
+    timeline. It calls `guard_tool_start` (Capture / Revert / Cancel while moves are pending).
+  - **Joint glyphs** (`glyphs`): the assembly document layer draws one glyph per evaluated joint
+    (`Evaluated::asm_items`) at its "to" origin, recomputed per evaluated state: a dot plus a
+    type pictogram from RND-07 constant-size primitives (rigid: small ring; revolute: ring;
+    slider: double arrow; cylindrical: ring + arrows; pin-slot: ring + slide arrows; planar:
+    ring + in-plane arrows; ball: three rings). `AssemblyLayer::joint_glyphs()` lists them.
+  - Timeline name, icon and editor for `assembly.joint` ("Joint") and `assembly.joint_origin`.
+- **Deviations:**
+  - **Animate** drives the joint values directly through `snap_placement` (closed form, exact
+    for a joint between two occurrences); the ASM-04 solver is not on main yet. Values run over
+    the limits' range when both are set, else a full turn (angles) or ±20 mm (slides), 3 s per
+    cycle. With a grounded Component 1 the animation shows the snap only.
+  - The glyph is vector-drawn, not an icon sprite: RND-07 sprites need an image in the render
+    scene's atlas, which the `amg-ui` scene adapter does not expose; the dialog shows the same
+    pictograms as SVG icons. DOF arrows that follow drags stay with ASM-12.
+  - The Joint tool does not ask the position guard (Joint Origin does, as specified): a joint's
+    snap writes `SetOccurrenceTransforms` and clears that occurrence's pending move (§2).
+  - The alignment fields edit Component 2's angle / offsets and Component 1's flip; align values
+    stored on the other origin (files, scripts) are kept unchanged by the dialog.
+  - Hover snapping offers B-rep keypoints (and construction geometry); mesh triangles give none
+    (ASM-03 offers only planar face-group centres on meshes, and picking returns triangles).
+- **Leftovers:** a joint between sub-occurrences deeper than the context's children snaps the
+  context's child (as `snap_placement` does); Edit Joint re-snaps but does not re-solve other
+  joints (ASM-04); no Joint shortcut; the Motion tab's axis choice uses the origin's own axes.
+- **Tests** (`tests/assembly_joint.rs`: 10 default + 2 behind `occt`; 1 unit test in `glyphs`):
+  1. `occt::dw1_picking_the_pin_rim_then_the_hole_rim_snaps_and_commits_once` (B-rep plate
+     40×30×10 with a Ø12 hole, Ø12×20 pin; pointer hover + click on the pin's bottom rim, then on
+     the hole's top rim): both picks give `CircleCenter`; preview and committed pin: centre gap
+     0 mm, axis angle 0 rad (budget 1e-9); one undo entry "Joint" = [`AddFeature`,
+     `SetOccurrenceTransforms`], nothing pending, the joint evaluates and shows a glyph. Without a
+     kernel, `dw1_ok_adds_the_joint_and_the_snap_in_one_undo_entry_and_leaves_nothing_pending`
+     (origins at component origins, angle 30°, offset z 5 mm, B with a pending move first):
+     preview / committed error 1.8e-15, joint rows 1.8e-15 mm, B's pending move cleared, one
+     undo restores it.
+  2. `occt::dw2_hover_keypoints_follow_the_hover_within_one_frame`: 3 hover rounds (pin rim,
+     hole rim, pin rim): the tool's keypoints match the framework's hover in the frame the hover
+     answer arrives (lag 0, 0, 0 frames; 4 keypoints each; 1.1–1.6 ms per round incl. frames).
+  3. `dw3_each_joint_shows_one_glyph_at_its_origin_with_its_type`: revolute, slider (x axis),
+     ball: 3 glyphs with their types, frame error 0, 9 overlay primitives added to the view list
+     (= Σ per type); suppressing one / deleting one removes its glyph.
+  4. `dw4_editing_a_joint_from_revolute_to_slider_keeps_its_origins` (Motion tab and Slider
+     button by kittest clicks): one undo entry "Edit Joint" starting with `EditFeature`; `from`
+     and `to` equal the old ones exactly (incl. their parameters), the rotation limit is dropped,
+     health Ok.
+  Also: a grounded Component 1 snaps the other way; OK is disabled until both origins (the
+  dialog says why; tabs and type buttons present); editing an offset gives `SetParamExpr` +
+  re-snap (1e-12); animate with limits 0..90° (value error 1.1e-16 at phases 0, ¼, ½; real-time
+  play advances; Stop returns to the snap; Cancel adds nothing); Joint Origin create (frame
+  error 2.2e-16) and edit (`SetParamExpr`); Joint Origin asks first with a pending move;
+  timeline icons / editors.
+  `cargo nextest run -p amg-ui --features testing`: 558 passed, 2 skipped; with
+  `testing,occt`: 582 passed, 2 skipped (snapshots unchanged). `cargo clippy --workspace
+  --all-targets -- -D warnings` and `cargo clippy -p amg-ui --features testing,occt
+  --all-targets -- -D warnings` clean; `cargo fmt -p <crate> --check` clean for every crate
+  (`cargo fmt --all` hits the Windows command-line length limit in this checkout).
+
 ## Interface changes
 Changes this spec needs in S01 (lane E; the ASM-13 ones are copied to S01, 2026-11-10; to be copied into S01's Interface changes by the
 owning agent; all additive except where marked):
@@ -1062,6 +1151,9 @@ owning agent; all additive except where marked):
     `display_extent` shows a point marker at its origin), `construct::dialog` (`Accepts::fits`:
     a frame fits plane inputs), `sketch::project` (projects its origin point).
   - Lane D code (S11): `browser::framework` lists a frame construction as "Joint Origin".
+- **2026-12-01, ASM-11** (recorded in S11 Interface changes the same day): `icons::cmd::ASSEMBLY_SET`
+  gains `ASSEMBLY_JOINT` and `ASSEMBLY_JOINT_ORIGIN` (the generator `gen_cmd_icons.py` also writes
+  the seven `joint-*` type glyphs). No change to `amg-doc`, `amg-features` or `amg-render`.
 Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs".
 
 ### 2026-11-30 - UI-24 command icons (S11, lane D)

@@ -315,6 +315,8 @@ command_icons! {
         ASSEMBLY_COPY = "assembly-copy",
         ASSEMBLY_DELETE = "assembly-delete",
         ASSEMBLY_GROUND = "assembly-ground",
+        ASSEMBLY_JOINT = "assembly-joint",
+        ASSEMBLY_JOINT_ORIGIN = "assembly-joint-origin",
         ASSEMBLY_MOVE = "assembly-move",
         ASSEMBLY_NEW_COMPONENT = "assembly-new-component",
         ASSEMBLY_PASTE = "assembly-paste",

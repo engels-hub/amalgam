@@ -19,20 +19,30 @@
 //! - **Position panel and prompt** ([`position`], ASM-02): Capture Position / Revert while
 //!   moves are pending, and the Capture / Revert / Cancel prompt registered as the S11
 //!   position guard ([`crate::guard`]).
+//! - **Joint and Joint Origin** ([`joint`], ASM-11): Fusion's Joint dialog (snap picks with
+//!   keypoint hover snapping, alignment, type, limits, animate) and the Joint Origin dialog;
+//!   both also edit their timeline nodes. Every evaluated joint shows a glyph of its type at
+//!   its origin ([`glyphs`]).
 //!
 //! [`Document::set_active_component`]: amg_doc::Document::set_active_component
 
 mod actions;
 mod browser;
+pub mod glyphs;
+pub mod joint;
 pub mod moving;
 pub mod position;
+pub mod snap;
 mod state;
 
 use amg_doc::DesignMode;
 
 pub use actions::{selected_bodies, selected_occurrences};
+pub use glyphs::JointGlyph;
+pub use joint::{JOINT_CMD, JOINT_ORIGIN_CMD, JointOriginTool, JointTab, JointTool};
 pub use moving::{MOVE_CMD, MoveMode, MoveTool};
 pub use position::{PositionPanel, PositionPrompt, guard_tool_start, position_labels};
+pub use snap::{Snap, SnapPicker};
 pub use state::{AssemblyLayer, Clip, LAYER_ID, OutOfDateFn};
 
 use crate::app::{AppCx, CmdEnv};
@@ -69,6 +79,10 @@ pub mod cmd {
     pub const REVERT: CmdId = CmdId("assembly.revert_position");
     /// Move / Copy occurrences (ASM-02).
     pub const MOVE: CmdId = super::moving::MOVE_CMD;
+    /// Joint (ASM-11).
+    pub const JOINT: CmdId = super::joint::JOINT_CMD;
+    /// Joint Origin (ASM-11).
+    pub const JOINT_ORIGIN: CmdId = super::joint::JOINT_ORIGIN_CMD;
 
     /// The selection and browser commands of ASM-10 (Move and Revert are separate).
     pub const ALL: [CmdId; 9] = [
@@ -158,6 +172,13 @@ const ICONS: &[(IconId, &[u8])] = &[
     (icon_ids::COPY, svg!("copy")),
     (icon_ids::PASTE, svg!("clipboard")),
     (icon_ids::FROM_BODIES, svg!("box-multiple")),
+    (IconId("joint-rigid"), svg!("joint-rigid")),
+    (IconId("joint-revolute"), svg!("joint-revolute")),
+    (IconId("joint-slider"), svg!("joint-slider")),
+    (IconId("joint-cylindrical"), svg!("joint-cylindrical")),
+    (IconId("joint-pin-slot"), svg!("joint-pin-slot")),
+    (IconId("joint-planar"), svg!("joint-planar")),
+    (IconId("joint-ball"), svg!("joint-ball")),
 ];
 
 fn need(ok: bool, reason: &'static str) -> Enablement {
@@ -437,6 +458,58 @@ pub fn register(r: &mut Registrar<'_>) {
             ])
             .in_group(GroupId("design.solid.assemble"), 10),
     );
+    r.command(
+        CommandDef::new(
+            JOINT_CMD.0,
+            "Joint",
+            CmdAction::StartTool(joint::start_joint),
+        )
+        .with_icon(crate::icons::cmd::ASSEMBLY_JOINT)
+        .with_enabler(Enabler::When(joint::can_joint))
+        .with_tooltip("Join two components at snap points: type, alignment, limits, animate")
+        .with_keywords(&[
+            "assembly",
+            "component",
+            "joint",
+            "revolute",
+            "slider",
+            "rigid",
+            "mate",
+        ])
+        .in_group(GroupId("design.solid.assemble"), 20),
+    );
+    r.command(
+        CommandDef::new(
+            JOINT_ORIGIN_CMD.0,
+            "Joint Origin",
+            CmdAction::StartTool(joint::start_joint_origin),
+        )
+        .with_icon(crate::icons::cmd::ASSEMBLY_JOINT_ORIGIN)
+        .with_tooltip("A joint origin on geometry, for later joints")
+        .with_keywords(&["assembly", "component", "joint", "origin", "frame"])
+        .in_group(GroupId("design.solid.assemble"), 30),
+    );
+    for (kind, display_name, icon, start) in [
+        (
+            amg_features::assembly::JOINT_KIND,
+            "Joint",
+            crate::icons::cmd::ASSEMBLY_JOINT,
+            joint::start_joint as fn(&crate::tool::ToolInit<'_>) -> Box<dyn crate::tool::Tool>,
+        ),
+        (
+            amg_features::assembly::JOINT_ORIGIN_KIND,
+            "Joint Origin",
+            crate::icons::cmd::ASSEMBLY_JOINT_ORIGIN,
+            joint::start_joint_origin,
+        ),
+    ] {
+        r.feature_ui(FeatureUiInfo {
+            kind,
+            display_name,
+            icon,
+            edit: EditAction::StartTool(start),
+        });
+    }
     for (kind, display_name, icon) in [
         (
             amg_doc::positions::CAPTURE_POSITION_KIND,

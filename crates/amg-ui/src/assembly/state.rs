@@ -41,6 +41,9 @@ pub struct AssemblyLayer {
     /// The Move tool's preview stays shown until an evaluation after this revision arrives
     /// (`frames`: updates seen without a new revision, for a refused commit).
     held: Option<(Revision, u32)>,
+    /// The joint glyphs (ASM-11) and the evaluated state they were found in.
+    glyphs: Vec<super::glyphs::JointGlyph>,
+    glyphs_seen: Option<Arc<Evaluated>>,
 }
 
 impl Default for AssemblyLayer {
@@ -53,6 +56,8 @@ impl Default for AssemblyLayer {
             panel_open: Rc::new(Cell::new(false)),
             prompt_open: Rc::new(Cell::new(false)),
             held: None,
+            glyphs: Vec::new(),
+            glyphs_seen: None,
         }
     }
 }
@@ -78,6 +83,26 @@ impl AssemblyLayer {
     /// place while the placements are recomputed.
     pub(super) fn hold_overlay(&mut self, revision: Revision) {
         self.held = Some((revision, 0));
+    }
+
+    /// The glyph of every evaluated joint, as drawn (ASM-11).
+    pub fn joint_glyphs(&self) -> &[super::glyphs::JointGlyph] {
+        &self.glyphs
+    }
+
+    /// Refreshes the joint glyphs for the newest evaluated state and draws them.
+    fn draw_glyphs(&mut self, cx: &mut AppCx<'_>, out: &mut amg_render::OverlayList) {
+        let evaluated = &cx.doc_tab().document.evaluated();
+        if !self
+            .glyphs_seen
+            .as_ref()
+            .is_some_and(|e| Arc::ptr_eq(e, evaluated))
+        {
+            self.glyphs =
+                super::glyphs::joint_glyphs(evaluated.asm_items(), evaluated.placements());
+            self.glyphs_seen = Some(Arc::clone(evaluated));
+        }
+        super::glyphs::draw_glyphs(out, &self.glyphs);
     }
 
     /// The Position panel is open.
@@ -137,7 +162,8 @@ impl AssemblyLayer {
 }
 
 impl DocLayer for AssemblyLayer {
-    fn update(&mut self, cx: &mut AppCx<'_>, _out: &mut LayerOut<'_>) {
+    fn update(&mut self, cx: &mut AppCx<'_>, out: &mut LayerOut<'_>) {
+        self.draw_glyphs(cx, out.overlays);
         self.release_overlay(cx);
         self.open_panel(cx);
         let document = &cx.doc_tab().document;
