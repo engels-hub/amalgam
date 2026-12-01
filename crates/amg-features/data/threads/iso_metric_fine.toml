@@ -1,0 +1,882 @@
+# ISO metric screw threads, fine pitch series (S04 SOL-12, amg_features::solid::standards).
+#
+# Sources (facts from published standards and drill charts, not copied text):
+# - sizes and pitches: ISO 261 (first and second choice, M1.6 to M64; M2.2 is left out because
+#   ISO 273 gives it no clearance hole);
+# - minor_internal (D1), pitch_diameter (D2), minor_external (d3): the ISO 68-1 basic profile,
+#   D1 = d - 1.082532 P, D2 = d - 0.649519 P, d3 = d - 1.226869 P, to 3 decimals as ISO 724
+#   tabulates them (the SOL-12 test recomputes them);
+# - tap_drill: d - P, the ISO 2306 rule for fine pitches (all values are on the 0.05 mm drill series);
+# - clearance: ISO 273 clearance holes, fine / medium / coarse series (by nominal size);
+# - counterbore: [diameter, depth] for ISO 4762 socket head cap screws (DIN 974-1 series),
+#   countersink: [diameter, angle in degrees] for ISO 10642 countersunk screws (theoretical
+#   head diameter); dialog defaults only.
+
+[[row]]
+designation = "M1.6x0.2"
+nominal = 1.6
+pitch = 0.2
+minor_internal = 1.383
+pitch_diameter = 1.47
+minor_external = 1.355
+tap_drill = 1.4
+clearance = [1.7, 1.8, 2.0]
+counterbore = [3.5, 1.8]
+
+[[row]]
+designation = "M1.8x0.2"
+nominal = 1.8
+pitch = 0.2
+minor_internal = 1.583
+pitch_diameter = 1.67
+minor_external = 1.555
+tap_drill = 1.6
+clearance = [2.0, 2.1, 2.2]
+
+[[row]]
+designation = "M2x0.25"
+nominal = 2.0
+pitch = 0.25
+minor_internal = 1.729
+pitch_diameter = 1.838
+minor_external = 1.693
+tap_drill = 1.75
+clearance = [2.2, 2.4, 2.6]
+counterbore = [4.4, 2.3]
+
+[[row]]
+designation = "M2.5x0.35"
+nominal = 2.5
+pitch = 0.35
+minor_internal = 2.121
+pitch_diameter = 2.273
+minor_external = 2.071
+tap_drill = 2.15
+clearance = [2.7, 2.9, 3.1]
+counterbore = [5.5, 2.9]
+
+[[row]]
+designation = "M3x0.35"
+nominal = 3.0
+pitch = 0.35
+minor_internal = 2.621
+pitch_diameter = 2.773
+minor_external = 2.571
+tap_drill = 2.65
+clearance = [3.2, 3.4, 3.6]
+counterbore = [6.5, 3.4]
+countersink = [6.72, 90.0]
+
+[[row]]
+designation = "M3.5x0.35"
+nominal = 3.5
+pitch = 0.35
+minor_internal = 3.121
+pitch_diameter = 3.273
+minor_external = 3.071
+tap_drill = 3.15
+clearance = [3.7, 3.9, 4.2]
+
+[[row]]
+designation = "M4x0.5"
+nominal = 4.0
+pitch = 0.5
+minor_internal = 3.459
+pitch_diameter = 3.675
+minor_external = 3.387
+tap_drill = 3.5
+clearance = [4.3, 4.5, 4.8]
+counterbore = [8.0, 4.4]
+countersink = [8.96, 90.0]
+
+[[row]]
+designation = "M4.5x0.5"
+nominal = 4.5
+pitch = 0.5
+minor_internal = 3.959
+pitch_diameter = 4.175
+minor_external = 3.887
+tap_drill = 4.0
+clearance = [4.8, 5.0, 5.3]
+
+[[row]]
+designation = "M5x0.5"
+nominal = 5.0
+pitch = 0.5
+minor_internal = 4.459
+pitch_diameter = 4.675
+minor_external = 4.387
+tap_drill = 4.5
+clearance = [5.3, 5.5, 5.8]
+counterbore = [10.0, 5.4]
+countersink = [11.2, 90.0]
+
+[[row]]
+designation = "M6x0.75"
+nominal = 6.0
+pitch = 0.75
+minor_internal = 5.188
+pitch_diameter = 5.513
+minor_external = 5.08
+tap_drill = 5.25
+clearance = [6.4, 6.6, 7.0]
+counterbore = [11.0, 6.4]
+countersink = [13.44, 90.0]
+
+[[row]]
+designation = "M7x0.75"
+nominal = 7.0
+pitch = 0.75
+minor_internal = 6.188
+pitch_diameter = 6.513
+minor_external = 6.08
+tap_drill = 6.25
+clearance = [7.4, 7.6, 8.0]
+
+[[row]]
+designation = "M8x1"
+nominal = 8.0
+pitch = 1.0
+minor_internal = 6.917
+pitch_diameter = 7.35
+minor_external = 6.773
+tap_drill = 7.0
+clearance = [8.4, 9.0, 10.0]
+counterbore = [15.0, 8.6]
+countersink = [17.92, 90.0]
+
+[[row]]
+designation = "M8x0.75"
+nominal = 8.0
+pitch = 0.75
+minor_internal = 7.188
+pitch_diameter = 7.513
+minor_external = 7.08
+tap_drill = 7.25
+clearance = [8.4, 9.0, 10.0]
+counterbore = [15.0, 8.6]
+countersink = [17.92, 90.0]
+
+[[row]]
+designation = "M10x1.25"
+nominal = 10.0
+pitch = 1.25
+minor_internal = 8.647
+pitch_diameter = 9.188
+minor_external = 8.466
+tap_drill = 8.75
+clearance = [10.5, 11.0, 12.0]
+counterbore = [18.0, 10.6]
+countersink = [22.4, 90.0]
+
+[[row]]
+designation = "M10x1"
+nominal = 10.0
+pitch = 1.0
+minor_internal = 8.917
+pitch_diameter = 9.35
+minor_external = 8.773
+tap_drill = 9.0
+clearance = [10.5, 11.0, 12.0]
+counterbore = [18.0, 10.6]
+countersink = [22.4, 90.0]
+
+[[row]]
+designation = "M10x0.75"
+nominal = 10.0
+pitch = 0.75
+minor_internal = 9.188
+pitch_diameter = 9.513
+minor_external = 9.08
+tap_drill = 9.25
+clearance = [10.5, 11.0, 12.0]
+counterbore = [18.0, 10.6]
+countersink = [22.4, 90.0]
+
+[[row]]
+designation = "M12x1.5"
+nominal = 12.0
+pitch = 1.5
+minor_internal = 10.376
+pitch_diameter = 11.026
+minor_external = 10.16
+tap_drill = 10.5
+clearance = [13.0, 13.5, 14.5]
+counterbore = [20.0, 12.6]
+countersink = [26.88, 90.0]
+
+[[row]]
+designation = "M12x1.25"
+nominal = 12.0
+pitch = 1.25
+minor_internal = 10.647
+pitch_diameter = 11.188
+minor_external = 10.466
+tap_drill = 10.75
+clearance = [13.0, 13.5, 14.5]
+counterbore = [20.0, 12.6]
+countersink = [26.88, 90.0]
+
+[[row]]
+designation = "M12x1"
+nominal = 12.0
+pitch = 1.0
+minor_internal = 10.917
+pitch_diameter = 11.35
+minor_external = 10.773
+tap_drill = 11.0
+clearance = [13.0, 13.5, 14.5]
+counterbore = [20.0, 12.6]
+countersink = [26.88, 90.0]
+
+[[row]]
+designation = "M14x1.5"
+nominal = 14.0
+pitch = 1.5
+minor_internal = 12.376
+pitch_diameter = 13.026
+minor_external = 12.16
+tap_drill = 12.5
+clearance = [15.0, 15.5, 16.5]
+counterbore = [24.0, 14.6]
+countersink = [30.8, 90.0]
+
+[[row]]
+designation = "M14x1.25"
+nominal = 14.0
+pitch = 1.25
+minor_internal = 12.647
+pitch_diameter = 13.188
+minor_external = 12.466
+tap_drill = 12.75
+clearance = [15.0, 15.5, 16.5]
+counterbore = [24.0, 14.6]
+countersink = [30.8, 90.0]
+
+[[row]]
+designation = "M14x1"
+nominal = 14.0
+pitch = 1.0
+minor_internal = 12.917
+pitch_diameter = 13.35
+minor_external = 12.773
+tap_drill = 13.0
+clearance = [15.0, 15.5, 16.5]
+counterbore = [24.0, 14.6]
+countersink = [30.8, 90.0]
+
+[[row]]
+designation = "M16x1.5"
+nominal = 16.0
+pitch = 1.5
+minor_internal = 14.376
+pitch_diameter = 15.026
+minor_external = 14.16
+tap_drill = 14.5
+clearance = [17.0, 17.5, 18.5]
+counterbore = [26.0, 16.6]
+countersink = [33.6, 90.0]
+
+[[row]]
+designation = "M16x1"
+nominal = 16.0
+pitch = 1.0
+minor_internal = 14.917
+pitch_diameter = 15.35
+minor_external = 14.773
+tap_drill = 15.0
+clearance = [17.0, 17.5, 18.5]
+counterbore = [26.0, 16.6]
+countersink = [33.6, 90.0]
+
+[[row]]
+designation = "M18x2"
+nominal = 18.0
+pitch = 2.0
+minor_internal = 15.835
+pitch_diameter = 16.701
+minor_external = 15.546
+tap_drill = 16.0
+clearance = [19.0, 20.0, 21.0]
+
+[[row]]
+designation = "M18x1.5"
+nominal = 18.0
+pitch = 1.5
+minor_internal = 16.376
+pitch_diameter = 17.026
+minor_external = 16.16
+tap_drill = 16.5
+clearance = [19.0, 20.0, 21.0]
+
+[[row]]
+designation = "M18x1"
+nominal = 18.0
+pitch = 1.0
+minor_internal = 16.917
+pitch_diameter = 17.35
+minor_external = 16.773
+tap_drill = 17.0
+clearance = [19.0, 20.0, 21.0]
+
+[[row]]
+designation = "M20x2"
+nominal = 20.0
+pitch = 2.0
+minor_internal = 17.835
+pitch_diameter = 18.701
+minor_external = 17.546
+tap_drill = 18.0
+clearance = [21.0, 22.0, 24.0]
+counterbore = [33.0, 20.6]
+countersink = [40.32, 90.0]
+
+[[row]]
+designation = "M20x1.5"
+nominal = 20.0
+pitch = 1.5
+minor_internal = 18.376
+pitch_diameter = 19.026
+minor_external = 18.16
+tap_drill = 18.5
+clearance = [21.0, 22.0, 24.0]
+counterbore = [33.0, 20.6]
+countersink = [40.32, 90.0]
+
+[[row]]
+designation = "M20x1"
+nominal = 20.0
+pitch = 1.0
+minor_internal = 18.917
+pitch_diameter = 19.35
+minor_external = 18.773
+tap_drill = 19.0
+clearance = [21.0, 22.0, 24.0]
+counterbore = [33.0, 20.6]
+countersink = [40.32, 90.0]
+
+[[row]]
+designation = "M22x2"
+nominal = 22.0
+pitch = 2.0
+minor_internal = 19.835
+pitch_diameter = 20.701
+minor_external = 19.546
+tap_drill = 20.0
+clearance = [23.0, 24.0, 26.0]
+
+[[row]]
+designation = "M22x1.5"
+nominal = 22.0
+pitch = 1.5
+minor_internal = 20.376
+pitch_diameter = 21.026
+minor_external = 20.16
+tap_drill = 20.5
+clearance = [23.0, 24.0, 26.0]
+
+[[row]]
+designation = "M22x1"
+nominal = 22.0
+pitch = 1.0
+minor_internal = 20.917
+pitch_diameter = 21.35
+minor_external = 20.773
+tap_drill = 21.0
+clearance = [23.0, 24.0, 26.0]
+
+[[row]]
+designation = "M24x2"
+nominal = 24.0
+pitch = 2.0
+minor_internal = 21.835
+pitch_diameter = 22.701
+minor_external = 21.546
+tap_drill = 22.0
+clearance = [25.0, 26.0, 28.0]
+counterbore = [40.0, 24.8]
+
+[[row]]
+designation = "M24x1.5"
+nominal = 24.0
+pitch = 1.5
+minor_internal = 22.376
+pitch_diameter = 23.026
+minor_external = 22.16
+tap_drill = 22.5
+clearance = [25.0, 26.0, 28.0]
+counterbore = [40.0, 24.8]
+
+[[row]]
+designation = "M24x1"
+nominal = 24.0
+pitch = 1.0
+minor_internal = 22.917
+pitch_diameter = 23.35
+minor_external = 22.773
+tap_drill = 23.0
+clearance = [25.0, 26.0, 28.0]
+counterbore = [40.0, 24.8]
+
+[[row]]
+designation = "M27x2"
+nominal = 27.0
+pitch = 2.0
+minor_internal = 24.835
+pitch_diameter = 25.701
+minor_external = 24.546
+tap_drill = 25.0
+clearance = [28.0, 30.0, 32.0]
+
+[[row]]
+designation = "M27x1.5"
+nominal = 27.0
+pitch = 1.5
+minor_internal = 25.376
+pitch_diameter = 26.026
+minor_external = 25.16
+tap_drill = 25.5
+clearance = [28.0, 30.0, 32.0]
+
+[[row]]
+designation = "M27x1"
+nominal = 27.0
+pitch = 1.0
+minor_internal = 25.917
+pitch_diameter = 26.35
+minor_external = 25.773
+tap_drill = 26.0
+clearance = [28.0, 30.0, 32.0]
+
+[[row]]
+designation = "M30x3"
+nominal = 30.0
+pitch = 3.0
+minor_internal = 26.752
+pitch_diameter = 28.051
+minor_external = 26.319
+tap_drill = 27.0
+clearance = [31.0, 33.0, 35.0]
+counterbore = [50.0, 30.8]
+
+[[row]]
+designation = "M30x2"
+nominal = 30.0
+pitch = 2.0
+minor_internal = 27.835
+pitch_diameter = 28.701
+minor_external = 27.546
+tap_drill = 28.0
+clearance = [31.0, 33.0, 35.0]
+counterbore = [50.0, 30.8]
+
+[[row]]
+designation = "M30x1.5"
+nominal = 30.0
+pitch = 1.5
+minor_internal = 28.376
+pitch_diameter = 29.026
+minor_external = 28.16
+tap_drill = 28.5
+clearance = [31.0, 33.0, 35.0]
+counterbore = [50.0, 30.8]
+
+[[row]]
+designation = "M30x1"
+nominal = 30.0
+pitch = 1.0
+minor_internal = 28.917
+pitch_diameter = 29.35
+minor_external = 28.773
+tap_drill = 29.0
+clearance = [31.0, 33.0, 35.0]
+counterbore = [50.0, 30.8]
+
+[[row]]
+designation = "M33x3"
+nominal = 33.0
+pitch = 3.0
+minor_internal = 29.752
+pitch_diameter = 31.051
+minor_external = 29.319
+tap_drill = 30.0
+clearance = [34.0, 36.0, 38.0]
+
+[[row]]
+designation = "M33x2"
+nominal = 33.0
+pitch = 2.0
+minor_internal = 30.835
+pitch_diameter = 31.701
+minor_external = 30.546
+tap_drill = 31.0
+clearance = [34.0, 36.0, 38.0]
+
+[[row]]
+designation = "M33x1.5"
+nominal = 33.0
+pitch = 1.5
+minor_internal = 31.376
+pitch_diameter = 32.026
+minor_external = 31.16
+tap_drill = 31.5
+clearance = [34.0, 36.0, 38.0]
+
+[[row]]
+designation = "M36x3"
+nominal = 36.0
+pitch = 3.0
+minor_internal = 32.752
+pitch_diameter = 34.051
+minor_external = 32.319
+tap_drill = 33.0
+clearance = [37.0, 39.0, 42.0]
+counterbore = [58.0, 37.0]
+
+[[row]]
+designation = "M36x2"
+nominal = 36.0
+pitch = 2.0
+minor_internal = 33.835
+pitch_diameter = 34.701
+minor_external = 33.546
+tap_drill = 34.0
+clearance = [37.0, 39.0, 42.0]
+counterbore = [58.0, 37.0]
+
+[[row]]
+designation = "M36x1.5"
+nominal = 36.0
+pitch = 1.5
+minor_internal = 34.376
+pitch_diameter = 35.026
+minor_external = 34.16
+tap_drill = 34.5
+clearance = [37.0, 39.0, 42.0]
+counterbore = [58.0, 37.0]
+
+[[row]]
+designation = "M39x3"
+nominal = 39.0
+pitch = 3.0
+minor_internal = 35.752
+pitch_diameter = 37.051
+minor_external = 35.319
+tap_drill = 36.0
+clearance = [40.0, 42.0, 45.0]
+
+[[row]]
+designation = "M39x2"
+nominal = 39.0
+pitch = 2.0
+minor_internal = 36.835
+pitch_diameter = 37.701
+minor_external = 36.546
+tap_drill = 37.0
+clearance = [40.0, 42.0, 45.0]
+
+[[row]]
+designation = "M39x1.5"
+nominal = 39.0
+pitch = 1.5
+minor_internal = 37.376
+pitch_diameter = 38.026
+minor_external = 37.16
+tap_drill = 37.5
+clearance = [40.0, 42.0, 45.0]
+
+[[row]]
+designation = "M42x4"
+nominal = 42.0
+pitch = 4.0
+minor_internal = 37.67
+pitch_diameter = 39.402
+minor_external = 37.093
+tap_drill = 38.0
+clearance = [43.0, 45.0, 48.0]
+counterbore = [69.0, 43.0]
+
+[[row]]
+designation = "M42x3"
+nominal = 42.0
+pitch = 3.0
+minor_internal = 38.752
+pitch_diameter = 40.051
+minor_external = 38.319
+tap_drill = 39.0
+clearance = [43.0, 45.0, 48.0]
+counterbore = [69.0, 43.0]
+
+[[row]]
+designation = "M42x2"
+nominal = 42.0
+pitch = 2.0
+minor_internal = 39.835
+pitch_diameter = 40.701
+minor_external = 39.546
+tap_drill = 40.0
+clearance = [43.0, 45.0, 48.0]
+counterbore = [69.0, 43.0]
+
+[[row]]
+designation = "M42x1.5"
+nominal = 42.0
+pitch = 1.5
+minor_internal = 40.376
+pitch_diameter = 41.026
+minor_external = 40.16
+tap_drill = 40.5
+clearance = [43.0, 45.0, 48.0]
+counterbore = [69.0, 43.0]
+
+[[row]]
+designation = "M45x4"
+nominal = 45.0
+pitch = 4.0
+minor_internal = 40.67
+pitch_diameter = 42.402
+minor_external = 40.093
+tap_drill = 41.0
+clearance = [46.0, 48.0, 52.0]
+
+[[row]]
+designation = "M45x3"
+nominal = 45.0
+pitch = 3.0
+minor_internal = 41.752
+pitch_diameter = 43.051
+minor_external = 41.319
+tap_drill = 42.0
+clearance = [46.0, 48.0, 52.0]
+
+[[row]]
+designation = "M45x2"
+nominal = 45.0
+pitch = 2.0
+minor_internal = 42.835
+pitch_diameter = 43.701
+minor_external = 42.546
+tap_drill = 43.0
+clearance = [46.0, 48.0, 52.0]
+
+[[row]]
+designation = "M45x1.5"
+nominal = 45.0
+pitch = 1.5
+minor_internal = 43.376
+pitch_diameter = 44.026
+minor_external = 43.16
+tap_drill = 43.5
+clearance = [46.0, 48.0, 52.0]
+
+[[row]]
+designation = "M48x4"
+nominal = 48.0
+pitch = 4.0
+minor_internal = 43.67
+pitch_diameter = 45.402
+minor_external = 43.093
+tap_drill = 44.0
+clearance = [50.0, 52.0, 56.0]
+counterbore = [78.0, 49.0]
+
+[[row]]
+designation = "M48x3"
+nominal = 48.0
+pitch = 3.0
+minor_internal = 44.752
+pitch_diameter = 46.051
+minor_external = 44.319
+tap_drill = 45.0
+clearance = [50.0, 52.0, 56.0]
+counterbore = [78.0, 49.0]
+
+[[row]]
+designation = "M48x2"
+nominal = 48.0
+pitch = 2.0
+minor_internal = 45.835
+pitch_diameter = 46.701
+minor_external = 45.546
+tap_drill = 46.0
+clearance = [50.0, 52.0, 56.0]
+counterbore = [78.0, 49.0]
+
+[[row]]
+designation = "M48x1.5"
+nominal = 48.0
+pitch = 1.5
+minor_internal = 46.376
+pitch_diameter = 47.026
+minor_external = 46.16
+tap_drill = 46.5
+clearance = [50.0, 52.0, 56.0]
+counterbore = [78.0, 49.0]
+
+[[row]]
+designation = "M52x4"
+nominal = 52.0
+pitch = 4.0
+minor_internal = 47.67
+pitch_diameter = 49.402
+minor_external = 47.093
+tap_drill = 48.0
+clearance = [54.0, 56.0, 62.0]
+
+[[row]]
+designation = "M52x3"
+nominal = 52.0
+pitch = 3.0
+minor_internal = 48.752
+pitch_diameter = 50.051
+minor_external = 48.319
+tap_drill = 49.0
+clearance = [54.0, 56.0, 62.0]
+
+[[row]]
+designation = "M52x2"
+nominal = 52.0
+pitch = 2.0
+minor_internal = 49.835
+pitch_diameter = 50.701
+minor_external = 49.546
+tap_drill = 50.0
+clearance = [54.0, 56.0, 62.0]
+
+[[row]]
+designation = "M52x1.5"
+nominal = 52.0
+pitch = 1.5
+minor_internal = 50.376
+pitch_diameter = 51.026
+minor_external = 50.16
+tap_drill = 50.5
+clearance = [54.0, 56.0, 62.0]
+
+[[row]]
+designation = "M56x4"
+nominal = 56.0
+pitch = 4.0
+minor_internal = 51.67
+pitch_diameter = 53.402
+minor_external = 51.093
+tap_drill = 52.0
+clearance = [58.0, 62.0, 66.0]
+counterbore = [93.0, 57.0]
+
+[[row]]
+designation = "M56x3"
+nominal = 56.0
+pitch = 3.0
+minor_internal = 52.752
+pitch_diameter = 54.051
+minor_external = 52.319
+tap_drill = 53.0
+clearance = [58.0, 62.0, 66.0]
+counterbore = [93.0, 57.0]
+
+[[row]]
+designation = "M56x2"
+nominal = 56.0
+pitch = 2.0
+minor_internal = 53.835
+pitch_diameter = 54.701
+minor_external = 53.546
+tap_drill = 54.0
+clearance = [58.0, 62.0, 66.0]
+counterbore = [93.0, 57.0]
+
+[[row]]
+designation = "M56x1.5"
+nominal = 56.0
+pitch = 1.5
+minor_internal = 54.376
+pitch_diameter = 55.026
+minor_external = 54.16
+tap_drill = 54.5
+clearance = [58.0, 62.0, 66.0]
+counterbore = [93.0, 57.0]
+
+[[row]]
+designation = "M60x4"
+nominal = 60.0
+pitch = 4.0
+minor_internal = 55.67
+pitch_diameter = 57.402
+minor_external = 55.093
+tap_drill = 56.0
+clearance = [62.0, 66.0, 70.0]
+
+[[row]]
+designation = "M60x3"
+nominal = 60.0
+pitch = 3.0
+minor_internal = 56.752
+pitch_diameter = 58.051
+minor_external = 56.319
+tap_drill = 57.0
+clearance = [62.0, 66.0, 70.0]
+
+[[row]]
+designation = "M60x2"
+nominal = 60.0
+pitch = 2.0
+minor_internal = 57.835
+pitch_diameter = 58.701
+minor_external = 57.546
+tap_drill = 58.0
+clearance = [62.0, 66.0, 70.0]
+
+[[row]]
+designation = "M60x1.5"
+nominal = 60.0
+pitch = 1.5
+minor_internal = 58.376
+pitch_diameter = 59.026
+minor_external = 58.16
+tap_drill = 58.5
+clearance = [62.0, 66.0, 70.0]
+
+[[row]]
+designation = "M64x4"
+nominal = 64.0
+pitch = 4.0
+minor_internal = 59.67
+pitch_diameter = 61.402
+minor_external = 59.093
+tap_drill = 60.0
+clearance = [66.0, 70.0, 74.0]
+counterbore = [106.0, 65.0]
+
+[[row]]
+designation = "M64x3"
+nominal = 64.0
+pitch = 3.0
+minor_internal = 60.752
+pitch_diameter = 62.051
+minor_external = 60.319
+tap_drill = 61.0
+clearance = [66.0, 70.0, 74.0]
+counterbore = [106.0, 65.0]
+
+[[row]]
+designation = "M64x2"
+nominal = 64.0
+pitch = 2.0
+minor_internal = 61.835
+pitch_diameter = 62.701
+minor_external = 61.546
+tap_drill = 62.0
+clearance = [66.0, 70.0, 74.0]
+counterbore = [106.0, 65.0]
+
+[[row]]
+designation = "M64x1.5"
+nominal = 64.0
+pitch = 1.5
+minor_internal = 62.376
+pitch_diameter = 63.026
+minor_external = 62.16
+tap_drill = 62.5
+clearance = [66.0, 70.0, 74.0]
+counterbore = [106.0, 65.0]

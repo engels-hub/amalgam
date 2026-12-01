@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol12_distance_csink_clearance_118 (S04 SOL-12). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000000001
+
+[metrics]
+volume = 31472.11904923898
+area = 6586.727074201468
+faces = 9
+edges = 19
+vertices = 12
+bbox_min = [0.0, 0.0, 0.0]
+bbox_max = [40.0, 40.0, 20.0]

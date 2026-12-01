@@ -680,7 +680,7 @@ note §5.2 checked by at least one edit-and-resolve test per feature.
 | SOL-09 | Move/copy (free, translate, rotate, point-to-point), align, offset face (R-S04-5), replace face, delete face (heal / remove), press-pull dispatch | SOL-01, BREP-07, BREP-16, CON-03 | P0 | Done | 1. Move keeps names: a fillet ref on a moved body resolves `Exact`; a copy is a new body named `instanced(self, slot)`. 2. Align face-to-face makes the faces coplanar within 1e-9 mm. 3. Offset of a box top by +2 mm changes the height by 2 within 1e-9; a cylinder face +1 mm changes the radius by 1 within 1e-9. 4. Replace face onto an offset plane matches the analytic volume. 5. Delete of a fillet face with heal gives the pre-fillet volume within 1e-6; without heal gives an open body with the expected free edges. 6. `dispatch` maps a face, an edge and a profile selection to `solid.offset_face`, `solid.fillet` and `solid.extrude`. |
 | SOL-10 | Sweep: path (chain), guide rail (none/scale/stretch), guide surface (R-S04-7), distance, taper, twist, orientation | SOL-01, BREP-15, CON-03 | P1 | Done | 1. Circle swept along a line and along an arc within 1e-6 of the analytic volume; along a 3D spline within 0.1 % of the reference. 2. Twist 90° and taper 5° match reference volumes within 1e-4 relative. 3. Guide-rail scale vs stretch give the reference volumes; a guide-surface sweep stays normal to the surface (sampled angle < 0.1°). 4. Distance 0.5 gives half the length (volume within 1e-6). 5. A self-intersecting sweep fails with a clean error. 6. Lateral faces of a multi-edge path have the naming-note names (`Split{self, i, m}` or spine tags). |
 | SOL-11 | Loft feature + dialog (profiles, rails, centerline, end conditions, point mapping) on the S20 loft builder (`robust::loft::build`), not raw `ThruSections`; live correspondence lines from `loft::prepare`; `LoftDiagnostics` in the dialog | SOL-01, KH-08, KH-18, SK-06 | P1 | Done | 1. ≥ 98 % success on the loft corpus (KH-05) driven through `solid.loft` (matches KH-18 Done-when 1). 2. Preview uses `RetryPolicy::interactive()`; correspondence lines come from `prepare` in < 20 ms on corpus median. 3. Warnings (`HighTwist`, `CrossingCorrespondence`) appear as feature warnings. 4. TNP-X4 meets its `expect`. |
-| SOL-12 | Hole: placements (sketch points, on face with two edge distances, at point), types (simple, counterbore, countersink), tap types (simple, clearance, tapped, taper tapped), drill point, extents; ISO metric coarse + fine table (`standards`); cosmetic threads (`cosmetic_threads`) and modeled tapped threads via the BREP-11 helper | SOL-02, BREP-11 | P1 | Todo | 1. Golden cases for every hole type × {simple, clearance, tapped} × {flat, 118°}, on distance, to-object and all extents, within 1e-9 relative (analytic). 2. Holes at 3 sketch points; deleting point 1 keeps the names of the others (TNP-X5 meets its `expect`). 3. The ISO metric table covers ISO 261 M1.6–M64 coarse and fine; the test recomputes D1, D2, d3 from ISO 68-1 within 1e-3 mm and checks tap drills and ISO 273 clearances against the source table. 4. A modeled M6 tapped hole is valid and its minor diameter measures 4.917 ± 1e-3 mm. 5. `cosmetic_threads` lists a tapped hole with its size and length. 6. `clearance` = 0.2 on an M6 clearance hole and a modeled thread enlarges the hole radius / thread diameters by exactly 0.2 mm (measured); a parameter-driven `clearance` recomputes; default 0 reproduces pure ISO values (QUESTIONS #53). |
+| SOL-12 | Hole: placements (sketch points, on face with two edge distances, at point), types (simple, counterbore, countersink), tap types (simple, clearance, tapped, taper tapped), drill point, extents; ISO metric coarse + fine table (`standards`); cosmetic threads (`cosmetic_threads`) and modeled tapped threads via the BREP-11 helper | SOL-02, BREP-11 | P1 | Review | 1. Golden cases for every hole type × {simple, clearance, tapped} × {flat, 118°}, on distance, to-object and all extents, within 1e-9 relative (analytic). 2. Holes at 3 sketch points; deleting point 1 keeps the names of the others (TNP-X5 meets its `expect`). 3. The ISO metric table covers ISO 261 M1.6–M64 coarse and fine; the test recomputes D1, D2, d3 from ISO 68-1 within 1e-3 mm and checks tap drills and ISO 273 clearances against the source table. 4. A modeled M6 tapped hole is valid and its minor diameter measures 4.917 ± 1e-3 mm. 5. `cosmetic_threads` lists a tapped hole with its size and length. 6. `clearance` = 0.2 on an M6 clearance hole and a modeled thread enlarges the hole radius / thread diameters by exactly 0.2 mm (measured); a parameter-driven `clearance` recomputes; default 0 reproduces pure ISO values (QUESTIONS #53). |
 | SOL-13 | Rib and web: open sketch curves, thickness and side, depth to next or distance, normal-to-sketch and parallel-to-sketch modes (parallel: lines only), curve ends extended to the body | SOL-18, CON-03 | P1 | Done | 1. A straight rib between two walls of a U-channel fills to the floor (to next): analytic volume within 1e-9. 2. A curved rib in normal mode, 2 mm thick, matches the reference within 1e-6. 3. A web of 3 crossing lines gives one fused body with the expected face count. 4. Parallel mode with an arc fails with a clear `Invalid` error. |
 | SOL-14 | Boundary fill: tools (bodies, planes, faces), cell enumeration (`split` of all tools), cell selection by fingerprint (`CellRef`), `OpTarget`, remove tools | SOL-07 | P1 | Done | 1. Three intersecting cylinders give the expected cell count; filling the common cell gives the analytic Steinmetz volume within 1e-6. 2. A cell selection survives a 10 % tool dimension edit (fingerprint match, warning only above the naming thresholds). 3. A cell that no longer exists gives a clear error. |
 | SOL-15 | Rule fillet (rule-based edge selection: all edges, between faces/features, rules for concave/convex) | SOL-05 | P2 | Todo | Refine before Phase 5: rule set, its naming (edges re-derived per recompute), and Done-when. |
@@ -2702,6 +2702,110 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
   - No bench: the vision sets no boundary-fill budget (listing 19 cells of three cylinders takes
     ≈ 0.26 s in the debug test build).
 
+### 2026-12-01 - SOL-12 hole feature, ISO metric table and dialog (lane A)
+**Landed.**
+- `amg_features::solid::standards` (`solid/standards.rs`): `ThreadStandard` (+ `label`),
+  `ThreadSize` (+ `ThreadSize::iso(designation)`, class `6H`), `ThreadRow`, `rows`, `lookup`,
+  `iso68_derived`, `INTERNAL_CLASSES` (4H, 5H, 6H, 7H, 6G). Data in
+  `crates/amg-features/data/threads/iso_metric_{coarse,fine}.toml` (32 coarse, 80 fine rows;
+  sources in the file headers), embedded and parsed once. ISO 261 first + second choice M1.6–M64;
+  **M2.2 is left out** (ISO 273 gives it no clearance hole). D1/D2/d3 are the ISO 68-1 formulas to
+  3 decimals (as ISO 724 tabulates them). Coarse tap drills from the ISO 2306 / DIN 336 6H chart
+  (M8 6.8, M12 10.2, …), fine tap drills `d − P`. ISO 273 fine/medium/coarse clearance holes.
+  Counterbore defaults (DIN 974-1 for ISO 4762) and countersink defaults (ISO 10642 theoretical
+  head Ø, 90°) feed the dialog only. UNC/UNF return an empty table until SOL-25.
+- `solid.hole` (`solid/hole/{mod,build,dialog}.rs`, kind v1, tool and dialog registrations): the
+  Interfaces' `Hole`, `HolePlacement`, `HoleType`, `Fit` (+ `column`), `TapType` (+ `size`),
+  `DrillPoint` (default 118°), plus `Hole::simple`, `cosmetic_threads`, `CosmeticThread`.
+  - **Placement.** Sketch points: drilled against the sketch normal (a sketch on a top face drills
+    down; `flip` drills the other way); a point that no longer exists drops its hole with a
+    warning. On face: the two straight edges projected onto the planar face, offset by their
+    distances towards the face's box centre and intersected (parallel edges → `Invalid`); drilled
+    against the face normal. At point: a vertex, sketch point or construction point; the direction
+    from an axis or straight edge (along it) or a plane or planar face (against its normal);
+    `None` = against the sketch normal (or the vertex's context plane), else `Invalid` "select a
+    direction".
+  - **Tool.** Per hole, a half section in (radius, depth) (entry: plain, counterbore or
+    countersink; bore; drill point or flat bottom) revolved 360° (`make_planar_faces` + `revol`),
+    named explicitly from the section edge tags. Several holes make a compound
+    (`extrude::compound_of`), or go through `fuse_group` when their boxes overlap. One cut of the
+    participants through `apply_body_op` (no participants = every solid body of the context
+    component, `ContextBodies::Context`).
+  - **Sizes.** Bore radius: diameter/2 (simple); ISO 273 by `Fit` (clearance); D1/2 from
+    `amg_brep::thread::Iso68` (tapped; the exact formula, not the 3-decimal table value); D1/2 at
+    the bore's start, narrowing 1/32 mm per mm (taper tapped, 1:16 on the diameter). The print
+    `clearance` is added to every radius of the hole (bore, counterbore, countersink) and is the
+    thread's `ThreadSpec::offset` (radial, so diameters grow by 2 × clearance).
+  - **Depth.** `Distance` is the depth of the full-diameter bore, with the drill point beyond it
+    (as in Fusion). `ToObject`: a plane or planar face ends the bore where the axis meets its
+    plane; a point is projected on the axis; a curved face or a body by `ray_cast` along the
+    axis; plus the offset. `TargetMissed` (target highlighted) when the axis misses or runs
+    parallel. `All`: past the context bodies' boxes + 1 mm, no drill point. `extend` is not used
+    (a planar target's plane is always used).
+  - **Threads.** Cosmetic (default): no geometry; `cosmetic_threads(design, eval)` lists every live
+    `Bore` face of a tapped (not modelled) or taper-tapped hole with its size and length (the bore
+    face's axial extent, limited by `thread_depth`). Modelled: BREP-11 `thread_tool` (internal,
+    offset = clearance) from the bore's start (below a counterbore or countersink), `Through` at
+    the start, `Through` at the end only for `All` with a full-length thread, else `Blind`. The
+    groove is **fused into the hole tool**, so the feature is still one cut and patterns get one
+    tool. `thread_depth` is measured from the bore's start. Taper tapped is cosmetic only.
+  - **Names** (naming note §5.2): `HoleTop#0` (the entry disc, only seen when a hole starts inside
+    material), `CBore#0`, `CBoreFloor#0`, `CSink#0`, `Bore#0`, `Tip#0` (drill point or flat floor),
+    `Thread#k` (k = groove profile edge 0..3, caps 4/5; the turns become dedup `Split`s), all from
+    `SketchPoint(sketch, point)`, `Selection(key)` of the placement face or vertex, or
+    `Construction(id)` for a construction point.
+- Dialog (Fusion's Hole): Placement (icon row: From sketch / Single hole / At point), Sketch
+  points, Face + Reference 1/2 + Distance 1/2, Point + Direction, Extents (Distance / To / All),
+  Depth, Object, Offset, Flip direction, Hole type (icon row), counterbore and countersink sizes,
+  Hole tap type (icon row: Simple / Clearance / Tapped / Taper tapped), Drill point (icon row) and
+  its angle, Diameter, Thread type (ISO Metric coarse / fine), Size / Fine size (table
+  designations), Class, Fit, Modeled, Full tap depth + Tap depth, Print clearance, Objects to
+  cut. Shortcut `H`. Option icons are inline SVGs in the schema (`ChoiceOption::icon_svg`); the
+  command pictogram `solid-hole` is in UI-24's set.
+- Busy feedback (owner rule): previews already run as preview jobs and commits as the document's
+  recompute job. The generic dialog now shows OK as "Computing…" with a spinner while a preview
+  computes, and the status bar shows a spinner while the document recomputes (a commit). Spinners
+  for other jobs (with UI-29's grace period) stay with UI-29 (Interface changes below).
+
+**Measured** (dev profile = optimized + debuginfo, on this machine, shared with another worker):
+- Done-when 1: 45 goldens `tests/golden/solid/sol12_{distance,to,all}_{simple,cbore,csink}_{simple,clearance,tapped}_{flat,118}.toml`
+  (All has no drill point, so 9 cases). Each matches the analytic volume (frustum sum of the
+  section) within 1e-9 relative and is BRepCheck-valid; all 45 recompute in 0.69 s. Plus
+  `sol12_taper_tapped_m10` and `sol12_on_face_flat`.
+- Done-when 2 (TNP-X5): 3 holes at P1..P3 and a chamfer on hole P3's entry edge; P1 deleted. The
+  hole warns (one point left out), the other two `Bore` names are unchanged and the chamfer
+  resolves `Exact` (test `dw2_tnp_x5_…`).
+- Done-when 3: the table tests recompute D1/D2/d3 (worst deviation 5.0e-4 mm ≤ 1e-3), check the
+  coarse tap drills against the chart and every row's ISO 273 clearances against the source
+  table, and check the coarse pitches against BREP-11's ISO 261 list.
+- Done-when 4: a modelled M6 × 20 through the 20 mm plate is valid; measured minor Ø 4.917468 (ISO
+  68-1 4.917468; ray casts from the axis at 720 angles), major Ø 6.000000, 90 faces. Full
+  recompute 0.98 s (BREP-11's ~0.5 s cut plus the tool fuse).
+- Done-when 5: a counterbored M6 tapped hole is listed with `M6x1` and length 3.6 mm (bore from the
+  counterbore floor at 6.4 to 10); a 6 mm tap depth gives 6.0; a taper-tapped M10 is listed (cone
+  volume within 1e-9); a clearance hole is not listed.
+- Done-when 6: the M6 clearance hole radius goes from 3.300000000 to 3.500000000 with `clearance`
+  0.2 (ray casts). Driven by parameter `print_clr`, editing it to 0.3 mm recomputes to 3.6. A
+  modelled M6 with 0.2: minor r 2.658734 (ISO 2.458734 + 0.2), major r 3.200000 (3 + 0.2).
+- UI (kittest `amg-ui/tests/solid_hole.rs`): the Hole command has the `solid-hole` pictogram and the
+  icon rows; a simple hole previews in 0.16 s; a modelled M6 (10 mm) previews as a job in 0.64 s,
+  OK reads "Computing…" meanwhile and the slowest UI frame is 2.4 ms; OK adds the hole (undo label
+  "Hole").
+
+**Deviations / leftovers.**
+- `CosmeticThread` gains `feature: FeatureId` (the hole); additive to the Interfaces.
+- Done-when 6's "by exactly 0.2 mm" is read as radial (the `clearance` field is radial): radii grow
+  by 0.2, diameters by 0.4.
+- `Extent::ToObject { extend }` is not used by holes; the dialog has no "Extend" box.
+- No manipulators yet (as for rib and web: a depth arrow needs the hole axis from the compute).
+- Sketch points have no viewport pick target yet (whole sketches only, as for SOL-13's curves); the
+  kittest puts the point into the selection directly.
+- A modelled thread roughly doubles BREP-11's time (fuse into the tool, then the cut): about 1 s
+  per M6 × 20 here. BREP-21 (constructive threads) would speed up both steps. It runs as a job
+  with the busy feedback.
+- Overlapping holes go through `fuse_group` (with unify) before the cut; touching hole tools are
+  only detected by box overlap.
+
 ## Interface changes
 
 ### 2026-11-30: UI-26 (lane D, S11) - additive change in `amg_features::dialog`
@@ -2750,3 +2854,23 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
   Reuses the crate-visible `split::{split_tool, SplitTool, tool_dependency}` and
   `common::{follow, finish_naming, identity_result, with_job}` unchanged. No `amg-brep`, `amg-doc`
   or dependency change.
+
+### 2026-12-01: SOL-12 (lane A) - hole, standards, busy feedback
+- New public items in `amg_features::solid` (S04-owned): `hole::{Hole, HolePlacement, HoleType,
+  Fit, TapType, DrillPoint, CosmeticThread, cosmetic_threads}` and `standards::{ThreadStandard,
+  ThreadSize, ThreadRow, rows, lookup, iso68_derived, INTERNAL_CLASSES}` as in the Interfaces (the
+  hole types and `ThreadSize` re-exported from `solid`), plus `Hole::simple`, `Fit::column`,
+  `TapType::size`, `ThreadStandard::label`, `ThreadSize::iso` and `CosmeticThread::feature`.
+  Kind `solid.hole` (v1), tool and dialog registrations. `amg-features` takes `toml` as a regular
+  dependency (workspace entry; THIRD_PARTY.md row updated). No `amg-brep` or `amg-doc` change.
+- S11 / lane D (`amg-ui` framework; minimal and additive, flagged for review):
+  - `widgets::DialogFrame::busy(bool)`: OK reads "Computing…" with a spinner next to it. The
+    generic feature dialog sets it while its preview is pending or computing (the OK text of UI-29
+    Done-when 2; UI-29 itself stays Todo).
+  - Status bar: a spinner while the active document recomputes (not for other jobs: UI-29 adds
+    those with its 150 ms grace; a spinner per job broke `shell::job_notifier_…`'s `Harness::run`).
+  - `widgets::ChoiceField::icons(&[Option<IconId>])`: icons in a button row. The generic dialog
+    passes the `ChoiceOption::icon_svg` icons, which `feature_dialog::register_generic` registers
+    as `feature_dialog::option_icon(kind, field, option)` (`opt-<kind>-<field>-<option>`).
+  - UI-24: pictogram `solid-hole` (`gen_cmd_icons.py`, `assets/icons/cmd/solid-hole.svg`,
+    `icons::cmd::SOLID_HOLE` in `FEATURE_SET`).

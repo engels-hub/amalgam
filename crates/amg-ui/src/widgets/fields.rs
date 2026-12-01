@@ -10,6 +10,8 @@ pub struct ChoiceField<'a, T> {
     value: &'a mut T,
     options: &'a [(T, &'a str)],
     buttons: bool,
+    /// Per-option icons for the button row (additive, S04 SOL-12); `None` entries show text only.
+    icons: &'a [Option<crate::module::IconId>],
 }
 
 impl<'a, T: Clone + PartialEq> ChoiceField<'a, T> {
@@ -20,7 +22,15 @@ impl<'a, T: Clone + PartialEq> ChoiceField<'a, T> {
             value,
             options,
             buttons: false,
+            icons: &[],
         }
+    }
+
+    /// Icons for the options of a button row, in option order (the label stays the button's
+    /// text and accessible name; an icon that cannot be drawn leaves the text alone).
+    pub fn icons(mut self, icons: &'a [Option<crate::module::IconId>]) -> Self {
+        self.icons = icons;
+        self
     }
 
     /// Show the options as a row of buttons (icon text such as `⬆`) instead of a dropdown.
@@ -36,14 +46,24 @@ impl<'a, T: Clone + PartialEq> ChoiceField<'a, T> {
             value,
             options,
             buttons,
+            icons,
         } = self;
         ui.horizontal(|ui| {
             let label_id = ui.label(label).id;
             if buttons {
                 let mut changed = None::<egui::Response>;
                 let mut row: Option<egui::Response> = None;
-                for (v, text) in options {
-                    let r = ui.selectable_label(*value == *v, *text);
+                for (i, (v, text)) in options.iter().enumerate() {
+                    let image =
+                        icons.get(i).copied().flatten().and_then(|id| {
+                            crate::icons::image(ui, id, crate::icons::SIZE_PT, true)
+                        });
+                    let r = match image {
+                        Some(img) => {
+                            ui.add(egui::Button::image_and_text(img, *text).selected(*value == *v))
+                        }
+                        None => ui.selectable_label(*value == *v, *text),
+                    };
                     if r.clicked() && *value != *v {
                         *value = v.clone();
                         let mut r = r.clone();
