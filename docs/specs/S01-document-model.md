@@ -2206,3 +2206,17 @@ Small changes in `recompute.rs`; no change to `Dependency`, `design.json` or `EN
 - Tests: `naming::tests::{origin_refs_serialize_compactly_and_older_refs_read_unchanged,
   an_origin_dependency_has_no_producer}`; `amg-features/tests/construct_origin.rs` (save / load,
   recompute without the cache). `cargo nextest run -p amg-doc` passes unchanged.
+
+### 2026-12-01 - ASM-03 landed (lane E, additive)
+- `amg_doc::joints` gains the joint data and math of S06 (`Frame`, `JointKind`, `JointAxis`,
+  `Limits`, `JointEval`, `RigidGroupEval`, `MotionLinkEval`, `AsmItem`, `AsmError`,
+  `ValueSel::is_angle`, `joint_values`, `joint_transform`, `residuals`, `snap_placement`).
+- `FeatureOutput::assembly: Option<AsmItem>` (every `FeatureOutput` literal in the workspace already
+  uses `..FeatureOutput::default()`). The engine stores each healthy node's item:
+  `Evaluated::{asm_item, asm_items, set_asm_item}`.
+- `ConstructionGeom::Frame(Transform)` (a joint origin). Exhaustive matches need one more arm
+  (done in `amg-features` and `amg-ui`). Cache file: wire variant `Frame` appended (older entries
+  decode); outputs with an assembly item are not written (the node recomputes on open).
+  `CACHE_FORMAT`, `FORMAT_VERSION` and existing `design.json` unchanged.
+- `Placements::{parent_of, component_of, relative(from, path)}`.
+- Details: S06 Refinement log 2026-12-01 (ASM-03).

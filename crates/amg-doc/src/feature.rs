@@ -424,6 +424,9 @@ pub struct FeatureOutput {
     pub sketch: Option<Arc<SketchGeom>>,
     /// Construction geometry (construction features).
     pub construction: Option<ConstructionGeom>,
+    /// What an assembly feature (joint, rigid group, motion link) gives the assembly stage
+    /// (S06 ASM-03).
+    pub assembly: Option<crate::joints::AsmItem>,
     /// Non-fatal issues (health `Warning`).
     pub warnings: Vec<Diagnostic>,
 }

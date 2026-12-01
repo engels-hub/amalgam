@@ -180,6 +180,13 @@ pub enum AsmPrepError {
     /// The design refused one of the built commands.
     #[error(transparent)]
     Command(#[from] CommandError),
+    /// A joint origin gives no frame (ASM-03: wrong geometry for the snap, a reference in
+    /// another component, a bad expression).
+    #[error("joint origin: {0}")]
+    Origin(String),
+    /// An assembly operation failed (ASM-03: an invalid occurrence path).
+    #[error(transparent)]
+    Asm(#[from] amg_doc::joints::AsmError),
 }
 
 impl amg_core::Diagnostic for AsmPrepError {}

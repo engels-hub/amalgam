@@ -73,6 +73,7 @@ pub fn placed(geom: &ConstructionGeom, t: &Transform) -> ConstructionGeom {
             dir: Dir3::new(t.transform_vector3(l.dir.get()), &Tolerance::DEFAULT).unwrap_or(l.dir),
         }),
         ConstructionGeom::Point(p) => ConstructionGeom::Point(t.transform_point3(*p)),
+        ConstructionGeom::Frame(f) => ConstructionGeom::Frame(*t * *f),
     }
 }
 
@@ -124,6 +125,8 @@ pub fn display_extent(geom: &ConstructionGeom, visible_bounds: &Aabb3) -> Constr
             })
         }
         ConstructionGeom::Point(p) => ConstructionDisplay::PointMarker(*p),
+        // S06 ASM-03: a joint origin shows as a marker at its origin (ASM-11 draws the glyph).
+        ConstructionGeom::Frame(f) => ConstructionDisplay::PointMarker(f.translation),
     }
 }
 

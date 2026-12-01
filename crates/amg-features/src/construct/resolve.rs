@@ -315,6 +315,10 @@ fn resolve_entity(
                 ConstructionGeom::Plane(p) => RefGeom::Plane(math::transform_plane(&t, p)),
                 ConstructionGeom::Axis(l) => RefGeom::Line(moved_line(&t, l)),
                 ConstructionGeom::Point(p) => RefGeom::Point(t.transform_point3(*p)),
+                // S06 ASM-03: a joint origin reads as its xy plane.
+                ConstructionGeom::Frame(f) => {
+                    RefGeom::Plane(math::transform_plane(&t, &frame_plane(f)))
+                }
             };
             Ok((ResolvedRef::new(geom), false))
         }
@@ -340,6 +344,17 @@ fn resolve_entity(
         }
         EntityRef::Body(_) => Err(Fail::Unsupported("a body")),
         EntityRef::Profile { .. } => Err(Fail::Unsupported("a profile")),
+    }
+}
+
+/// The xy plane of a joint-origin frame (S06 ASM-03): origin, x, y and z as the normal.
+fn frame_plane(f: &Transform) -> Plane {
+    let m = f.matrix3;
+    Plane {
+        origin: f.translation,
+        x: Dir3::new_unchecked(m.x_axis),
+        y: Dir3::new_unchecked(m.y_axis),
+        normal: Dir3::new_unchecked(m.z_axis),
     }
 }
 

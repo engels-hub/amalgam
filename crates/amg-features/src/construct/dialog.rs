@@ -119,6 +119,8 @@ impl Accepts {
                 Some(ConstructionGeom::Plane(_)) => matches!(self, A::Plane | A::PlaneOrPoint),
                 Some(ConstructionGeom::Axis(_)) => matches!(self, A::Line),
                 Some(ConstructionGeom::Point(_)) => matches!(self, A::Point | A::PlaneOrPoint),
+                // S06 ASM-03: a joint origin reads as its xy plane.
+                Some(ConstructionGeom::Frame(_)) => matches!(self, A::Plane | A::PlaneOrPoint),
                 None => false,
             },
             EntityRef::Origin(o) => self.origins().contains(o),

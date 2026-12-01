@@ -423,6 +423,32 @@ impl Placements {
         Some(at)
     }
 
+    /// The component `o` is placed in (its parent).
+    pub fn parent_of(&self, o: OccurrenceId) -> Option<ComponentId> {
+        self.slot(o).map(|s| s.parent)
+    }
+
+    /// The component `o` places.
+    pub fn component_of(&self, o: OccurrenceId) -> Option<ComponentId> {
+        self.slot(o).map(|s| s.component)
+    }
+
+    /// Product of the locals along `path`, which walks the tree downward from `from`
+    /// (ASM-03). `None` if it does not; the empty path is the identity.
+    pub fn relative(&self, from: ComponentId, path: &[OccurrenceId]) -> Option<Transform> {
+        let mut at = from;
+        let mut acc = Transform::IDENTITY;
+        for o in path {
+            let s = self.slot(*o)?;
+            if s.parent != at {
+                return None;
+            }
+            acc *= s.local;
+            at = s.component;
+        }
+        Some(acc)
+    }
+
     /// Every path from the root to a placement of `c`, in the order of
     /// [`Design::occurrence_paths`] (occurrence id order, diamonds give several).
     pub fn paths_of(&self, c: ComponentId) -> Vec<OccPath> {

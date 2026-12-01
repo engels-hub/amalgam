@@ -548,7 +548,7 @@ pub fn link() {}
 | ASM-13 | Pending positions, Capture Position, Revert in `amg-doc` (QUESTIONS #59): `Design::pending_positions` + `PendingPositions`, commands `SetPendingPositions`, `CapturePositions`, `RevertPositions`, layered `SetOccurrenceTransforms`, built-in feature `assembly.capture_position`, `captured_transform_at`/`seed_transform`, running position table in the timeline pass (in-context resolution and DOC-03 keys use captured transforms at the node's index), `SetMarker` drops pending, `joints::{capture_command, out_of_date}`, `DocEvent::PendingPositionsChanged` | ASM-01 | P0 | Done | 1. Move → capture → move → revert: the occurrence ends at the captured transform (1e-12); 4 undo entries; undo of the revert restores the second move; undo of the capture removes the node and restores pending. 2. Pending moves survive save/load (`design.json` equal) and crash recovery (journal replay). 3. A pending move recomputes no feature (engine counter); capturing it re-runs only the in-context features after the node whose occurrence paths include the moved occurrence. 4. Timeline `[F1 in-context on o, C1 capture o→P1, F2 in-context on o]`: F1 sees the base transform, F2 sees P1; marker before C1 → placements use base; suppressing C1 likewise. 5. `SetMarker` with pending moves clears them in the same undo entry. 6. `SetPendingPositions` on a grounded occurrence and in Direct mode is refused; in Direct mode `SetOccurrenceTransforms` writes the base. 7. `SetOccurrenceTransforms` with a capture node listing the occurrence before the marker edits that node, not the base. 8. Deleting an occurrence drops its pending entry; a capture node that lists a deleted occurrence gets `Health::Warning` and ignores it. 9. Exact `DocEvent` sets for the new commands, undo and redo. 10. criterion: `SetPendingPositions` of 100 occurrences < 1 ms; `captured_transform_at` with 50 capture nodes < 2 µs. |
 | ASM-10 | Assembly UI module `amg-ui::assembly`: browser activate radio and active styling, grounded icon, context menus (New Component, Activate, Ground/Unground, Create Components from Bodies, Copy/Paste occurrence, Delete, Move to Component), pending marker on moved occurrences, "positions out of date" badge whose action is Capture Position | ASM-01, ASM-09, ASM-13, UI-07, UI-21 | P0 | Done (app check pending owner; out_of_date badge real once ASM-04 lands) | 1. Kittest: activate a sub-component, run a generic-dialog feature → its node has that context. 2. Copy/paste an occurrence → 2 render instances share 1 uploaded mesh (upload counter). 3. Ground toggle sends `SetOccurrenceGrounded`, undo restores it. 4. Delete of a component with features is one undo entry. 5. Every menu entry is reachable by label (kittest) and appears only for the right selection. 6. An occurrence with a pending move shows the pending marker; the badge appears when `out_of_date` is non-empty and its action sends one `CapturePositions`. |
 | ASM-02 | Ground, move/rotate occurrences: Move/Copy tool for occurrences (triad free move, point to point, numeric fields) ending in one `SetPendingPositions` (Direct mode: `SetOccurrenceTransforms`); Position panel (Capture Position, Revert); Capture / Revert / Cancel prompt registered as the S11 position guard and used by Joint Origin | ASM-10, ASM-13, UI-06 | P0 | Done | 1. Scripted triad drag of 12.5 mm along X and 90° about Z gives the exact pending transform (1e-12) in one undo entry. 2. A grounded occurrence cannot be moved (tool shows why). 3. Point to point puts a vertex on a vertex within 1e-9 mm. 4. Moving recomputes no feature in the moved component (counter). 5. With 100 occurrences on screen, UI frame time during the drag stays < 16 ms (tracing span). 6. Kittest: after a move the Position panel shows; Capture Position adds one timeline node and hides the panel; Revert puts the occurrence back (1e-12) and hides it. 7. Kittest: dragging the timeline marker or starting Joint Origin with a pending move shows the prompt; Cancel leaves design and pending unchanged, Revert and Capture do what their buttons say. |
-| ASM-03 | Joint origins, joint types and limits: `amg-doc::joints` data (`JointKind`, `JointEval`, `AsmItem`, `JointState`, `joint_values`, `snap_placement`), `FeatureOutput::assembly`, `ConstructionGeom::Frame`; `amg-features::assembly` `JointOrigin` + `origin_frame(_in)` + `keypoints` (snaps, x rule, align), features `assembly.joint` and `assembly.joint_origin` | ASM-01, DOC-06, CON-03 | P1 | Todo | 1. On a box-with-hole + pin fixture, every `OriginAt` variant gives the expected frame within 1e-9 (table test, ≥ 14 cases incl. the x-rule fallback and flip/angle/offset). 2. For all 7 joint types, `joint_values` recovers the values of a constructed relative pose within 1e-12 and the note §5.2 rows are zero on it. 3. `snap_placement` puts the pin in the hole: axes coincide within 1e-9 mm. 4. Editing the hole position upstream moves the joint frame with it (DOC-06 naming); deleting the hole face gives the joint an `Error` naming the ref. 5. Moving an occurrence does not re-run joint features (counter). 6. Joint offsets are model parameters: editing one changes the frame. |
+| ASM-03 | Joint origins, joint types and limits: `amg-doc::joints` data (`JointKind`, `JointEval`, `AsmItem`, `JointState`, `joint_values`, `snap_placement`), `FeatureOutput::assembly`, `ConstructionGeom::Frame`; `amg-features::assembly` `JointOrigin` + `origin_frame(_in)` + `keypoints` (snaps, x rule, align), features `assembly.joint` and `assembly.joint_origin` | ASM-01, DOC-06, CON-03 | P1 | Review | 1. On a box-with-hole + pin fixture, every `OriginAt` variant gives the expected frame within 1e-9 (table test, ≥ 14 cases incl. the x-rule fallback and flip/angle/offset). 2. For all 7 joint types, `joint_values` recovers the values of a constructed relative pose within 1e-12 and the note §5.2 rows are zero on it. 3. `snap_placement` puts the pin in the hole: axes coincide within 1e-9 mm. 4. Editing the hole position upstream moves the joint frame with it (DOC-06 naming); deleting the hole face gives the joint an `Error` naming the ref. 5. Moving an occurrence does not re-run joint features (counter). 6. Joint offsets are model parameters: editing one changes the frame. |
 | ASM-04 | Joint solver (3D), assembly stage of recompute and drag: residuals per note §5.2 with analytic Jacobians, LM with SE(3) retraction on `amg_sketch::solve::system`, decomposition (contexts, rigid clusters, connected components), limits active set, DOF, `AsmDiagnostic` → health, `Design::joint_states` (layered per ASM-13), seed from `Design::seed_transform`, `AsmDrag`, `test.joint` feature, golden mechanisms `tests/golden/asm/` | ASM-03, ASM-13, SK-03 | P1 | Todo | 1. 4-bar linkage drags correctly: scripted crank drag through 360° in 1° steps keeps the rocker within 1e-9 rad of the closed-form solution at every step with no branch flip; drag frame p95 < 2 ms. 2. Golden mechanisms 1–6 of note §10 pass. 3. Every residual's Jacobian matches finite differences (relative error < 1e-6) on 100 random poses. 4. 100 runs give bit-identical placements. 5. Budgets of note §9 (assembly stage rows) met in criterion. 6. An over-constrained loop reports `Overconstrained` on the later joint and leaves the earlier result in place. 7. With a pending move on a jointed occurrence, editing a joint offset re-solves from the pending seed (same branch) and keeps the move pending; Revert re-solves from the captured seed. |
 | ASM-11 | Joint tools UI: Joint dialog (type, two origin picks with keypoint hover snapping, align fields, limits tab, animate preview), Joint Origin dialog, edit joint, joint glyph overlay (RND-07) | ASM-03, ASM-02, UI-05, UI-06, RND-07 | P1 | Todo | 1. Kittest: pick the pin's circular edge, then the hole's → preview snaps; OK gives `AddFeature` + `SetOccurrenceTransforms` in one undo entry and leaves nothing pending. 2. Hover keypoints update within one frame. 3. Each joint shows one glyph at its origin with the type icon (overlay count test). 4. Editing a joint's type from revolute to slider keeps its origins. |
 | ASM-12 | Joint-aware drag in the viewport: drag tool on `AsmDrag`, rest value on release, limit/stop feedback, DOF arrows on glyphs, scene placement overlay during drag; release gives a pending move | ASM-04, ASM-11 | P1 | Todo | 1. Kittest on the 4-bar: dragging the coupler moves crank and rocker consistently (positions vs ASM-04 golden within 1e-9) and commits one `SetPendingPositions` undo entry holding every occurrence that moved and the joint states; Capture Position then stores the same values (1e-12); Revert restores the pre-drag placements. 2. A revolute with limits 0..90° stops at 90° and the status bar says why. 3. A joint with `rest` returns to it on release. 4. No recompute runs during the drag (counter); UI frame < 16 ms. |
@@ -907,6 +907,119 @@ blocks > 16 ms):
   copy. `cargo nextest run -p amg-ui`: 405 passed, 2 skipped (shell snapshots unchanged);
   `cargo clippy -p amg-ui --all-targets -- -D warnings` clean.
 
+### 2026-12-01 - ASM-03 (joint origins, joint types and limits, lane E; status Review)
+- **Landed in `amg-doc`** (`joints.rs`, plus `eval.rs`, `feature.rs`, `recompute.rs`, `assembly.rs`,
+  `io/cachefile.rs`):
+  - Data: `Frame`, `JointKind` (`ALL`, `dof`, `values`), `JointAxis` (`unit`, `turn`: the cyclic
+    rotation `Q` that puts the motion axis on z), `Limits`, `JointEval` (`slide_dir`, `relative`,
+    `limits_of`), `RigidGroupEval`, `MotionLinkEval`, `AsmItem`, `AsmError` (`#[non_exhaustive]`),
+    `ValueSel::is_angle`.
+  - Math: `joint_values` (note §5.2 values; rotation, yaw and roll unwrapped to the seed's turn,
+    else in (−π, π]; ball = ZYX, `R = Rz(yaw)·Ry(pitch)·Rx(roll)`, values ordered Pitch, Yaw,
+    Roll), `joint_transform` (its inverse: the relative pose `J` of given values), `residuals`
+    (the note §5.2 rows, angular rows × the length scale) and `snap_placement` (note §5.3,
+    `L = A_ctx·Q·J·Q⁻¹·B⁻¹·R⁻¹`). ASM-04 reuses `residuals` and adds the Jacobians.
+  - `FeatureOutput::assembly: Option<AsmItem>`; the engine stores the item of every healthy node in
+    `Evaluated` (`asm_item(f)`, `asm_items()` with each node's context; `set_asm_item`).
+  - `ConstructionGeom::Frame(Transform)`; cache-file wire variant `Frame` (appended, older entries
+    decode). Outputs with an assembly item are not written to the cache file (the codec refuses
+    them, so the joint recomputes on open; it is cheap). `CACHE_FORMAT`, `FORMAT_VERSION` and
+    `design.json` of existing designs are unchanged.
+  - `Placements::{parent_of, component_of, relative(from, path)}`.
+- **Landed in `amg-features::assembly`** (`origin.rs`, `joint.rs`):
+  - `JointOrigin { path, at: OriginAt, align: Align, z_hint }` (+ `new`, `refs`, `dependencies`,
+    `exprs`, `exprs_mut`, `validate`), `OriginAt` (the ten snaps of the Interfaces), `AxisPos`,
+    `Align` (default: no flip, "0 deg", "0 mm" ×3).
+  - `origin_frame(ctx, o)` (component space of the path's leaf, reads no positions),
+    `origin_frame_in(design, eval, o)` and `keypoints(design, eval, path, e)` (tools: paths from
+    the root, world frames through the solved placements).
+  - Features `assembly.joint` v1 (`JointFeature`, `JointFeature::new`) and `assembly.joint_origin`
+    v1 (`JointOriginFeature` → `ConstructionGeom::Frame`), `LimitSpec`, `JOINT_KIND`,
+    `JOINT_ORIGIN_KIND`; `AsmPrepError::{Origin(String), Asm(AsmError)}`.
+  - Frame rules (module docs of `origin.rs`): vertex → `z_hint`, else the sketch normal, else +Z;
+    edge start / middle (arc length) / end → circle normal, line direction, else the tangent;
+    circle centre → normal; face centre → planar: area centroid (BREP-05 `sub_geom`), outward
+    normal; cylinder / cone: middle of the face's axial extent on the axis; sphere / torus:
+    centre; other: the face point nearest the centroid; axis point start / mid / end along the
+    axial extent; point on face → `eval_surface(uv)`; construction plane / axis / point / frame;
+    component origin = identity. A B-rep circle or ellipse edge takes the outward normal of an
+    adjacent planar face parallel to it, so a rim origin points out of the face (Fusion).
+    x: the note §5.1 rule. `Align`: `F = F₀ · Rx(π if flip) · Rz(angle) · T(offset)`, after
+    `x_axis` re-aims x along a straight edge or axis (projected).
+- **Deviations:**
+  - **Face-to-face mating (Fusion).** Fusion brings the two origins together face to face (a
+    pin's bottom rim on a hole's top rim stands the pin on the plate). `assembly.joint` therefore
+    stores `JointEval::b` as the "from" origin turned 180° about its x axis; the note §5.2
+    algebra (joint holds when `A'` and `B'` coincide, `z_A·z_B > 0`) is unchanged and ASM-04
+    needs nothing special. `Align::flip` on either origin reverses it.
+  - `snap_placement(j, p, values)` has no `ctx_world` argument: everything is relative to the
+    joint's context (the parent of `b_path[0]`), so it was unused.
+  - `origin_frame_in` / `keypoints` take paths from the root and return world frames (the spec
+    said "same"; a tool has no joint context yet and previews draw in world space).
+  - B-rep snaps read `amg_brep` directly (surface / curve classes, `sub_geom`, `edge_ends`,
+    `eval_surface`, edge sampling) instead of CON-03's `RefGeom`, which has no face centroid, axial
+    extent or face parameters. Sketch, construction and origin references still go through
+    CON-03 `resolve_input` (component space). An `EntityRef::InContext` inside an origin is refused
+    (`validate`): the path says where the geometry is; a reference into another component than
+    the path's leaf is a node error.
+  - The joint's cache key has the feature data and the inner targets' producers, no occurrence
+    bits (Done-when 5). A tree edit that makes a stored path invalid without touching those
+    inputs (a reparent) keeps the cached item; ASM-04 must check paths at solve time
+    (`AsmIssue::BadPath`).
+  - `assembly.joint_origin` with a non-empty path is placed by the captured transforms of that
+    path, which are then `Dependency::Occurrence` inputs (moving them re-runs it); with an empty
+    path (the usual case) it reads no positions.
+  - Every joint gets 8 model parameters (angle + 3 offsets per origin) plus one per limit, as
+    Fusion does.
+  - `AsmDiagnostic`, `AsmIssue`, `SolveOptions`, `AsmSolution`, `solve_assembly`, `AsmDrag` and
+    `Design::joint_states` stay with ASM-04.
+  - `ConstructionGeom::Frame` in other lanes' code: CON-03 inputs read it as its xy plane, the
+    construction display as a point marker at its origin, sketch projection as its origin point,
+    the browser lists it as "Joint Origin" (one arm each; Interface changes below).
+- **Limits / leftovers:** the arc-length middle of an ellipse or B-spline edge is taken on a
+  64-segment polyline (or the BREP-08 edge tessellation for other curves), not exactly; circles
+  and lines are exact. Mesh bodies offer only planar face-group centres. Joint glyphs, dialogs
+  and hover snapping are ASM-11; the solve is ASM-04 (`out_of_date` stays empty until then).
+- **Tests** (`crates/amg-doc/tests/joints.rs`, 7; `crates/amg-features/tests/assembly_joints.rs`,
+  8 everywhere + 3 behind `occt`; 3 unit tests in `assembly::origin`):
+  1. `every_origin_snap_on_the_box_with_hole_and_pin_gives_the_expected_frame` (occt; 40×30×10
+     plate with a Ø12 hole, Ø12×20 pin, both `solid.extrude` in their own components): 21 table
+     cases (vertex, vertex + z hint, straight edge start / middle / end with the x-rule fallback,
+     both rim centres, top face centroid with the hole, side face with the fallback, hole face
+     centre, axis start / middle / end, point on face, construction plane, component origin, pin
+     rim, pin top, pin cylinder, flip + 30° + offset (1, 2, 3), x along an edge) plus the rim
+     middle, each through `assembly.joint_origin` and `origin_frame_in`: worst error 2.1e-14
+     (budget 1e-9). Without a kernel, `sketch_construction_and_origin_snaps_give_the_expected_frames`:
+     15 cases on sketch / construction / origin references, worst 1.1e-16.
+  2. `joint_values_round_trip_and_the_rows_vanish_for_every_type`: 7 types × every motion axis
+     × every pin-slot slide axis (24 variants) × 200 random poses = 4 800: worst value error
+     2.1e-14 (budget 1e-12), worst §5.2 row 9.4e-14 mm; `rows_see_forbidden_motion_and_ignore_free_motion`,
+     `angles_unwrap_to_the_seed_and_wrap_without_one`, `kinds_have_the_fusion_dof_table`.
+  3. `snap_placement_puts_the_pin_in_the_hole` (occt): rim on rim (revolute) and centred
+     (cylindrical on the axis middles), plate at an oblique placement: axis distance / angle and
+     point gap worst 4.4e-15 mm (budget 1e-9); the pin stands on the plate. In `amg-doc`:
+     `snap_placement_satisfies_the_joint_at_the_requested_values` (all 24 variants, random
+     values, "from" side two levels deep): rows ≤ 8.3e-14 mm; `snap_placement_refuses_joints_it_cannot_place`.
+  4. `the_joint_follows_the_hole_and_fails_naming_it_when_it_is_gone` (occt): moving the sketch
+     circle to (25, 18) moves the joint frame on the hole face and on its rim (1e-9); deleting
+     the circle gives both joints `Error` with the reference as the diagnostic entity and a
+     `Resolve(NotFound)` cause, and no assembly item. Sketch version:
+     `an_upstream_sketch_edit_moves_the_frame_and_a_delete_names_the_reference`.
+  5. `moving_an_occurrence_does_not_rerun_the_joint`: three moves (`SetOccurrenceTransforms`,
+     `SetOccurrenceTransform`, `SetPendingPositions`) compute 0 of 4 features (all cached) and
+     leave the `JointEval` unchanged.
+  6. `joint_offsets_and_limits_are_model_parameters`: 11 owned `d<n>` parameters; editing the z
+     offset 5 → 8 mm re-runs only the joint and moves its frame 3 mm; editing a limit changes it;
+     min > max is a node error.
+  Also: keypoints, invalid joints (refused or failing with a reason), joint-origin features
+  feeding joints, save / load with joints, the cache codec (frames kept, assembly items skipped,
+  pre-ASM-03 entries decode).
+  `cargo nextest run -p amg-doc`: 289 passed, 2 skipped; `-p amg-features`: 491 passed, 1
+  skipped; `-p amg-features --features occt` (assembly_joints, assembly_bodies, construct_resolve,
+  construct_axes_points, construct_planes, sketch_projection, lib): 295 passed;
+  `-p amg-ui`: 529 passed, 2 skipped. `cargo clippy --workspace --all-targets -- -D warnings` and
+  `cargo clippy -p amg-features --features occt --all-targets -- -D warnings` clean.
+
 ## Interface changes
 Changes this spec needs in S01 (lane E; the ASM-13 ones are copied to S01, 2026-11-10; to be copied into S01's Interface changes by the
 owning agent; all additive except where marked):
@@ -937,6 +1050,18 @@ owning agent; all additive except where marked):
   framework module `guard` (position guard: `GuardedAction`, `PositionGuard`, `guarded`,
   `Registrar::position_guard`; the timeline's marker, reorder and edit go through it while moves
   are pending) and `AppCx::set_placement_overlay`. No change to `amg-doc` or `amg-features`.
+- **2026-12-01, ASM-03** (all additive; recorded in S01, S05 and S11 Interface changes the same
+  day):
+  - `amg-doc` (S01): module `joints` grows the joint data and math of the Interfaces block
+    (`snap_placement` without `ctx_world`); `FeatureOutput::assembly`; `Evaluated::{asm_item,
+    asm_items, set_asm_item}`; `ConstructionGeom::Frame(Transform)` and its cache-file wire
+    variant; the output codec refuses outputs with an assembly item (recompute on open);
+    `Placements::{parent_of, component_of, relative}`.
+  - Lane A code (S05) that matched `ConstructionGeom` exhaustively got one arm each:
+    `construct::resolve` (a frame reads as its xy plane), `construct::display` (`placed` moves it,
+    `display_extent` shows a point marker at its origin), `construct::dialog` (`Accepts::fits`:
+    a frame fits plane inputs), `sketch::project` (projects its origin point).
+  - Lane D code (S11): `browser::framework` lists a frame construction as "Joint Origin".
 Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs".
 
 ### 2026-11-30 - UI-24 command icons (S11, lane D)

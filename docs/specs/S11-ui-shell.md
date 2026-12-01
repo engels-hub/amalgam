@@ -3546,3 +3546,8 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
   `solid-boundary-fill` entry in `assets/icons/gen_cmd_icons.py` (run into a temporary
   directory; every other generated icon came out byte-identical, so only the new file was
   copied).
+
+### 2026-12-01 - ASM-03 (lane E, S06) - additive
+- `browser::framework`: a construction whose geometry is the new `ConstructionGeom::Frame` (an
+  `assembly.joint_origin`) is listed in the Construction folder with the default label
+  "Joint Origin<n>" (one match arm; no other change).

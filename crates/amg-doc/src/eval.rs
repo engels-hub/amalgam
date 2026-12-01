@@ -16,6 +16,7 @@ use crate::assembly::{BodyInstance, OccPath, Placements};
 use crate::id::{
     BodyId, ComponentId, ConstructionId, FeatureId, OccurrenceId, ParamId, Revision, SketchId,
 };
+use crate::joints::AsmItem;
 use crate::naming::{
     BodyNaming, EntityRef, NamingView, ResolutionRecord, ResolveError, Resolved, TopoRef,
 };
@@ -29,6 +30,8 @@ pub struct Evaluated {
     bodies: BTreeMap<BodyId, Arc<EvalBody>>,
     sketches: BTreeMap<SketchId, Arc<SketchGeom>>,
     construction: BTreeMap<ConstructionId, ConstructionGeom>,
+    /// Assembly items of healthy assembly features, with each one's context (S06 ASM-03).
+    asm_items: BTreeMap<FeatureId, (ComponentId, AsmItem)>,
     nodes: BTreeMap<FeatureId, NodeEval>,
     placements: Arc<Placements>,
     /// Body lineage (note §6.1): body → bodies it was consumed into or split into.
@@ -74,6 +77,18 @@ impl Evaluated {
     /// A construction plane/axis/point.
     pub fn construction(&self, id: ConstructionId) -> Option<&ConstructionGeom> {
         self.construction.get(&id)
+    }
+
+    /// The assembly item of a computed (not suppressed, not failed) assembly feature, such as
+    /// a joint's [`JointEval`](crate::joints::JointEval) (S06 ASM-03).
+    pub fn asm_item(&self, feature: FeatureId) -> Option<&AsmItem> {
+        self.asm_items.get(&feature).map(|(_, item)| item)
+    }
+
+    /// Every assembly item with its feature and context component, in feature id order (the
+    /// input of the assembly stage, ASM-04).
+    pub fn asm_items(&self) -> impl Iterator<Item = (FeatureId, ComponentId, &AsmItem)> + '_ {
+        self.asm_items.iter().map(|(f, (c, item))| (*f, *c, item))
     }
 
     /// Health and cache key of a timeline node.
@@ -144,6 +159,11 @@ impl Evaluated {
     /// Inserts or replaces construction geometry.
     pub fn set_construction(&mut self, id: ConstructionId, geom: ConstructionGeom) {
         self.construction.insert(id, geom);
+    }
+
+    /// Inserts or replaces the assembly item of `feature`, placed in `context`.
+    pub fn set_asm_item(&mut self, feature: FeatureId, context: ComponentId, item: AsmItem) {
+        self.asm_items.insert(feature, (context, item));
     }
 
     /// Stores the placements (assembly stage).
@@ -251,6 +271,9 @@ pub enum ConstructionGeom {
     Axis(Line3),
     /// Construction point.
     Point(Point3),
+    /// A joint origin (S06 ASM-03): a rigid frame whose columns are x, y, z and whose
+    /// translation is the origin. Read as a plane (its xy plane) by construction inputs.
+    Frame(Transform),
 }
 
 /// blake3 key of a feature's output (computed by DOC-03).

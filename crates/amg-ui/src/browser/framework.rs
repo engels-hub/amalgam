@@ -306,6 +306,8 @@ fn component(
                 Some(ConstructionGeom::Plane(_)) | None => (0, "Plane"),
                 Some(ConstructionGeom::Axis(_)) => (1, "Axis"),
                 Some(ConstructionGeom::Point(_)) => (2, "Point"),
+                // S06 ASM-03.
+                Some(ConstructionGeom::Frame(_)) => (2, "Joint Origin"),
             };
             counts[slot] += 1;
             let label = feature_name(env, k.0).unwrap_or_else(|| format!("{kind}{}", counts[slot]));
