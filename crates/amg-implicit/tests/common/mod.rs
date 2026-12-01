@@ -2,6 +2,10 @@
 
 #![allow(dead_code, clippy::expect_used, reason = "shared test helpers")]
 
+pub mod csg;
+#[cfg(feature = "fidget-bench")]
+pub mod fidget_tree;
+
 use std::sync::Arc;
 
 use amg_core::{Aabb3, Point3};

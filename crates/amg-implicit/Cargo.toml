@@ -11,7 +11,17 @@ publish.workspace = true
 amg-core.workspace = true
 amg-jobs.workspace = true
 amg-mesh.workspace = true
+blake3.workspace = true
 rayon.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+# IMP-01 differential oracle and benchmark only (S08 design note section 2; MPL-2.0, ADR-012,
+# THIRD_PARTY.md). Never a runtime path: enabled by `fidget-bench` alone.
+fidget = { version = "0.5.1", default-features = false, optional = true }
+
+[features]
+# fidget comparison tests and benches (dev only).
+fidget-bench = ["dep:fidget"]
 
 [dev-dependencies]
 # `corpus`: the MESH-28 corpus loader and the benchmark mesh generators (test support only).
@@ -22,6 +32,10 @@ proptest.workspace = true
 
 [[bench]]
 name = "mesh_sdf"
+harness = false
+
+[[bench]]
+name = "graph_eval"
 harness = false
 
 [lints]
