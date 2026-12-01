@@ -1,5 +1,6 @@
-//! Test-only features (`test.counter`, `test.box`, `test.add_mesh`) for `amg-doc`'s own tests
-//! and for the recompute-engine tests (DOC-03). Compiled with `cfg(test)` or the
+//! Test-only features (`test.counter`, `test.box`, `test.add_mesh`, `test.joint`) for
+//! `amg-doc`'s own tests and for the recompute-engine tests (DOC-03); `test.joint` (S06 ASM-04)
+//! emits an assembly item directly, so joint tests and golden mechanisms run without OCCT. Compiled with `cfg(test)` or the
 //! `test-features` cargo feature; never part of a shipping build.
 
 use std::collections::BTreeMap;
@@ -20,10 +21,11 @@ use crate::stub::{IndexedMesh, Shape};
 pub mod brep;
 
 /// Kinds registered by this module (the B-rep test features are in [`brep::KINDS`]).
-pub const KINDS: [&str; 5] = [
+pub const KINDS: [&str; 6] = [
     "test.add_mesh",
     "test.box",
     "test.counter",
+    "test.joint",
     "test.param_box",
     "test.slow",
 ];
@@ -277,3 +279,164 @@ impl Feature for TestSlow {
 }
 
 crate::register_feature!(TestSlow, "test.slow", version = 1);
+
+/// `(value, min, max, rest)` of a `test.joint` limit.
+pub type TestLimit = (
+    crate::joints::ValueSel,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+);
+
+/// An assembly item given directly (S06 ASM-04 `test.joint`): joint frames, rigid groups and
+/// motion links without geometry, for the solver tests and the golden mechanisms.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "test data, one per node, mirrors `AsmItem`"
+)]
+pub enum TestAsm {
+    /// A joint (`JointEval`); limits as `(value, min, max, rest)`.
+    Joint {
+        /// Joint type.
+        kind: crate::joints::JointKind,
+        /// Motion axis of A.
+        motion_axis: crate::joints::JointAxis,
+        /// Pin-slot slide axis.
+        slide_axis: Option<crate::joints::JointAxis>,
+        /// "To" path from the context.
+        a_path: crate::assembly::OccPath,
+        /// "To" frame in the leaf's component space.
+        a: amg_core::Transform,
+        /// "From" path from the context.
+        b_path: crate::assembly::OccPath,
+        /// "From" frame in the leaf's component space.
+        b: amg_core::Transform,
+        /// `(value, min, max, rest)`.
+        limits: Vec<TestLimit>,
+    },
+    /// A rigid group.
+    RigidGroup {
+        /// Member paths.
+        members: Vec<crate::assembly::OccPath>,
+        /// Transform of each member relative to member 0.
+        relative: Vec<amg_core::Transform>,
+    },
+    /// A motion link `v_b = k·v_a + c`.
+    MotionLink {
+        /// Driving joint and value.
+        a: (FeatureId, crate::joints::ValueSel),
+        /// Driven joint and value.
+        b: (FeatureId, crate::joints::ValueSel),
+        /// Ratio.
+        k: f64,
+        /// Offset.
+        c: f64,
+    },
+}
+
+/// `test.joint`: returns its [`TestAsm`] as the node's assembly item.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestJoint {
+    /// The item.
+    pub item: TestAsm,
+}
+
+impl TestJoint {
+    /// A `test.joint` emitting `item`.
+    pub fn new(item: &crate::joints::AsmItem) -> TestJoint {
+        use crate::joints::AsmItem;
+        let item = match item {
+            AsmItem::Joint(j) => TestAsm::Joint {
+                kind: j.kind,
+                motion_axis: j.motion_axis,
+                slide_axis: j.slide_axis,
+                a_path: j.a_path.clone(),
+                a: j.a,
+                b_path: j.b_path.clone(),
+                b: j.b,
+                limits: j
+                    .limits
+                    .iter()
+                    .map(|(s, l)| (*s, l.min, l.max, l.rest))
+                    .collect(),
+            },
+            AsmItem::RigidGroup(g) => TestAsm::RigidGroup {
+                members: g.members.clone(),
+                relative: g.relative.clone(),
+            },
+            AsmItem::MotionLink(l) => TestAsm::MotionLink {
+                a: l.a,
+                b: l.b,
+                k: l.k,
+                c: l.c,
+            },
+        };
+        TestJoint { item }
+    }
+
+    /// The assembly item.
+    pub fn item(&self) -> crate::joints::AsmItem {
+        use crate::joints::{AsmItem, JointEval, Limits, MotionLinkEval, RigidGroupEval};
+        match &self.item {
+            TestAsm::Joint {
+                kind,
+                motion_axis,
+                slide_axis,
+                a_path,
+                a,
+                b_path,
+                b,
+                limits,
+            } => AsmItem::Joint(JointEval {
+                kind: *kind,
+                motion_axis: *motion_axis,
+                slide_axis: *slide_axis,
+                a_path: a_path.clone(),
+                a: *a,
+                b_path: b_path.clone(),
+                b: *b,
+                limits: limits
+                    .iter()
+                    .map(|(s, min, max, rest)| {
+                        (
+                            *s,
+                            Limits {
+                                min: *min,
+                                max: *max,
+                                rest: *rest,
+                            },
+                        )
+                    })
+                    .collect(),
+            }),
+            TestAsm::RigidGroup { members, relative } => AsmItem::RigidGroup(RigidGroupEval {
+                members: members.clone(),
+                relative: relative.clone(),
+            }),
+            TestAsm::MotionLink { a, b, k, c } => AsmItem::MotionLink(MotionLinkEval {
+                a: *a,
+                b: *b,
+                k: *k,
+                c: *c,
+            }),
+        }
+    }
+}
+
+impl Feature for TestJoint {
+    fn inputs(&self) -> Vec<Dependency> {
+        Vec::new()
+    }
+
+    fn compute(&self, _ctx: &mut RecomputeCtx<'_>) -> Result<FeatureOutput, FeatureError> {
+        Ok(FeatureOutput {
+            assembly: Some(self.item()),
+            ..FeatureOutput::default()
+        })
+    }
+}
+
+crate::register_feature!(TestJoint, "test.joint", version = 1);

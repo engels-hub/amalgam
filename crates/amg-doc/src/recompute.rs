@@ -39,6 +39,7 @@ use crate::feature::{
     RecomputeCtx,
 };
 use crate::id::{BodyId, ComponentId, ConstructionId, FeatureId, SketchId};
+use crate::joints::AsmItem;
 use crate::model::{Design, DesignMode};
 use crate::naming::{EntityRef, ResolutionRecord};
 use crate::param::Expr;
@@ -212,17 +213,45 @@ impl<'a> Pass<'a> {
                 }
             }
         }
-        // Assembly stage: placements are the seeds (pending over captured over base) until the
-        // joint solver (ASM-04) solves them. The running table now holds the captured layer at
-        // the marker.
-        self.out
-            .set_placements(Arc::new(Placements::seeded(self.design, &self.positions)));
+        // Assembly stage (S06 note §7): the seeds (pending over captured over base; the running
+        // table now holds the captured layer at the marker) solved by the joint solver.
+        self.assembly_stage();
         self.job.progress(1.0);
         Ok(RecomputeResult {
             evaluated: self.out,
             computed: self.computed,
             cached: self.cached,
         })
+    }
+
+    /// The assembly stage: collects the assembly items of the computed nodes in timeline order,
+    /// solves (or reuses the solution of an unchanged key) and turns the findings into node
+    /// warnings.
+    fn assembly_stage(&mut self) {
+        let tl = self.design.timeline();
+        let items: Vec<(FeatureId, ComponentId, AsmItem)> = tl
+            .nodes()
+            .take(tl.marker())
+            .filter_map(|n| {
+                self.out
+                    .asm_item(n.id)
+                    .map(|i| (n.id, n.context, i.clone()))
+            })
+            .collect();
+        if items.is_empty() {
+            self.out
+                .set_placements(Arc::new(Placements::seeded(self.design, &self.positions)));
+            return;
+        }
+        let stage = crate::joints::run_stage(self.design, &self.positions, &items, self.cache);
+        self.out.set_placements(stage.placements);
+        for d in &stage.solution.diagnostics {
+            if d.issue.is_warning() {
+                self.out
+                    .add_node_warning(d.feature, diag(d.issue.message(), None));
+            }
+        }
+        self.out.set_asm_solution(Some(stage.solution));
     }
 
     /// In direct mode the baked bodies are the starting state (DOC-08): they are present before

@@ -222,6 +222,17 @@ pub enum Command {
         /// `(occurrence, local transform relative to its parent)`.
         moves: Vec<(OccurrenceId, Transform)>,
     },
+    /// `SetOccurrenceTransforms` with the joint states of the joints involved (S06 ASM-04): a
+    /// direct, non-pending placement (joint creation snap, scripts, direct mode, the direct-mode
+    /// commit of `AsmDrag::finish`). Moves and states go to the layer effective at the marker
+    /// (a capture node listing them, else the base); their pending entries are dropped. All or
+    /// none.
+    PlaceOccurrences {
+        /// `(occurrence, local transform relative to its parent)`.
+        moves: Vec<(OccurrenceId, Transform)>,
+        /// Unwrapped values of the joints moved along.
+        joint_states: Vec<(FeatureId, JointState)>,
+    },
     /// An interactive move (gizmo, drag, drive, rest, motion-study frame) merged into the
     /// pending positions (S06 ASM-13); nothing is recomputed. Refused for a grounded
     /// occurrence and in direct mode.
@@ -373,7 +384,9 @@ impl Command {
             Command::SetOccurrenceGrounded { grounded: true, .. } => "Ground",
             Command::SetOccurrenceGrounded { .. } => "Unground",
             Command::SetOccurrenceName { .. } => "Rename occurrence",
-            Command::SetOccurrenceTransforms { .. } => "Place occurrences",
+            Command::SetOccurrenceTransforms { .. } | Command::PlaceOccurrences { .. } => {
+                "Place occurrences"
+            }
             Command::SetPendingPositions { .. } => "Move components",
             Command::CapturePositions { .. } => "Capture position",
             Command::RevertPositions => "Revert position",
@@ -786,6 +799,17 @@ fn run(d: &mut Design, cmd: Command) -> Result<Created, CommandError> {
         Command::SetOccurrenceName { occ, name } => d.set_occurrence_name(occ, name)?,
         Command::SetOccurrenceTransforms { moves } => {
             d.place_occurrences(&moves)?;
+        }
+        Command::PlaceOccurrences {
+            moves,
+            joint_states,
+        } => {
+            if moves.is_empty() && joint_states.is_empty() {
+                return Err(CommandError::Invalid("nothing to place".to_owned()));
+            }
+            d.check_position_joints(&joint_states)?;
+            d.place_occurrences(&moves)?;
+            d.place_joint_states(&joint_states)?;
         }
         Command::SetPendingPositions {
             moves,

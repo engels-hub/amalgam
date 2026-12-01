@@ -2220,3 +2220,16 @@ Small changes in `recompute.rs`; no change to `Dependency`, `design.json` or `EN
   `CACHE_FORMAT`, `FORMAT_VERSION` and existing `design.json` unchanged.
 - `Placements::{parent_of, component_of, relative(from, path)}`.
 - Details: S06 Refinement log 2026-12-01 (ASM-03).
+
+### 2026-12-01 - ASM-04 landed (lane E, additive)
+- `amg_doc::joints`: the joint solver (`solve_assembly`, `SolveOptions`, `AsmSolution`, `AsmStats`,
+  `AsmDiagnostic`, `AsmIssue`), the assembly stage (`assembly_stage`, `StageOutput`,
+  `items_in_order`) and the drag (`AsmDrag`, `DragTarget`, `DragFrame`, `Stop`, `ContactCheck`).
+- Recompute: after the timeline pass the assembly stage solves the seeds; solved placements go to
+  `Evaluated::placements`, findings to `Evaluated::asm_diagnostics` and as `Health::Warning` on
+  the joint nodes; `Evaluated::{joint_state, asm_dof, asm_stats, set_asm_solution}`. Designs
+  without assembly items are unaffected. `GeomCache` keeps the last 4 stage solutions by key.
+- `Command::PlaceOccurrences { moves, joint_states }`; `Design::joint_states` base layer
+  (serde-defaulted, omitted while empty: no `FORMAT_VERSION` bump, existing `design.json`
+  unchanged), `Design::{base_joint_state, place_joint_states}`.
+- Details: S06 Refinement log 2026-12-01 (ASM-04).
