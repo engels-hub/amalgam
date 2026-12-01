@@ -187,6 +187,10 @@ pub enum AsmPrepError {
     /// An assembly operation failed (ASM-03: an invalid occurrence path).
     #[error(transparent)]
     Asm(#[from] amg_doc::joints::AsmError),
+    /// ASM-05: the built feature is not valid (too few rigid-group members, both joint sides on
+    /// one occurrence, ...).
+    #[error("{0}")]
+    Invalid(String),
 }
 
 impl amg_core::Diagnostic for AsmPrepError {}

@@ -2239,3 +2239,14 @@ Small changes in `recompute.rs`; no change to `Dependency`, `design.json` or `EN
   with some local transforms replaced (the drag tool's overlay of the released, rest-applied
   place). No behaviour change.
 - Details: S06 Refinement log 2026-12-01 (ASM-12).
+
+### 2026-12-01 - ASM-05 landed (lane E; behaviour change in the solver, no API change)
+- `amg_doc::joints` solver: a rigid cluster (rigid group or rigidly joined occurrences) now
+  follows a member that was moved on its own. A cluster is seeded from its root (lowest node);
+  when another member has a pending move that disagrees with the cluster (> 1e-9 mm) and the root
+  has none (or that member is the only disagreeing pending member while ≥ 2 pending members
+  agree), the root's seed is taken from that member. Before, such a move snapped back.
+  `ContextModel::write_back` compares the solved pose with the incoming placement instead of the
+  (possibly re-seeded) node seed. Designs without rigid clusters, or whose cluster members agree,
+  solve exactly as before (ASM-04 tests, goldens and benches unchanged).
+- Details: S06 Refinement log 2026-12-01 (ASM-05).

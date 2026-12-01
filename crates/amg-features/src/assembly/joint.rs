@@ -73,12 +73,12 @@ impl JointFeature {
         }
     }
 
-    fn limit_exprs(&self) -> impl Iterator<Item = &Expr> {
+    pub(super) fn limit_exprs(&self) -> impl Iterator<Item = &Expr> {
         self.limits.iter().flat_map(|(_, l)| l.exprs())
     }
 }
 
-fn invalid(field: &'static str, msg: impl Into<String>) -> FeatureError {
+pub(super) fn invalid(field: &'static str, msg: impl Into<String>) -> FeatureError {
     FeatureError::InvalidValue {
         field,
         msg: msg.into(),
@@ -86,7 +86,7 @@ fn invalid(field: &'static str, msg: impl Into<String>) -> FeatureError {
 }
 
 /// Inputs of the two origins, without duplicates, in a fixed order.
-fn origin_inputs(origins: &[&JointOrigin]) -> Vec<Dependency> {
+pub(super) fn origin_inputs(origins: &[&JointOrigin]) -> Vec<Dependency> {
     let mut out: Vec<Dependency> = Vec::new();
     for o in origins {
         for d in o.dependencies() {
@@ -113,53 +113,14 @@ impl Feature for JointFeature {
     fn exprs_mut(&mut self) -> Vec<(&mut Expr, Dimension)> {
         let mut out = self.to.exprs_mut();
         out.extend(self.from.exprs_mut());
-        for (sel, l) in &mut self.limits {
-            let dim = if sel.is_angle() {
-                Dimension::ANGLE
-            } else {
-                Dimension::LENGTH
-            };
-            out.extend(
-                [&mut l.min, &mut l.max, &mut l.rest]
-                    .into_iter()
-                    .flatten()
-                    .map(|e| (e, dim)),
-            );
-        }
+        out.extend(limit_exprs_mut(&mut self.limits));
         out
     }
 
     fn validate(&self) -> Result<(), FeatureError> {
         self.to.validate()?;
         self.from.validate()?;
-        match (self.kind, self.slide_axis) {
-            (JointKind::PinSlot, Some(s)) if s != self.motion_axis => {}
-            (JointKind::PinSlot, _) => {
-                return Err(invalid(
-                    "slide_axis",
-                    "a pin-slot joint needs a slide axis other than its motion axis",
-                ));
-            }
-            (_, Some(_)) => {
-                return Err(invalid(
-                    "slide_axis",
-                    "only a pin-slot joint has a slide axis",
-                ));
-            }
-            (_, None) => {}
-        }
-        let mut seen = BTreeSet::new();
-        for (sel, _) in &self.limits {
-            if !self.kind.values().contains(sel) {
-                return Err(invalid(
-                    "limits",
-                    format!("a {:?} joint has no {sel:?} value", self.kind),
-                ));
-            }
-            if !seen.insert(*sel) {
-                return Err(invalid("limits", format!("{sel:?} is limited twice")));
-            }
-        }
+        validate_motion(self.kind, self.motion_axis, self.slide_axis, &self.limits)?;
         match (self.to.path.first(), self.from.path.first()) {
             (None, None) => Err(invalid(
                 "from",
@@ -176,44 +137,7 @@ impl Feature for JointFeature {
     fn compute(&self, ctx: &mut RecomputeCtx<'_>) -> Result<FeatureOutput, FeatureError> {
         let a = origin_frame(ctx, &self.to)?;
         let b = origin_frame(ctx, &self.from)? * Transform::from_rotation_x(std::f64::consts::PI);
-        let mut warnings = Vec::new();
-        let mut limits = Vec::with_capacity(self.limits.len());
-        for (sel, spec) in &self.limits {
-            let eval = |e: &Option<Expr>| -> Result<Option<f64>, FeatureError> {
-                e.as_ref()
-                    .map(|e| {
-                        if sel.is_angle() {
-                            ctx.eval_angle(e)
-                        } else {
-                            ctx.eval_length(e)
-                        }
-                    })
-                    .transpose()
-            };
-            let l = Limits {
-                min: eval(&spec.min)?,
-                max: eval(&spec.max)?,
-                rest: eval(&spec.rest)?,
-            };
-            if let (Some(lo), Some(hi)) = (l.min, l.max)
-                && lo > hi
-            {
-                return Err(invalid(
-                    "limits",
-                    format!("{sel:?}: the minimum {lo} is above the maximum {hi}"),
-                ));
-            }
-            if let Some(r) = l.rest
-                && (l.min.is_some_and(|lo| r < lo) || l.max.is_some_and(|hi| r > hi))
-            {
-                warnings.push(Diagnostic {
-                    message: format!("{sel:?}: the rest value {r} is outside the limits"),
-                    cause: None,
-                    entities: Vec::new(),
-                });
-            }
-            limits.push((*sel, l));
-        }
+        let (limits, warnings) = eval_limits(ctx, &self.limits)?;
         Ok(FeatureOutput {
             assembly: Some(AsmItem::Joint(JointEval {
                 kind: self.kind,
@@ -229,6 +153,114 @@ impl Feature for JointFeature {
             ..FeatureOutput::default()
         })
     }
+}
+
+/// Checks the slide axis against the type and that every limit is a value of the type, once
+/// (`assembly.joint` and `assembly.as_built_joint`).
+pub(super) fn validate_motion(
+    kind: JointKind,
+    motion_axis: JointAxis,
+    slide_axis: Option<JointAxis>,
+    limits: &[(ValueSel, LimitSpec)],
+) -> Result<(), FeatureError> {
+    match (kind, slide_axis) {
+        (JointKind::PinSlot, Some(s)) if s != motion_axis => {}
+        (JointKind::PinSlot, _) => {
+            return Err(invalid(
+                "slide_axis",
+                "a pin-slot joint needs a slide axis other than its motion axis",
+            ));
+        }
+        (_, Some(_)) => {
+            return Err(invalid(
+                "slide_axis",
+                "only a pin-slot joint has a slide axis",
+            ));
+        }
+        (_, None) => {}
+    }
+    let mut seen = BTreeSet::new();
+    for (sel, _) in limits {
+        if !kind.values().contains(sel) {
+            return Err(invalid(
+                "limits",
+                format!("a {kind:?} joint has no {sel:?} value"),
+            ));
+        }
+        if !seen.insert(*sel) {
+            return Err(invalid("limits", format!("{sel:?} is limited twice")));
+        }
+    }
+    Ok(())
+}
+
+/// The limit expressions with their dimensions (they become model parameters).
+pub(super) fn limit_exprs_mut(limits: &mut [(ValueSel, LimitSpec)]) -> Vec<(&mut Expr, Dimension)> {
+    let mut out = Vec::new();
+    for (sel, l) in limits {
+        let dim = if sel.is_angle() {
+            Dimension::ANGLE
+        } else {
+            Dimension::LENGTH
+        };
+        out.extend(
+            [&mut l.min, &mut l.max, &mut l.rest]
+                .into_iter()
+                .flatten()
+                .map(|e| (e, dim)),
+        );
+    }
+    out
+}
+
+/// Evaluated limits per joint value.
+pub(super) type EvalLimits = Vec<(ValueSel, Limits)>;
+
+/// Evaluates the limits: an error when a minimum is above its maximum, a warning when a rest
+/// value is outside its limits.
+pub(super) fn eval_limits(
+    ctx: &RecomputeCtx<'_>,
+    specs: &[(ValueSel, LimitSpec)],
+) -> Result<(EvalLimits, Vec<Diagnostic>), FeatureError> {
+    let mut warnings = Vec::new();
+    let mut limits = Vec::with_capacity(specs.len());
+    for (sel, spec) in specs {
+        let eval = |e: &Option<Expr>| -> Result<Option<f64>, FeatureError> {
+            e.as_ref()
+                .map(|e| {
+                    if sel.is_angle() {
+                        ctx.eval_angle(e)
+                    } else {
+                        ctx.eval_length(e)
+                    }
+                })
+                .transpose()
+        };
+        let l = Limits {
+            min: eval(&spec.min)?,
+            max: eval(&spec.max)?,
+            rest: eval(&spec.rest)?,
+        };
+        if let (Some(lo), Some(hi)) = (l.min, l.max)
+            && lo > hi
+        {
+            return Err(invalid(
+                "limits",
+                format!("{sel:?}: the minimum {lo} is above the maximum {hi}"),
+            ));
+        }
+        if let Some(r) = l.rest
+            && (l.min.is_some_and(|lo| r < lo) || l.max.is_some_and(|hi| r > hi))
+        {
+            warnings.push(Diagnostic {
+                message: format!("{sel:?}: the rest value {r} is outside the limits"),
+                cause: None,
+                entities: Vec::new(),
+            });
+        }
+        limits.push((*sel, l));
+    }
+    Ok((limits, warnings))
 }
 
 register_feature!(JointFeature, "assembly.joint", version = 1);

@@ -27,10 +27,14 @@
 //!   mechanism through its joints live (joint solver, no recompute), stops at limits and says
 //!   why in the status bar, shows DOF arrows on the dragged joints' glyphs, and the release
 //!   leaves one pending move (rest values applied).
+//! - **As-built Joint and Rigid Group** ([`as_built`], ASM-05): Fusion's dialogs for a joint
+//!   between components where they already are (nothing moves) and for components that move
+//!   as one; both also edit their timeline nodes.
 //!
 //! [`Document::set_active_component`]: amg_doc::Document::set_active_component
 
 mod actions;
+pub mod as_built;
 mod browser;
 pub mod drag;
 pub mod glyphs;
@@ -43,6 +47,9 @@ mod state;
 use amg_doc::DesignMode;
 
 pub use actions::{selected_bodies, selected_occurrences};
+pub use as_built::{
+    AS_BUILT_JOINT_CMD, AsBuiltJointTool, AsBuiltSel, RIGID_GROUP_CMD, RigidGroupTool,
+};
 pub use drag::{DRAG_CMD, DRAG_LABEL, DragTool};
 pub use glyphs::JointGlyph;
 pub use joint::{JOINT_CMD, JOINT_ORIGIN_CMD, JointOriginTool, JointTab, JointTool};
@@ -89,6 +96,10 @@ pub mod cmd {
     pub const JOINT: CmdId = super::joint::JOINT_CMD;
     /// Joint Origin (ASM-11).
     pub const JOINT_ORIGIN: CmdId = super::joint::JOINT_ORIGIN_CMD;
+    /// As-built Joint (ASM-05).
+    pub const AS_BUILT_JOINT: CmdId = super::as_built::AS_BUILT_JOINT_CMD;
+    /// Rigid Group (ASM-05).
+    pub const RIGID_GROUP: CmdId = super::as_built::RIGID_GROUP_CMD;
 
     /// The selection and browser commands of ASM-10 (Move and Revert are separate).
     pub const ALL: [CmdId; 9] = [
@@ -496,12 +507,57 @@ pub fn register(r: &mut Registrar<'_>) {
         .with_keywords(&["assembly", "component", "joint", "origin", "frame"])
         .in_group(GroupId("design.solid.assemble"), 30),
     );
+    r.command(
+        CommandDef::new(
+            AS_BUILT_JOINT_CMD.0,
+            "As-built Joint",
+            CmdAction::StartTool(as_built::start_as_built),
+        )
+        .with_icon(crate::icons::cmd::ASSEMBLY_AS_BUILT_JOINT)
+        .with_enabler(Enabler::When(as_built::can_as_built))
+        .with_tooltip("Join two components where they are now: nothing moves")
+        .with_keywords(&[
+            "assembly",
+            "component",
+            "joint",
+            "as-built",
+            "as built",
+            "revolute",
+            "slider",
+        ])
+        .in_group(GroupId("design.solid.assemble"), 25),
+    );
+    r.command(
+        CommandDef::new(
+            RIGID_GROUP_CMD.0,
+            "Rigid Group",
+            CmdAction::StartTool(as_built::start_rigid_group),
+        )
+        .with_icon(crate::icons::cmd::ASSEMBLY_RIGID_GROUP)
+        .with_enabler(Enabler::When(as_built::can_rigid_group))
+        .with_tooltip("Lock components together so they move as one")
+        .with_keywords(&["assembly", "component", "rigid", "group", "lock"])
+        .in_group(GroupId("design.solid.assemble"), 40),
+    );
     for (kind, display_name, icon, start) in [
+        (
+            amg_features::assembly::AS_BUILT_JOINT_KIND,
+            "As-built Joint",
+            crate::icons::cmd::ASSEMBLY_AS_BUILT_JOINT,
+            as_built::start_as_built
+                as fn(&crate::tool::ToolInit<'_>) -> Box<dyn crate::tool::Tool>,
+        ),
+        (
+            amg_features::assembly::RIGID_GROUP_KIND,
+            "Rigid Group",
+            crate::icons::cmd::ASSEMBLY_RIGID_GROUP,
+            as_built::start_rigid_group,
+        ),
         (
             amg_features::assembly::JOINT_KIND,
             "Joint",
             crate::icons::cmd::ASSEMBLY_JOINT,
-            joint::start_joint as fn(&crate::tool::ToolInit<'_>) -> Box<dyn crate::tool::Tool>,
+            joint::start_joint,
         ),
         (
             amg_features::assembly::JOINT_ORIGIN_KIND,

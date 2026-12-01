@@ -143,7 +143,7 @@ pub fn value_label(v: ValueSel) -> &'static str {
     }
 }
 
-fn axis_label(a: JointAxis) -> &'static str {
+pub(super) fn axis_label(a: JointAxis) -> &'static str {
     match a {
         JointAxis::X => "X",
         JointAxis::Y => "Y",
@@ -167,9 +167,9 @@ fn inline(s: &str) -> Expr {
 
 /// The text of one expression field and the model parameter it is bound to (edit).
 #[derive(Clone, Debug, PartialEq)]
-struct ExprField {
-    text: String,
-    param: Option<ParamId>,
+pub(super) struct ExprField {
+    pub(super) text: String,
+    pub(super) param: Option<ParamId>,
     dim: Dimension,
 }
 
@@ -198,7 +198,7 @@ impl ExprField {
     }
 
     /// The expression a commit stores (the bound parameter, else the text).
-    fn stored(&self) -> Expr {
+    pub(super) fn stored(&self) -> Expr {
         match self.param {
             Some(p) => Expr::Param(p),
             None => inline(self.text.trim()),
@@ -211,14 +211,18 @@ impl ExprField {
     }
 
     /// The bound parameter's new source, if the text changed.
-    fn changed(&self, params: &ParamTable) -> Option<(ParamId, String)> {
+    pub(super) fn changed(&self, params: &ParamTable) -> Option<(ParamId, String)> {
         let p = self.param?;
         let now = params.get(p).map(|q| q.expr.0.trim().to_owned());
         (now.as_deref() != Some(self.text.trim())).then(|| (p, self.text.trim().to_owned()))
     }
 
     /// The value, or the error message.
-    fn value(&self, params: &ParamTable, units: &amg_doc::UnitPrefs) -> Result<f64, String> {
+    pub(super) fn value(
+        &self,
+        params: &ParamTable,
+        units: &amg_doc::UnitPrefs,
+    ) -> Result<f64, String> {
         params
             .resolve(&self.preview(), self.dim, units)
             .map(|q| q.value)
@@ -320,14 +324,14 @@ impl AlignFields {
 
 /// Minimum, maximum and rest of one value: on / off and the expression.
 #[derive(Clone, Debug, PartialEq)]
-struct LimitRow {
-    value: ValueSel,
-    on: [bool; 3],
-    fields: [ExprField; 3],
+pub(super) struct LimitRow {
+    pub(super) value: ValueSel,
+    pub(super) on: [bool; 3],
+    pub(super) fields: [ExprField; 3],
 }
 
 impl LimitRow {
-    fn new(value: ValueSel) -> LimitRow {
+    pub(super) fn new(value: ValueSel) -> LimitRow {
         let d = dim_of(value);
         let (lo, hi) = if value.is_angle() {
             ("0 deg", "90 deg")
@@ -345,7 +349,7 @@ impl LimitRow {
         }
     }
 
-    fn of(value: ValueSel, spec: &LimitSpec, params: &ParamTable) -> LimitRow {
+    pub(super) fn of(value: ValueSel, spec: &LimitSpec, params: &ParamTable) -> LimitRow {
         let mut row = LimitRow::new(value);
         for (i, e) in [&spec.min, &spec.max, &spec.rest].into_iter().enumerate() {
             if let Some(e) = e {
@@ -356,7 +360,7 @@ impl LimitRow {
         row
     }
 
-    fn spec(&self, preview: bool) -> Option<LimitSpec> {
+    pub(super) fn spec(&self, preview: bool) -> Option<LimitSpec> {
         let e = |i: usize| {
             self.on[i].then(|| {
                 if preview {
@@ -375,7 +379,11 @@ impl LimitRow {
     }
 
     /// `(min, max)` when both are on and evaluate.
-    fn range(&self, params: &ParamTable, units: &amg_doc::UnitPrefs) -> Option<(f64, f64)> {
+    pub(super) fn range(
+        &self,
+        params: &ParamTable,
+        units: &amg_doc::UnitPrefs,
+    ) -> Option<(f64, f64)> {
         if !(self.on[0] && self.on[1]) {
             return None;
         }
@@ -434,7 +442,7 @@ impl Side {
 }
 
 /// The joint's moving side and its new local placement (relative to its parent).
-type SnapMove = (OccurrenceId, Transform);
+pub(super) type SnapMove = (OccurrenceId, Transform);
 
 /// The Joint tool (see the module docs).
 #[derive(Debug)]
@@ -645,42 +653,17 @@ impl JointTool {
     /// The values at `phase` (cycles): each value runs over its limits' range (both limits
     /// on), else a full turn for angles and ±[`ANIMATE_SLIDE_MM`] for slides.
     fn animated_values(&self, env: &CmdEnv<'_>, phase: f64) -> JointState {
-        let params = env.design.params();
-        let s = (TAU * phase).sin();
-        let values = self
-            .kind
-            .values()
-            .iter()
-            .map(|&v| {
-                let range = self
-                    .limits
-                    .iter()
-                    .find(|r| r.value == v)
-                    .and_then(|r| r.range(params, &self.units));
-                let x = match range {
-                    Some((lo, hi)) => lo + (hi - lo) * 0.5 * (1.0 - (TAU * phase).cos()),
-                    None if v.is_angle() => TAU * phase.rem_euclid(1.0) - PI,
-                    None => ANIMATE_SLIDE_MM * s,
-                };
-                (v, x)
-            })
-            .collect();
-        JointState { values }
+        animated_values(
+            self.kind,
+            &self.limits,
+            env.design.params(),
+            &self.units,
+            phase,
+        )
     }
 
     fn sync_limits(&mut self) {
-        let old = std::mem::take(&mut self.limits);
-        self.limits = self
-            .kind
-            .values()
-            .iter()
-            .map(|&v| {
-                old.iter()
-                    .find(|r| r.value == v)
-                    .cloned()
-                    .unwrap_or_else(|| LimitRow::new(v))
-            })
-            .collect();
+        self.limits = limit_rows(self.kind, &self.limits);
     }
 
     // ---- the feature and the snap ----
@@ -734,22 +717,8 @@ impl JointTool {
         if let Some(e) = self.align.error(params, &self.units) {
             return Some(e);
         }
-        for r in &self.limits {
-            for (i, f) in r.fields.iter().enumerate() {
-                if r.on[i]
-                    && let Err(e) = f.value(params, &self.units)
-                {
-                    return Some(e);
-                }
-            }
-            if let Some((lo, hi)) = r.range(params, &self.units)
-                && lo > hi
-            {
-                return Some(format!(
-                    "{}: the minimum is above the maximum",
-                    value_label(r.value)
-                ));
-            }
+        if let Some(e) = limits_problem(&self.limits, params, &self.units) {
+            return Some(e);
         }
         amg_doc::Feature::validate(&f).err().map(|e| e.to_string())
     }
@@ -928,93 +897,185 @@ impl JointTool {
 
     fn motion_ui(&mut self, ui: &mut egui::Ui) {
         ui.label("Type");
-        let mut chosen = None;
-        egui::Grid::new("amg_joint_types")
-            .num_columns(4)
-            .show(ui, |ui| {
-                for (n, k) in JointKind::ALL.into_iter().enumerate() {
-                    let r = ui.add(
-                        crate::icons::button(ui, kind_icon(k), kind_label(k), true)
-                            .selected(self.kind == k),
-                    );
-                    if r.clicked() {
-                        chosen = Some(k);
-                    }
-                    if n % 4 == 3 {
-                        ui.end_row();
-                    }
-                }
-            });
-        if let Some(k) = chosen {
+        if let Some(k) = type_buttons(ui, self.kind) {
             self.set_kind(k);
         }
-        if self.kind != JointKind::Rigid {
-            let mut axis = self.motion_axis;
-            ui.horizontal(|ui| {
-                ui.label(labels::AXIS);
-                for a in [JointAxis::Z, JointAxis::X, JointAxis::Y] {
-                    ui.selectable_value(&mut axis, a, axis_label(a));
-                }
-            });
-            if axis != self.motion_axis {
-                self.motion_axis = axis;
-                if self.slide_axis == axis {
-                    self.slide_axis = [JointAxis::X, JointAxis::Y, JointAxis::Z]
-                        .into_iter()
-                        .find(|a| *a != axis)
-                        .unwrap_or(JointAxis::X);
-                }
+        if let Some((motion, slide)) = axes_ui(ui, self.kind, self.motion_axis, self.slide_axis) {
+            if motion != self.motion_axis {
                 self.stop_animation();
-                self.dirty = true;
             }
-        }
-        if self.kind == JointKind::PinSlot {
-            let mut slide = self.slide_axis;
-            ui.horizontal(|ui| {
-                ui.label(labels::SLIDE_AXIS);
-                for a in [JointAxis::X, JointAxis::Y, JointAxis::Z] {
-                    if a != self.motion_axis {
-                        ui.selectable_value(&mut slide, a, axis_label(a));
-                    }
-                }
-            });
-            if slide != self.slide_axis {
-                self.slide_axis = slide;
-                self.dirty = true;
-            }
+            self.motion_axis = motion;
+            self.slide_axis = slide;
+            self.dirty = true;
         }
     }
 
     fn limits_ui(&mut self, ui: &mut egui::Ui, params: &ParamTable) {
-        if self.limits.is_empty() {
-            ui.weak("A rigid joint has no motion to limit");
-            return;
-        }
-        let mut changed = false;
-        for row in &mut self.limits {
-            ui.strong(value_label(row.value));
-            egui::Grid::new(("amg_joint_limits", row.value))
-                .num_columns(2)
-                .show(ui, |ui| {
-                    for (i, which) in [labels::MIN, labels::MAX, labels::REST].iter().enumerate() {
-                        let name = format!("{which} {}", value_label(row.value));
-                        changed |= ui.checkbox(&mut row.on[i], name.clone()).changed();
-                        ui.add_enabled_ui(row.on[i], |ui| {
-                            changed |=
-                                row.fields[i].ui(ui, &format!("{name} value"), params, &self.units);
-                        });
-                        ui.end_row();
-                    }
-                });
-        }
-        if changed {
+        if limits_ui(ui, &mut self.limits, params, &self.units) {
             self.dirty = true;
         }
     }
 }
 
+/// The values of a joint of `kind` at `phase` (cycles): each value runs over its limits' range
+/// (both limits on), else a full turn for angles and ±[`ANIMATE_SLIDE_MM`] for slides.
+pub(super) fn animated_values(
+    kind: JointKind,
+    limits: &[LimitRow],
+    params: &ParamTable,
+    units: &amg_doc::UnitPrefs,
+    phase: f64,
+) -> JointState {
+    let s = (TAU * phase).sin();
+    let values = kind
+        .values()
+        .iter()
+        .map(|&v| {
+            let range = limits
+                .iter()
+                .find(|r| r.value == v)
+                .and_then(|r| r.range(params, units));
+            let x = match range {
+                Some((lo, hi)) => lo + (hi - lo) * 0.5 * (1.0 - (TAU * phase).cos()),
+                None if v.is_angle() => TAU * phase.rem_euclid(1.0) - PI,
+                None => ANIMATE_SLIDE_MM * s,
+            };
+            (v, x)
+        })
+        .collect();
+    JointState { values }
+}
+
+/// Limit rows for the values of `kind`, keeping the rows of `old` that still apply.
+pub(super) fn limit_rows(kind: JointKind, old: &[LimitRow]) -> Vec<LimitRow> {
+    kind.values()
+        .iter()
+        .map(|&v| {
+            old.iter()
+                .find(|r| r.value == v)
+                .cloned()
+                .unwrap_or_else(|| LimitRow::new(v))
+        })
+        .collect()
+}
+
+/// The first problem of the limit rows: a field that does not evaluate, or a minimum above
+/// its maximum.
+pub(super) fn limits_problem(
+    rows: &[LimitRow],
+    params: &ParamTable,
+    units: &amg_doc::UnitPrefs,
+) -> Option<String> {
+    for r in rows {
+        for (i, f) in r.fields.iter().enumerate() {
+            if r.on[i]
+                && let Err(e) = f.value(params, units)
+            {
+                return Some(e);
+            }
+        }
+        if let Some((lo, hi)) = r.range(params, units)
+            && lo > hi
+        {
+            return Some(format!(
+                "{}: the minimum is above the maximum",
+                value_label(r.value)
+            ));
+        }
+    }
+    None
+}
+
+/// Draws the limit rows (Minimum / Maximum / Rest per value); true if one changed.
+pub(super) fn limits_ui(
+    ui: &mut egui::Ui,
+    rows: &mut [LimitRow],
+    params: &ParamTable,
+    units: &amg_doc::UnitPrefs,
+) -> bool {
+    if rows.is_empty() {
+        ui.weak("A rigid joint has no motion to limit");
+        return false;
+    }
+    let mut changed = false;
+    for row in rows {
+        ui.strong(value_label(row.value));
+        egui::Grid::new(("amg_joint_limits", row.value))
+            .num_columns(2)
+            .show(ui, |ui| {
+                for (i, which) in [labels::MIN, labels::MAX, labels::REST].iter().enumerate() {
+                    let name = format!("{which} {}", value_label(row.value));
+                    changed |= ui.checkbox(&mut row.on[i], name.clone()).changed();
+                    ui.add_enabled_ui(row.on[i], |ui| {
+                        changed |= row.fields[i].ui(ui, &format!("{name} value"), params, units);
+                    });
+                    ui.end_row();
+                }
+            });
+    }
+    changed
+}
+
+/// Draws the type buttons (four per row); the clicked type, if any.
+pub(super) fn type_buttons(ui: &mut egui::Ui, current: JointKind) -> Option<JointKind> {
+    let mut chosen = None;
+    egui::Grid::new("amg_joint_types")
+        .num_columns(4)
+        .show(ui, |ui| {
+            for (n, k) in JointKind::ALL.into_iter().enumerate() {
+                let r = ui.add(
+                    crate::icons::button(ui, kind_icon(k), kind_label(k), true)
+                        .selected(current == k),
+                );
+                if r.clicked() {
+                    chosen = Some(k);
+                }
+                if n % 4 == 3 {
+                    ui.end_row();
+                }
+            }
+        });
+    chosen
+}
+
+/// Draws the rotation / slide axis (not for rigid joints) and the pin-slot slide axis; the
+/// new `(motion_axis, slide_axis)` if one changed.
+pub(super) fn axes_ui(
+    ui: &mut egui::Ui,
+    kind: JointKind,
+    motion_axis: JointAxis,
+    slide_axis: JointAxis,
+) -> Option<(JointAxis, JointAxis)> {
+    let (mut motion, mut slide) = (motion_axis, slide_axis);
+    if kind != JointKind::Rigid {
+        ui.horizontal(|ui| {
+            ui.label(labels::AXIS);
+            for a in [JointAxis::Z, JointAxis::X, JointAxis::Y] {
+                ui.selectable_value(&mut motion, a, axis_label(a));
+            }
+        });
+        if motion != motion_axis && slide == motion {
+            slide = [JointAxis::X, JointAxis::Y, JointAxis::Z]
+                .into_iter()
+                .find(|a| *a != motion)
+                .unwrap_or(JointAxis::X);
+        }
+    }
+    if kind == JointKind::PinSlot {
+        ui.horizontal(|ui| {
+            ui.label(labels::SLIDE_AXIS);
+            for a in [JointAxis::X, JointAxis::Y, JointAxis::Z] {
+                if a != motion {
+                    ui.selectable_value(&mut slide, a, axis_label(a));
+                }
+            }
+        });
+    }
+    (motion != motion_axis || slide != slide_axis).then_some((motion, slide))
+}
+
 /// A short description of a picked origin.
-fn origin_text(o: &JointOrigin) -> String {
+pub(super) fn origin_text(o: &JointOrigin) -> String {
     use amg_features::assembly::OriginAt as A;
     let what = match &o.at {
         A::Vertex(_) => "Vertex",
@@ -1032,7 +1093,7 @@ fn origin_text(o: &JointOrigin) -> String {
 }
 
 /// The first path from the root to `c` in `eval`'s placements (empty for the root).
-fn context_path(eval: &Evaluated, c: ComponentId) -> OccPath {
+pub(super) fn context_path(eval: &Evaluated, c: ComponentId) -> OccPath {
     eval.placements()
         .paths_of(c)
         .into_iter()
@@ -1041,7 +1102,7 @@ fn context_path(eval: &Evaluated, c: ComponentId) -> OccPath {
 }
 
 /// The placements after placing `m.0` at `m.1` (`None` if the design refuses it).
-fn preview_placements(design: &Design, m: SnapMove) -> Option<Arc<Placements>> {
+pub(super) fn preview_placements(design: &Design, m: SnapMove) -> Option<Arc<Placements>> {
     let mut trial = design.clone();
     amg_doc::apply_command(
         &mut trial,
@@ -1052,7 +1113,7 @@ fn preview_placements(design: &Design, m: SnapMove) -> Option<Arc<Placements>> {
 }
 
 /// Releases the preview after a commit once the evaluation caught up (as the Move tool does).
-fn release_preview(cx: &mut ToolCx<'_>, committed: bool) {
+pub(super) fn release_preview(cx: &mut ToolCx<'_>, committed: bool) {
     if committed {
         let revision = cx.app().doc_tab().document.history().revision();
         match cx.app().doc_layer::<AssemblyLayer>() {

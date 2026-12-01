@@ -448,6 +448,13 @@ pub struct AsBuiltJointFeature { pub kind: JointKind, pub motion_axis: JointAxis
 /// "assembly.rigid_group" v1 (ASM-05).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RigidGroupFeature { pub members: Vec<OccPath>, pub relative: Vec<Transform> }
+/// ASM-05 builders: capture from the displayed (solved) placements; paths from the root.
+pub const AS_BUILT_JOINT_KIND: &str = "assembly.as_built_joint";
+pub const RIGID_GROUP_KIND: &str = "assembly.rigid_group";
+pub fn as_built_joint(design: &Design, eval: &Evaluated, context: ComponentId, kind: JointKind,
+                      origin: &JointOrigin, other: &[OccurrenceId]) -> Result<AsBuiltJointFeature, AsmPrepError>;
+pub fn rigid_group(design: &Design, eval: &Evaluated, context: ComponentId, members: &[OccPath])
+    -> Result<RigidGroupFeature, AsmPrepError>;
 /// "assembly.motion_link" v1 (ASM-06).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MotionLinkFeature { pub a: FeatureId, pub a_value: ValueSel, pub b: FeatureId, pub b_value: ValueSel,
@@ -480,6 +487,7 @@ pub enum AsmPrepError {
     /// ASM-09: the design refused a built command (dry run on a copy).
     #[error(transparent)] Command(#[from] amg_doc::CommandError),
     #[error(transparent)] Asm(#[from] amg_doc::joints::AsmError),   // added with ASM-03/04
+    #[error("{0}")] Invalid(String),                                 // ASM-05: a built feature fails validation
 }                                                                   // #[non_exhaustive]
 
 pub mod motion {           // ASM-06; ExtRecord kind "assembly.motion_study", v1
@@ -552,7 +560,7 @@ pub fn link() {}
 | ASM-04 | Joint solver (3D), assembly stage of recompute and drag: residuals per note §5.2 with analytic Jacobians, LM with SE(3) retraction on `amg_sketch::solve::system`, decomposition (contexts, rigid clusters, connected components), limits active set, DOF, `AsmDiagnostic` → health, `Design::joint_states` (layered per ASM-13), seed from `Design::seed_transform`, `AsmDrag`, `test.joint` feature, golden mechanisms `tests/golden/asm/` | ASM-03, ASM-13, SK-03 | P1 | Done | 1. 4-bar linkage drags correctly: scripted crank drag through 360° in 1° steps keeps the rocker within 1e-9 rad of the closed-form solution at every step with no branch flip; drag frame p95 < 2 ms. 2. Golden mechanisms 1–6 of note §10 pass. 3. Every residual's Jacobian matches finite differences (relative error < 1e-6) on 100 random poses. 4. 100 runs give bit-identical placements. 5. Budgets of note §9 (assembly stage rows) met in criterion. 6. An over-constrained loop reports `Overconstrained` on the later joint and leaves the earlier result in place. 7. With a pending move on a jointed occurrence, editing a joint offset re-solves from the pending seed (same branch) and keeps the move pending; Revert re-solves from the captured seed. |
 | ASM-11 | Joint tools UI: Joint dialog (type, two origin picks with keypoint hover snapping, align fields, limits tab, animate preview), Joint Origin dialog, edit joint, joint glyph overlay (RND-07) | ASM-03, ASM-02, UI-05, UI-06, RND-07 | P1 | Done | 1. Kittest: pick the pin's circular edge, then the hole's → preview snaps; OK gives `AddFeature` + `SetOccurrenceTransforms` in one undo entry and leaves nothing pending. 2. Hover keypoints update within one frame. 3. Each joint shows one glyph at its origin with the type icon (overlay count test). 4. Editing a joint's type from revolute to slider keeps its origins. |
 | ASM-12 | Joint-aware drag in the viewport: drag tool on `AsmDrag`, rest value on release, limit/stop feedback, DOF arrows on glyphs, scene placement overlay during drag; release gives a pending move | ASM-04, ASM-11 | P1 | Done | 1. Kittest on the 4-bar: dragging the coupler moves crank and rocker consistently (positions vs ASM-04 golden within 1e-9) and commits one `SetPendingPositions` undo entry holding every occurrence that moved and the joint states; Capture Position then stores the same values (1e-12); Revert restores the pre-drag placements. 2. A revolute with limits 0..90° stops at 90° and the status bar says why. 3. A joint with `rest` returns to it on release. 4. No recompute runs during the drag (counter); UI frame < 16 ms. |
-| ASM-05 | As-built joints, rigid groups: features `assembly.as_built_joint` (captured frame) and `assembly.rigid_group`, rigid-cluster substitution, dialogs | ASM-04, ASM-11 | P1 | Todo | 1. An as-built revolute between two occurrences changes no placement on creation (1e-12), then a drag rotates about the picked axis only. 2. A rigid group of 3 occurrences moves as one (relative transforms unchanged within 1e-12); `AsmStats::clusters` shows the substitution. 3. A rigid group that contradicts a rigid joint reports `Overconstrained`. |
+| ASM-05 | As-built joints, rigid groups: features `assembly.as_built_joint` (captured frame) and `assembly.rigid_group`, rigid-cluster substitution, dialogs | ASM-04, ASM-11 | P1 | Review | 1. An as-built revolute between two occurrences changes no placement on creation (1e-12), then a drag rotates about the picked axis only. 2. A rigid group of 3 occurrences moves as one (relative transforms unchanged within 1e-12); `AsmStats::clusters` shows the substitution. 3. A rigid group that contradicts a rigid joint reports `Overconstrained`. |
 | ASM-06 | Motion links, drive joints, motion study: `assembly.motion_link`, link residual, Drive Joints tool, `motion::MotionStudy` ExtRecord, playback job, Motion Study panel with "use this frame" (pending move) | ASM-04, ASM-12 | P2 | Todo | 1. Gear pair linked 2:1 driven through 5 turns: phase error < 1e-9 rad. 2. Rack and pinion (revolute ↔ slider, 360° ↔ 2π·10 mm) tracks within 1e-9 mm. 3. Drive Joints sets 45° exactly and commits one `SetPendingPositions` undo entry; a motion-study "use this frame" does the same for that frame. 4. 4-bar motion study, 360 steps: playback job < 200 ms; frames equal the ASM-04 golden values. 5. A study survives save/load and undo. |
 | ASM-07 | Contact sets: `contact::ContactConfig` ExtRecord (Off/Sets/All), `prepare` job (BREP-08 tessellation, BVHs), `MeshContact: ContactCheck`, bisection stop in `AsmDrag` and playback, Contact Sets UI | ASM-04, ASM-12, MESH-03, BREP-08 | P2 | Todo | 1. A pin on a slider joint driven into a blind hole stops at the bottom within the tessellation deviation + 1e-3 mm. 2. With mode Off nothing stops. 3. Touching faces (within tolerance) do not count as contact. 4. Drag frame with one contact pair of 2 × 100 k triangles: p95 < 8 ms. 5. `All` on 20 occurrences tests only pairs whose boxes overlap (counter) and stops correctly. |
 | ASM-08 | Linked external designs | DOC-07 | P3 | Todo | Refine before Phase 6: reference by document UUID + path hint, update/break-link semantics, naming through `BodyNaming::for_import`, interaction with SOL-16 (derive). |
@@ -1267,6 +1275,108 @@ blocks > 16 ms):
   window box. `cargo nextest run -p amg-ui --features testing`: 565 passed, 2 skipped (existing
   tests and snapshots unchanged).
 
+### 2026-12-01 - ASM-05 (as-built joints, rigid groups, dialogs, lane E; status Review)
+- **Landed in `amg-features::assembly`** (`asbuilt.rs`; helpers shared with `joint.rs`):
+  - `assembly.as_built_joint` v1 (`AsBuiltJointFeature`, the Interfaces shape): the origin is on
+    one component (the joint's "to" side, A), `other` is the second component ("from", B) and
+    `captured` is the *same* frame in `other`'s leaf space, captured when the joint is made. The
+    two frames coincide (no face-to-face turn as in `assembly.joint`), so the joint holds with
+    every value 0 at creation and the stage moves nothing. Inputs are the origin's inner targets
+    only (moving an occurrence re-runs nothing); limits as in `assembly.joint` (model parameters).
+    Validation: both sides distinct, `captured` rigid (orthonormal, det +1 within 1e-9).
+  - `assembly.rigid_group` v1 (`RigidGroupFeature`): ≥ 2 distinct non-empty member paths,
+    `relative[i]` = member `i`'s leaf seen from member 0's (identity for member 0), captured; no
+    inputs. Its `AsmItem::RigidGroup` is substituted by the ASM-04 union-find as one cluster.
+  - Builders `as_built_joint(design, eval, context, kind, origin, other)` and
+    `rigid_group(design, eval, context, members)` (paths from the root, captured from the solved
+    placements); `AsmPrepError::Invalid(String)` for a built feature that fails validation.
+- **Solver (`amg-doc::joints`), rigid-cluster substitution:** a cluster is one unknown seeded from
+  its root (lowest node). New: when another member has a pending move that disagrees with the
+  cluster (> 1e-9 mm) and the root has none (or that member is the only disagreeing pending member
+  while ≥ 2 pending members agree, e.g. a Move after a drag that left all members pending), the
+  root's seed is taken from that member, so moving one member with the Move tool moves the whole
+  group instead of snapping back. `write_back` now compares with the incoming placement.
+  Everything else of the substitution (grounded members fix the cluster, inconsistent rigid
+  items → `Overconstrained` on the later one, `AsmStats::clusters`) was already in ASM-04.
+- **Landed in `amg-ui::assembly`** (`as_built.rs`; Joint-dialog helpers shared in `joint.rs`):
+  - **As-built Joint** (`assembly.as_built_joint`, Assemble group, S-key search; also the
+    timeline editor). Fusion layout, one panel: *Components* (*Component 1*, *Component 2*: a
+    click on a body picks the occurrence directly in the active component; preselected
+    occurrences / bodies fill them), *Position* (snap selection with keypoint hover, as in the
+    Joint dialog), *Motion* (the seven type pictograms, rotation / slide axis, pin-slot slide
+    axis), *Limits* (collapsed: Minimum / Maximum / Rest per value), *Animate / Stop*. Default
+    type Rigid (Fusion). The position may be on either component; that component becomes the
+    "to" side. OK is disabled with the reason (missing selection, same component twice, position
+    on neither component, bad limit). OK: one undo entry "As-built Joint" = `AddFeature` (+
+    `SetOccurrenceTransforms` writing the displayed placement of a joined occurrence that has an
+    uncaptured move, so Revert cannot pull the joint apart). Animate drives the "from" side through
+    `snap_placement` over the limits' range (else a full turn / ±20 mm), shown in the placement
+    overlay; nothing is previewed otherwise (nothing moves). Edit: loads components, position,
+    type, axes and limits; re-captures only if a component or the position changed; commits
+    "Edit As-built Joint" (`EditFeature`, `SetParamExpr` for changed bound limits).
+  - **Rigid Group** (`assembly.rigid_group`, Assemble group; also the editor): *Components*
+    multi-selection (a click toggles the occurrence; preselection fills it; every member listed
+    with a "Remove <name>" button), triads on the members. OK: "Rigid Group" = `AddFeature` (+
+    `SetOccurrenceTransforms` for members with uncaptured moves); edit: "Edit Rigid Group"
+    (`EditFeature`, re-captured from the displayed placements when the member list changed).
+  - Timeline names / icons / editors for both kinds; two new pictograms
+    (`assembly-as-built-joint`, `assembly-rigid-group`, from `gen_cmd_icons.py`). As-built joints
+    get the ASM-11 glyph automatically (they evaluate to `AsmItem::Joint`); rigid groups have no
+    glyph.
+- **Deviations:**
+  - The as-built joint's "to" side is the component the position is picked on, whichever of
+    Component 1 / 2 that is (the Interfaces struct has one origin and `other`), so joint values
+    are measured from that component; Fusion's dialog does not expose the sides either.
+  - No "Include Children" option in Rigid Group: members are the occurrences directly in the
+    active component, and their sub-occurrences already move with them (joints inside a
+    sub-assembly stay free, as Fusion with the option off).
+  - Neither tool asks the position guard (note §3.5); pending moves of the joined / grouped
+    occurrences are written to the effective layer by the commit instead, as the Joint dialog does.
+- **Leftovers:** the Move tool's preview still moves only the picked member of a rigid group (the
+  group follows after the commit through the solver rule above; making Move/Copy expand its
+  targets to the cluster is a small ASM-02 follow-up); a rigid group of two members that both carry
+  disagreeing pending moves keeps the root's (ambiguous case); no rigid-group glyph.
+- **Tests** (`crates/amg-features/tests/assembly_asbuilt.rs`, 8; `crates/amg-ui/tests/assembly_as_built.rs`,
+  6 kittests), numbers from `--no-capture`:
+  1. `dw1_an_as_built_revolute_moves_nothing_then_a_drag_rotates_about_the_picked_axis_only`
+     (A grounded at an oblique pose, origin on A turned 30° and offset (5, −3, 2) mm, B oblique):
+     creation moves no placement (worst 0, budget 1e-12), joint rows 8.0e-15 mm, rotation 1.7e-16
+     rad; `AsmDrag` DOF 1; 24 frames pulling around the axis with an off-axis wobble: axis point
+     drift 1.3e-14 mm, axis direction drift 2.1e-15, turned up to π. All 7 types with the origin on
+     the other component: worst creation move 0. Dialog (kittest, pointer clicks on mesh bars for
+     both components, scripted position, "Revolute" button): one undo entry "As-built Joint" =
+     [`AddFeature`], creation move 0, nothing pending; then a real viewport drag of the arm turned it
+     0.9000 rad, axis point drift 1.8e-15 mm, axis direction drift 2.3e-16, joint value = turn.
+  2. `dw2_a_rigid_group_of_three_moves_as_one_and_the_stats_show_the_cluster`: creation move 0;
+     `AsmStats::clusters` 0 → 1; a pose drag of one member moves all three, relatives within 7.1e-15
+     (frame and after the commit); a Move-tool pending move of a non-root member after that: the
+     member stays where put (0) and the group follows, relatives 7.1e-15 (budget 1e-12).
+     `dw2_a_jointed_rigid_group_turns_as_one_cluster` (one member revolute to a grounded part):
+     clusters 1 → 2, unknowns 6 for 3 occurrences, DOF 1, a drag of the unjointed member turns the
+     group about z (relatives 3.6e-15, turn about z 1.8e-15). Dialog (kittest: 5 pointer clicks
+     toggling 3 members, one out and in again): one undo entry "Rigid Group" = [`AddFeature`],
+     clusters 0 → 1; a viewport drag of one member moved all three, relatives 7.1e-15.
+  3. `dw3_a_rigid_group_contradicting_a_rigid_joint_is_overconstrained`: group (captured before
+     the joint) after a rigid joint → `Overconstrained` (45.8 mm) on the group, node warning
+     "over-constrained ...", the joint's result kept (0); the other order reports the joint; a
+     consistent group is Ok. Dialog: group from the dialog, then a contradicting rigid joint →
+     `Overconstrained` (30.0 mm) on the joint, group result kept (0); editing the group in its
+     timeline editor ("Remove Two", add Three) → "Edit Rigid Group" = [`EditFeature`], conflict gone.
+  Also: refused inputs (same occurrence, unplaced path, non-rigid capture, < 2 / duplicate /
+  empty members), limits evaluate as parameters, save / load of both kinds, moving an occurrence
+  re-runs neither feature (0 computed), OK disabled with its reasons, preselection, animate at
+  phase ¼ of 0..90° = 45° (error 1.8e-15), edit Revolute → Slider keeps origin, other and capture
+  ([`EditFeature`] only), timeline icons / editors / commands registered.
+  `cargo nextest run -p amg-doc`: 306 passed, 2 skipped; `-p amg-features`: 499 passed, 1 skipped;
+  `-p amg-ui --features testing`: 571 passed, 2 skipped (existing tests and snapshots unchanged).
+  Bench `asm04` (`cargo bench --profile dev -p amg-doc --bench joints`): stage 50 satisfied
+  0.78 ms, perturbed 1.64 ms, unchanged key 57 µs, 500 rigid 1.30 ms, 4-bar drag frame 0.14 ms (as
+  in ASM-04). `cargo clippy --workspace --all-targets -- -D warnings` and `cargo clippy -p amg-ui
+  -p amg-features -p amg-doc --features amg-ui/testing,amg-doc/test-features --all-targets -- -D
+  warnings` clean; `cargo fmt -p <crate> --check` clean for the three crates (`cargo fmt --all`
+  hits the Windows command-line length limit in this checkout). OCCT tests not run (nothing here
+  needs bodies; the `assembly.joint` refactor only moved code into shared helpers).
+
 ## Interface changes
 Changes this spec needs in S01 (lane E; the ASM-13 ones are copied to S01, 2026-11-10; to be copied into S01's Interface changes by the
 owning agent; all additive except where marked):
@@ -1337,6 +1447,16 @@ owning agent; all additive except where marked):
     that starts within 8 pt of the hover answer, with no tool active and not taken by
     navigation, to the handlers before the select tool's box. Without a handler (or when every
     handler declines) nothing changes.
+- **2026-12-01, ASM-05** (additive except one solver behaviour change; recorded in S01 and S11
+  Interface changes the same day):
+  - `amg-doc` (S01): no API change. The solver re-seeds a rigid cluster from a member that was
+    moved on its own (pending move disagreeing with the cluster), so moving one member of a rigid
+    group moves the group; `write_back` compares with the incoming placement.
+  - `amg-features::assembly` (lane E): `AsBuiltJointFeature`, `RigidGroupFeature`,
+    `AS_BUILT_JOINT_KIND`, `RIGID_GROUP_KIND`, `as_built_joint`, `rigid_group`,
+    `AsmPrepError::Invalid(String)`.
+  - `amg-ui` framework (lane D, S11): `icons::cmd::ASSEMBLY_AS_BUILT_JOINT`,
+    `ASSEMBLY_RIGID_GROUP` (two generated pictograms).
 Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs".
 
 ### 2026-11-30 - UI-24 command icons (S11, lane D)

@@ -23,13 +23,26 @@
 //! - [`JointOriginFeature`] (`assembly.joint_origin` v1): a joint origin as construction
 //!   geometry (`ConstructionGeom::Frame`).
 //!
+//! ASM-05 adds as-built joints and rigid groups:
+//!
+//! - [`AsBuiltJointFeature`] (`assembly.as_built_joint` v1): a joint between two components
+//!   in their current positions; one origin, the other side's frame captured, so creating it
+//!   moves nothing. Built by [`as_built_joint`].
+//! - [`RigidGroupFeature`] (`assembly.rigid_group` v1): occurrences that keep their captured
+//!   relative transforms (one rigid cluster in the solver). Built by [`rigid_group`].
+//!
 //! Call [`link`] from a binary or test so the registrations are linked in.
 
+mod asbuilt;
 mod bodies;
 mod joint;
 mod origin;
 
 pub use amg_doc::joints::{JointAxis, JointKind, ValueSel};
+pub use asbuilt::{
+    AS_BUILT_JOINT_KIND, AsBuiltJointFeature, RIGID_GROUP_KIND, RigidGroupFeature, as_built_joint,
+    rigid_group,
+};
 pub use bodies::{
     AsmPrepError, BODIES_TO_COMPONENTS_KIND, BodiesToComponentsFeature, BodyMove,
     components_from_bodies, move_bodies,

@@ -310,6 +310,7 @@ command_icons! {
     /// `assembly`.
     ASSEMBLY_SET {
         ASSEMBLY_ACTIVATE = "assembly-activate",
+        ASSEMBLY_AS_BUILT_JOINT = "assembly-as-built-joint",
         ASSEMBLY_CAPTURE_POSITION = "assembly-capture-position",
         ASSEMBLY_COMPONENTS_FROM_BODIES = "assembly-components-from-bodies",
         ASSEMBLY_COPY = "assembly-copy",
@@ -321,6 +322,7 @@ command_icons! {
         ASSEMBLY_NEW_COMPONENT = "assembly-new-component",
         ASSEMBLY_PASTE = "assembly-paste",
         ASSEMBLY_REVERT_POSITION = "assembly-revert-position",
+        ASSEMBLY_RIGID_GROUP = "assembly-rigid-group",
         ASSEMBLY_UNGROUND = "assembly-unground",
     }
     /// `construct` (variant commands).
