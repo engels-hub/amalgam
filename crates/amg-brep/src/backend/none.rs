@@ -74,6 +74,10 @@ impl Occ {
         Err(KernelError::BackendUnavailable)
     }
 
+    pub(crate) fn helix(_frame: &Plane, _params: &[f64]) -> KResult<Occ> {
+        Err(KernelError::BackendUnavailable)
+    }
+
     pub(crate) fn read_bin(_data: &[u8]) -> KResult<Occ> {
         Err(KernelError::BackendUnavailable)
     }

@@ -258,8 +258,10 @@ take `&self` and inputs by `&Shape`.
   §2). Non-rigid ones use `BRepBuilderAPI_GTransform` (S04 scale).
 - **Helix / threads (BREP-11):**
   - Helical spine: a `Geom2d_Line` on a cylindrical/conical surface, giving a 3D B-spline
-    via `BRepLib::BuildCurves3d` on a private copy.
-  - Thread profile swept with pipe-shell in binormal mode, then cut or fused.
+    via `BRepLib::BuildCurves3d` (C2, 1e-7 mm), one edge per whole turn.
+  - Thread profile (ISO 68-1 basic profile groove) swept with pipe-shell in binormal mode
+    along one turn, the turn copied along the axis and sewn, then cut from the blank
+    (`amg_brep::thread`, see the BREP-11 log).
 
 ### 6. History and naming hooks (BREP-05)
 - `ShapeHistory` is index-based and serde-serialisable (S01 caches it inside
@@ -680,7 +682,8 @@ pub enum PipeMode { CorrectedFrenet, Frenet, Fixed { binormal: Dir3 }, Binormal(
                    Support { shell: usize /* operand; R-S04-7, BREP-15 */ } }   // aux operand = the one after the spine
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PipeOpts { pub mode: PipeMode, pub twist: Option<Vec<(f64, f64)>> /* (param 0..1, rad) */,
-                      pub scale: Option<Vec<(f64, f64)>>, pub solid: bool, pub transition: Transition }
+                      pub scale: Option<Vec<(f64, f64)>>, pub solid: bool, pub transition: Transition,
+                      #[serde(default)] pub tol: Option<f64> /* BREP-11: SetTolerance; None = OCCT's 1e-4 */ }
 #[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Transition { Transformed, RightCorner, RoundCorner }
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -688,7 +691,7 @@ pub struct ThruSectionsOpts { pub solid: bool, pub ruled: bool, pub check_compat
                               pub smoothing: bool, pub max_degree: u8 }
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum LoftSection { Wire(usize /* operand */), Point(Point3) }
-impl Default for PipeOpts { fn default() -> Self; }          // BREP-15: CorrectedFrenet, no laws, solid, Transformed
+impl Default for PipeOpts { fn default() -> Self; }          // BREP-15: CorrectedFrenet, no laws, solid, Transformed, tol None
 impl Default for ThruSectionsOpts { fn default() -> Self; }  // BREP-15: solid, smooth, check_compatibility, no smoothing, max_degree 0 (OCCT's 8)
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FilletSpec {
@@ -723,6 +726,55 @@ impl Default for SewOpts { fn default() -> Self; }
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HelixSpec { pub axis: Plane, pub radius: f64, pub pitch: f64, pub height: f64,
                        pub taper: f64 /* rad */, pub left_handed: bool }
+// BREP-11: starts at origin + radius·x, climbs `pitch` along `normal` per turn (CCW about it;
+// CW if left-handed), radius + z·tan(taper) on a cone; one edge per whole turn.
+/// BREP-11: modelled ISO metric threads (S04 SOL-12 tapped holes, SOL-25 thread feature).
+pub mod thread {
+    pub const HELIX_APPROX_TOL: f64 = 1e-7;              // helix BuildCurves3d tolerance, mm
+    pub const THREAD_SWEEP_TOL: f64 = 1e-6;              // groove sweep PipeOpts::tol, mm
+    #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct Iso68 { pub major: f64 /* d = D */, pub pitch: f64 }
+    impl Iso68 {                                         // ISO 68-1 basic profile
+        pub fn h(&self) -> f64;                          // √3/2 P
+        pub fn minor(&self) -> f64;                      // D1 = d1 = d − 5/4 H
+        pub fn pitch_diameter(&self) -> f64;             // D2 = d − 3/4 H
+        pub fn minor_external(&self) -> f64;             // d3 = d − 17/12 H (ISO 965-1, tables only)
+        pub fn crest_flat(&self) -> f64;                 // P/8
+        pub fn root_flat(&self) -> f64;                  // P/4
+    }
+    pub const ISO_COARSE: &[(f64, f64)];                 // ISO 261 coarse (d, P), M1–M68
+    pub fn iso_coarse_pitch(d: f64) -> Option<f64>;
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ThreadKind { External /* rod of d */, Internal /* hole of D1 */ }
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ThreadEnd { Through /* groove runs ≥ 1 pitch past the plane */, Blind /* groove stops on it */ }
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct ThreadSpec {
+        pub axis: Plane,          // origin on the axis at the start plane, normal along the thread;
+                                  // the groove is centred on the start plane at angle 0 (from x)
+        pub profile: Iso68, pub length: f64, pub kind: ThreadKind, pub left_handed: bool,
+        pub offset: f64,          // radial shift of every diameter (+ outward); S04 clearance:
+                                  // +clearance internal, −clearance external (QUESTIONS #53)
+        pub ends: [ThreadEnd; 2], // start, end
+    }
+    impl ThreadSpec {
+        pub fn iso_coarse(axis: Plane, d: f64, length: f64, kind: ThreadKind) -> Option<ThreadSpec>;
+        pub fn major(&self) -> f64;  pub fn minor(&self) -> f64;  // with the offset
+        pub fn blank_radius(&self) -> f64;                         // rod (external) or hole (internal)
+        pub fn helix_range(&self) -> (f64, f64);                   // axial, from the start plane
+    }
+    /// (radius, axial) groove polygon at angle 0; edge 0 the root flat, 1 and 3 the flanks, 2 the
+    /// cap outside the material (H/16 past the blank).
+    pub fn groove_profile(spec: &ThreadSpec) -> Vec<Point2>;
+    pub fn thread_helix(spec: &ThreadSpec) -> HelixSpec;           // on the pitch diameter
+    /// The groove solid; history operand 0 = the profile (edge i = groove_profile edge i),
+    /// laterals Generated from it, roles StartCap/EndCap/Lateral.
+    pub fn thread_tool(k: &dyn BrepKernel, spec: &ThreadSpec, ctx: &JobCtx) -> KResult<OpResult>;
+    /// boolean(Cut, [body], [thread_tool]); the body holds the blank. History: operand 0 the
+    /// body, operand 1 the tool.
+    pub fn cut_thread(k: &dyn BrepKernel, body: &Shape, spec: &ThreadSpec, opts: &BoolOpts,
+                      ctx: &JobCtx) -> KResult<OpResult>;
+}
 #[derive(Clone, Debug)]
 pub struct FaceBuild { pub face: Shape, pub edge_tags: Vec<(EdgeId, geom::Tag)> }
 #[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
@@ -750,7 +802,7 @@ pub trait BrepKernel: Send + Sync {
     /// operands: [profiles..., spine, guide?]; `profiles` = count of leading profile operands.
     fn pipe(&self, operands: &[Shape], profiles: usize, opts: &PipeOpts, ctx: &JobCtx) -> KResult<OpResult>;
     fn thru_sections(&self, wires: &[Shape], sections: &[LoftSection], opts: &ThruSectionsOpts, ctx: &JobCtx) -> KResult<OpResult>;
-    fn helix(&self, spec: &HelixSpec) -> KResult<OpResult>;            // wire
+    fn helix(&self, spec: &HelixSpec) -> KResult<OpResult>;            // wire; default BackendUnavailable (BREP-11)
     // -- booleans (BREP-04) --
     fn boolean(&self, op: BoolOp, objects: &[Shape], tools: &[Shape], opts: &BoolOpts, ctx: &JobCtx) -> KResult<OpResult>;
     fn split(&self, objects: &[Shape], tools: &[Shape], opts: &BoolOpts, ctx: &JobCtx) -> KResult<OpResult>;
@@ -916,9 +968,10 @@ All lane A, gated by ADR-002 (cleared 2026-10-20). Each op WP's Done-when includ
 | BREP-10 | Healing and assembly: `heal` (`ShapeFix_Shape`, `ShapeFix_Wireframe` on a copy), `unify_same_domain`, `sew` (+ `make_solid`, orientation fix), `make_compound`, `check` (BRepCheck + ArgumentAnalyzer) | BREP-05 | P0 | Done | 1. Sewing the 6 planar polygon faces of a cube (with 1e-4 mm gaps) gives a valid closed solid with volume within 1e-6. 2. Sewing the faces of 20 fixture parts exploded via `sub_shape` gives back solids with the same volume and face count. 3. `heal` fixes 10 corpus shapes with known defects (BRepCheck invalid → valid). 4. `unify_same_domain` after a fuse of two coplanar boxes yields 6 faces, and history maps the merged faces. 5. `check` lists the expected problem kinds on 5 broken fixtures. |
 | BREP-13 | STEP (AP203/214/242) and IGES read/write via XCAF into `ForeignModel` (names, colours incl. per-face, assembly tree with shared prototypes, units → mm), heal on import, progress + cancel; IGES under the global lock | BREP-10 | P0 | Done (Done-when 5 Fusion exports pending owner test data) | 1. Round-trip of 10 STEP fixtures (≥ 1 assembly with reused parts, ≥ 1 coloured, ≥ 1 in inches): write then read again gives the same tree, names, colours, solid count, and per-solid volume within 1e-9 relative. Inch input is scaled to mm. 2. Reading the same STEP file on 4 threads in parallel gives identical results (on 8.0.0 the reads serialise through the global lock; after a bump to 8.0.1 the lock is removed and the test still passes). 3. IGES round-trip of 3 fixtures. 4. A 50 MB STEP read reports progress and cancels within 500 ms. 5. The owner's Fusion STEP exports (if present under `$AMG_TESTDATA_DIR/fusion/`) import as valid solids. |
 | BREP-15 | Sweeps and raw loft: `pipe` (pipe-shell: Frenet/corrected/fixed/binormal/guide, twist/scale laws, transition, solid/shell), `thru_sections` (ruled/smooth, point sections, compatibility check) with roles `LoftSection`/`Lateral` | BREP-05 | P0 | Done | 1. Golden volumes: a circle swept along a straight line and along an arc (torus segment) are analytic within 1e-6. A square along a helix is within 0.1 %. 2. A twisted sweep (90°) and a scaled sweep (1→2) match reference volumes. 3. ThruSections of 3 circles of different radii (smooth) is within 1e-4 relative of the analytic volume. Point-section cones work. 4. History: lateral faces map to the section edges. 5. Failures (incompatible sections) return `OpFailed` and never crash. KH-05 can call it as the baseline. |
-| BREP-11 | Thread geometry: `helix`, thread profile swept in binormal mode, cut/fuse onto a cylinder (`amg-brep` helper used by SOL-12) | BREP-15, BREP-04 | P1 | Todo | 1. ISO metric M3, M6, M10 and M20 external and internal threads (coarse pitch) build valid solids. 2. Pitch, measured as the axial distance between crests, is within 1e-6 mm. 3. The major/minor diameters measured by sections are within 1e-4 mm of ISO 68-1. 4. An M6×20 thread builds in < 200 ms. |
+| BREP-11 | Thread geometry: `helix`, thread profile swept in binormal mode, cut/fuse onto a cylinder (`amg-brep` helper used by SOL-12) | BREP-15, BREP-04 | P1 | Review (DW4 not met: M6×20 488 ms vs 200 ms budget; follow-up BREP-21) | 1. ISO metric M3, M6, M10 and M20 external and internal threads (coarse pitch) build valid solids. 2. Pitch, measured as the axial distance between crests, is within 1e-6 mm. 3. The major/minor diameters measured by sections are within 1e-4 mm of ISO 68-1. 4. An M6×20 thread builds in < 200 ms. |
 | BREP-18 | Planar-face mesher for `tessellate`: planes with many hole loops bypass OCCT's `BRepMesh_Delaun` (a custom `IMeshTools_MeshAlgo` for planar faces over a real constrained Delaunay triangulation, or a Rust CDT fed from OCCT's edge discretisation), keeping the exact weld through `Poly_PolygonOnTriangulation` | BREP-08 | P0 | Todo | 1. The 1030-face `plate_with_holes` meets the BREP-08 display budget: `budget/brep-tess-1000` < 100 ms median, topology copy included. 2. All BREP-08 tests stay green (watertight `to_indexed_parts`, volume bound, layout, determinism, the Done-when 4 stress test) and the `tests/golden/brep/` goldens pass or are re-blessed with the reason recorded. 3. The chosen CDT passes the ADR-012 licence check and has a `THIRD_PARTY.md` row. |
 | BREP-19 | Mass properties of thin walls on ellipse/spline offsets (owner 2026-11-28, found by SOL-18): `mass_props` gives 740.13 mm³ for a closed 15 × 9 ellipse wall (t 1, h 10) whose true volume is 765.81 (3.4 % low), while cap areas, a fine mesh and `Shape::volume` (765.34) agree with the geometry; find the OCCT integration path that misreads it (GProp on offset/B-spline lateral faces, tolerance or orientation) and fix or work around it | BREP-09, SOL-18 | P1 | Done | 1. The SOL-18 ellipse and spline thin walls give `mass_props` volume within 1e-6 relative of the analytic value (ellipse) and of a 1e-4 mm reference mesh (spline). 2. A regression test over offset ellipse/spline walls (thicknesses 0.5–5 mm) and the existing BREP-09 goldens pass. 3. SOL-18 gets volume goldens for its spline/ellipse cases. |
+| BREP-21 | Constructive thread builder on cylindrical faces (follow-up of BREP-11, whose general boolean cut of the helical groove misses the M6×20 budget: 488 ms best, ~440 ms of it the cut). Build the threaded zone without intersecting helical faces with the body: e.g. the sewn thread band (one swept turn, translated copies) closed against the blank's exact cylinder and trimmed only by the end planes, with the body's coincident analytic cylinder handled as same-domain; keep `amg_brep::thread`'s API and history contract | BREP-11 | P1 | Todo | 1. An M6×20 external and an internal thread on a cylindrical face build in < 200 ms (release, criterion `brep-thread/m6x20-*`). 2. Every BREP-11 test and `thread_*` golden passes unchanged (validity, crest pitch within 1e-6 mm, diameters within 1e-4 mm of ISO 68-1, volumes against the closed form). 3. Works on bodies where the threaded cylinder is one face among others (a bolt with a head, a tapped hole in a plate), or falls back to the BREP-11 cut with the reason recorded. |
 
 **Dependency changes in this refinement:** BREP-01 +FND-05 (+FND-13 on 2026-10-20, QUESTIONS #27). BREP-02 +FND-03.
 BREP-03 BREP-02 → BREP-12. BREP-04 BREP-02 → BREP-14. BREP-05 BREP-03 → BREP-04.
@@ -3338,6 +3391,159 @@ machine), before → after: `mass-props-cylinder` 2.86 ms → 2.68 / 2.06 ms (tw
   amg-brep/amg-occt-sys clippy with and without `occt`; nextest amg-brep (171 passed, 2 skipped;
   `occt` 470 passed, 4 skipped); amg-features `occt` (638 passed, 1 skipped).
 
+### 2026-12-01 - BREP-11 helix and modelled ISO metric threads
+**Landed.**
+- `amg-brep`, trait `BrepKernel` (with the forwarding arms in `RecordingKernel`,
+  `HardenedKernel`, `tests/api_contract.rs` and `tests/common/fault.rs`):
+  - `helix(&HelixSpec) -> KResult<OpResult>` (a wire, no history). Like `fill_patch`, it has a
+    default body that fails `BackendUnavailable`, so the amg-features test kernels need no
+    change.
+  - S20's `KernelOp::Helix { spec }`, with its replay arm and the round-trip case.
+  - `PipeOpts::tol: Option<f64>` (`#[serde(default)]`): the sweep's `SetTolerance` (3D and
+    boundary; angular stays 1e-2). `None` keeps OCCT's 1e-4 and the BREP-15 results. A bad
+    value is `InvalidInput { what: "tol" }`.
+- `amg-occt-sys`:
+  - `make_helix(frame, params)` in `occt_ops.cpp` (category **R**). A `Geom2d_Line` runs on a
+    `Geom_CylindricalSurface`, or on a `Geom_ConicalSurface` when the taper is not 0 (v along
+    the generatrix, so the line climbs `pitch / cos(taper)` per turn). Each edge has shared
+    vertices and gets its 3D curve from `BRepLib::BuildCurves3d(C2, max degree 14)` at
+    1e-7 mm. There is one edge per whole turn and the last edge takes the rest, so every full
+    edge is the same curve screwed along the axis.
+  - `OcPipeParams::tol`. `SHIM_VERSION` stays 4: no history changed.
+- New public module `amg_brep::thread` (plain Rust except `thread_tool` and `cut_thread`):
+  - `helix_params`: checks the frame, radius, pitch, height and taper. The end radius must stay
+    positive, and there are at most 1e5 turns.
+  - `Iso68` (the ISO 68-1 basic profile: `H`, `D1`, `D2`, `d3`, flats).
+  - `ISO_COARSE` / `iso_coarse_pitch` (ISO 261 coarse pitches, M1–M68; ISO 262 selects a
+    subset).
+  - `ThreadKind`, `ThreadEnd`, `ThreadSpec` (with an `offset`), `groove_profile`,
+    `thread_helix`, `thread_tool` and `cut_thread`. The signatures are in Interfaces.
+- **Geometry.**
+  - **External thread:** the groove is the space between the teeth. Its root flat `P/4` lies at
+    `D1/2`, its flanks run at 30° to the radial, and it opens to `15P/16` at `d/2 + H/16`. It is
+    cut from a rod of `d`, so the crests are the rod's own cylinder.
+  - **Internal thread:** the groove is the mating bolt's tooth, with flat `P/8` at `d/2` and
+    `13P/16` wide at `D1/2 − H/16`. It is cut from a hole of `D1`, so the crests are the hole
+    wall.
+  - The `H/16` overshoot gives the boolean transversal crossings only, and keeps neighbouring
+    turns apart.
+  - The groove is swept in `PipeMode::Binormal(axis)`: the trihedron of a helix with a constant
+    binormal is a pure screw motion, so the axial-plane profile stays an axial section.
+  - Through ends run one pitch past the plane (the end is rounded up to whole turns). Blind ends
+    stop with the groove's section centred on the plane.
+- **Tool construction.** Only one turn is swept (`pipe` along a one-turn `helix`). A whole turn
+  of the screw is a translation by `P`, so the turn's lateral faces are copied along the axis
+  (`Shape::transformed`, which shares TShapes) and `sew`n with the two caps
+  (tolerance 1e-5; the copies meet within ~1e-7). A blind end that is not a whole number of
+  turns away adds one partial-turn sweep. The result is the same solid as the 22-turn sweep
+  (equal volumes), with one face per profile edge per turn.
+- **History.**
+  - `thread_tool`: operand 0 is the profile, and edge `i` is `groove_profile` edge `i`. Each
+    lateral face is `Generated` from the edge that swept it, listed bottom to top. Roles are
+    `StartCap`, `EndCap` and `Lateral`.
+  - `cut_thread`: the boolean's history, with operand 0 the body and operand 1 the tool.
+  - The tool's lists are written in turn order instead of going through `history::finish`'s
+    split order. The copies of a face have equal areas and rising centroids, so this is the
+    same order. Computing it integrated all 88 B-spline faces: the tool took 403 ms that way,
+    against 109 ms.
+- Tests: `tests/thread.rs` (14 tests), 5 unit tests in `src/thread.rs`, and 8 goldens
+  `tests/golden/brep/thread_m{3,6,10,20}_{ext,int}.toml` (volume, area, topology and face
+  classes, rel 1e-6, BREP-15's format). The thread tool and both cuts joined
+  `every_output_face_has_a_source_or_a_role`.
+- Bench: `benches/thread.rs` (`brep-thread/*`).
+
+**References.** ISO 68-1:1998 (basic profile: `H = √3/2 P`, flats `P/8` and `P/4`,
+`D1 = d − 1.082532 P`, `D2 = d − 0.649519 P`). ISO 261:1998 (coarse pitch per diameter).
+ISO 262:1998 (selected sizes). ISO 724:1993 (tabulated basic dimensions, used by the unit test:
+M6 D2 5.350 / D1 4.917, M20 D2 18.376 / D1 17.294). ISO 965-1 (`d3 = d − 1.226869 P`).
+
+**Done-when status.**
+1. Met (`iso_coarse_threads_build_valid_solids`). M3×0.5, M6×1, M10×1.5 and M20×2.5, external
+   and internal, 4.37 pitches long (the ends cut the thread at an arbitrary angle). Each is one
+   solid that passes `BRepCheck` (`Validate::Always`). The volumes match the closed form within
+   1.4e-8 relative. The closed form is the blank minus `2π M L / P`, with `M` the first moment
+   of the groove inside the material. 8 goldens.
+2. Met (`crests_are_one_pitch_apart`). The crest centres in the XZ section (segments on the
+   crest cylinder, clear of the end planes) are the pitch apart within **8.9e-16 mm** (bound
+   1e-6), for all 8 cases. With one long sweep it was 1.2e-13. `left_handed_threads_turn_the_other_way`
+   puts the crest at 90° a quarter pitch higher (right-handed) or lower (left-handed), within
+   1e-6.
+3. Met (`sections_measure_the_iso_diameters`). The largest and smallest radius over two axial
+   and two cross sections (64 samples per section curve) give the diameters. The worst error
+   against ISO 68-1 is **3.4e-6 mm** (bound 1e-4):
+
+   | Size | ext major | ext minor | int major | int minor |
+   |---|---|---|---|---|
+   | M3 | 2.4e-6 | 1.1e-6 | 2.3e-6 | 3.4e-6 |
+   | M6 | 1.5e-6 | 1.1e-6 | 1.4e-6 | 3.1e-6 |
+   | M10 | 1.7e-6 | 3.7e-7 | 2.8e-7 | 1.7e-6 |
+   | M20 | 2.4e-6 | 5.8e-7 | 5.8e-7 | 2.6e-6 |
+
+   With OCCT's default sweep tolerance (1e-4) the swept diameters were up to **1.39e-4** off
+   (M6 internal major), so this WP added `PipeOpts::tol`. Threads sweep at 1e-6.
+4. **Not met.** The release bench (`brep-thread/m6x20-external`: tool and cut, validation off,
+   the rod built outside the loop) gives 487.6 ms in the quietest run (CPU load ~17 %).
+   Three runs gave 487.6, 534.8 and 692.9 ms (median 534.8) as the load rose to 65 %. In the
+   same runs:
+   - `m6x20-tool`: 101.6 ms;
+   - `m6x20-internal`: 503.5 ms;
+   - `m20x40-internal`: 472.2 ms;
+   - `helix-22-turns`: 0.40 ms.
+
+   The test profile's `an_m6x20_thread_builds_quickly` reads 808 ms (asserted only under
+   `AMG_STRICT_TIMING=1`). About 440 ms is the boolean cut: serial it costs ~1.3 s of CPU, and
+   OCCT's parallel mode brings that down. The follow-up is **BREP-21**.
+
+Also tested:
+- The helix lies on its cylinder within 1.3e-7 mm (both hands) and on its cone within
+  2.2e-7 mm; bad helices are `InvalidInput` naming the field.
+- `an_offset_shifts_the_diameters` covers S04 clearance: ±0.2 mm moves the measured diameters by
+  ±0.4 within 1e-4, and the volume matches the closed form.
+- `a_blind_thread_stops_inside_the_material`: a tapped length half the hole; past the blind end
+  the hole wall is untouched (1e-7).
+- `thread_faces_trace_back_to_the_groove_profile`, `threads_are_deterministic` (10 runs,
+  identical bytes, inputs unchanged), `shared_bodies_survive_concurrent_threads` (8 threads ×
+  3 cuts on one shared body, bit-identical volumes), and `bad_threads_are_invalid_input`
+  (including `PipeOpts::tol` refusals and cancellation).
+
+**Gates.** With `--features occt`, `cargo nextest run -p amg-brep` passes 564 tests (7 skipped).
+Without the feature, 248 pass (5 skipped). `cargo clippy --workspace --all-targets -- -D warnings`
+is clean, and so is `cargo clippy -p amg-occt-sys -p amg-brep --features occt --all-targets -- -D warnings`.
+`cargo fmt --check` is clean on amg-brep, amg-occt-sys and amg-features. On Windows,
+`cargo fmt --all` stops with "filename or extension is too long" (os error 206) in this worktree,
+so it was run per package.
+
+**Speed: what was measured** (release, M6×20; the machine was shared, 40–93 % CPU load, so
+compare within a line only):
+- The tool, as one 22-turn pipe at tol 1e-6 or 1e-4: 311–500 ms (pipe shell is superlinear in
+  turns). One turn takes 6–16 ms. One turn, copied and sewn: 82–110 ms. **Kept.**
+- Cut variants, against a 392–429 ms baseline:
+  - OBB: 666 ms.
+  - A roof-shaped groove cap (not concentric with the rod): 411 ms.
+  - Helix max degree 5 or 8, or pipe max degree 3–5 with 200–400 segments: 467–789 ms.
+  - Helix edges per half turn, two turns, or one edge: 446, 297 and 1309 ms.
+  - Turn boundaries rotated 90° off the rod's seam: about 20 % faster (303 vs 392). Not kept:
+    the seam of an arbitrary body is unknown.
+  - A rod pre-split per mm: 559 ms.
+  - 22 one-turn tools as separate boolean tools: 1426–2439 ms.
+  - A serial boolean: 1340 ms.
+- Replicating the result: cutting one pitch-high slab (122 ms) and fusing 20 translated copies
+  with `Glue::Full` (265 ms) gives the same solid in 387 ms in all. Sewing the copies instead
+  takes 507 ms.
+- So the helical surface–surface intersections with the body (flanks against the body's
+  cylinder) are the cost. A builder that never makes them is BREP-21.
+
+**Deviations.**
+- The groove is one swept turn plus copies, not one long sweep (same solid; see above).
+- `PipeOpts` gained `tol` (Interface changes).
+- Taper threads (S04's `TaperTapped`) and non-ISO profiles (UNC/UNF are SOL-25's tables) are
+  not in the helper. `HelixSpec::taper` exists for coils; a tapered thread needs a conical
+  blank and a profile normal to the cone, left to SOL-12/SOL-25.
+
+**Leftovers.**
+- BREP-21 (Todo): the M6×20 < 200 ms budget.
+- Turn boundaries placed away from the body's seam (about 20 %), if a caller knows its seam.
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -3812,3 +4018,39 @@ Additive; no existing method or shim function changed.
 - Tests: `crates/amg-brep/tests/patch.rs` (planar patch and its history, G1 with a support,
   open loop and bad inputs, reverse history and refusals); capture's op table lists the new
   ops.
+
+### 2026-12-01: additions and changed contracts from BREP-11 (lane A)
+Additive. Every change is inside lane A's crates; the one amg-features line is in lane A's
+`solid` module.
+- `amg-brep`:
+  - `BrepKernel::helix(&HelixSpec) -> KResult<OpResult>`, with a default body that fails
+    `BackendUnavailable` (as `fill_patch`). `OcctKernel` implements it; `RecordingKernel`,
+    `HardenedKernel` and the `api_contract` / `common/fault` test kernels forward it. The
+    amg-features wrappers need no change.
+  - `KernelOp::Helix { spec }` (capture and replay).
+  - `PipeOpts::tol: Option<f64>` with `#[serde(default)]`, so older S20 dumps still read.
+    **Struct literals of `PipeOpts` must add `tol: None`** (done in amg-brep's `capture/op.rs`,
+    `robust/corpus/loft.rs`, `robust/loft/build.rs`, `tests/api_contract.rs`, and in
+    `amg-features/src/solid/sweep/mod.rs`). `..PipeOpts::default()` users are unaffected. A
+    tolerance that is not finite and positive is `InvalidInput { what: "tol" }`.
+  - New public module `thread` (Interfaces), bench `benches/thread.rs` (`[[bench]]` in
+    `amg-brep/Cargo.toml`), goldens `tests/golden/brep/thread_*.toml`.
+- `amg-occt-sys`: `make_helix(frame, params)` in `occt_ops.cpp` (category R) and
+  `OcPipeParams::tol` (0 = OCCT's default). `SHIM_VERSION` stays 4.
+- **For S04:**
+  - **SOL-12, tapped holes.** Drill the hole at `ThreadSpec::blank_radius()` (D1/2 + offset),
+    then call `cut_thread` with `ThreadKind::Internal`:
+    - `ends = [Through, Through]` for a through tap;
+    - `[Through, Blind]` for a `thread_depth` shorter than the hole.
+
+    `offset = +clearance`. The measured minor diameter is the hole's: 4.917 for M6 (Done-when
+    4).
+  - **SOL-25, threads on a face.** `ThreadKind::External` on a rod of `major()/2`, with
+    `offset = −clearance`. The frame's origin is the thread start on the axis; its `x` sets the
+    phase.
+  - **SOL-19, coil.** Uses `helix` (cylindrical or tapered). Taper follows `HelixSpec`: the
+    radius grows by `tan(taper)` per mm. A flat spiral (`CoilSize::Spiral`) is not a helix
+    and needs its own spine.
+  - Thread faces in a cut come from operand 1 (the tool). `thread_tool`'s history maps them to
+    the profile edges: 0 the root, 1 and 3 the flanks, 2 the cap (never in the result).
+- No new dependency; `THIRD_PARTY.md` unchanged.

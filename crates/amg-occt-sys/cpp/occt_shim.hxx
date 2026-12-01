@@ -317,6 +317,9 @@ OcCurve edge_curve_recognised(const OcIndex &index, std::uint32_t e, double tol)
 std::unique_ptr<OcShape> make_primitive(std::uint8_t kind, const OcFrame &frame,
                                         rust::Slice<const double> params);
 
+// CATEGORY: R (takes no shape; builds new edges on a new cylindrical or conical surface)
+std::unique_ptr<OcShape> make_helix(const OcFrame &frame, rust::Slice<const double> params);
+
 // CATEGORY: C (BRepSweep adds pcurves to the edges of the base it sweeps, so it sweeps a private
 // BRepBuilderAPI_Copy of `profile` made here; draft and UnifySameDomain then run on that new
 // result only)

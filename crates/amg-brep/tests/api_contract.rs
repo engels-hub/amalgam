@@ -134,6 +134,7 @@ fn op_parameters_survive_a_serde_round_trip() {
         scale: None,
         solid: true,
         transition: Transition::RoundCorner,
+        tol: Some(1e-5),
     });
     round_trip(&PipeMode::Fixed { binormal: dir });
     round_trip(&PipeMode::Binormal(dir));
@@ -423,6 +424,11 @@ impl<K: BrepKernel> BrepKernel for Forward<K> {
     ) -> KResult<OpResult> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         self.inner.thru_sections(wires, sections, opts, ctx)
+    }
+
+    fn helix(&self, spec: &HelixSpec) -> KResult<OpResult> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.inner.helix(spec)
     }
 
     fn mirrored(&self, s: &Shape, plane: &Plane) -> KResult<OpResult> {
@@ -901,6 +907,14 @@ fn the_hardened_kernel_forwards_every_method() {
         &ThruSectionsOpts::default(),
         &ctx
     ));
+    fwd!(k.helix(&HelixSpec {
+        axis: frame,
+        radius: 3.0,
+        pitch: 1.0,
+        height: 2.0,
+        taper: 0.0,
+        left_handed: false,
+    }));
     fwd!(k.mirrored(&a, &frame));
     fwd!(k.boolean(
         BoolOp::Fuse,

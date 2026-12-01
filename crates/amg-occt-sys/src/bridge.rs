@@ -330,6 +330,8 @@ pub mod ffi {
         contact: bool,
         transition: u8,
         solid: bool,
+        /// Approximation tolerance (`SetTolerance` 3D and boundary), mm; 0 keeps OCCT's 1e-4.
+        tol: f64,
     }
 
     /// Raw `BRepOffsetAPI_ThruSections` options (BREP-15); `max_degree` 0 keeps OCCT's.
@@ -715,6 +717,12 @@ pub mod ffi {
         /// `kind` and `params`: 0 box `[dx, dy, dz]`, 1 cylinder `[r, h, angle]`, 2 cone
         /// `[r1, r2, h, angle]`, 3 sphere `[r]`, 4 torus `[major, minor, angle]`.
         fn make_primitive(kind: u8, frame: &OcFrame, params: &[f64]) -> Result<UniquePtr<OcShape>>;
+        /// A helix wire on `frame` (BREP-11): a `Geom2d_Line` on a cylindrical surface (or a
+        /// conical one when `taper` != 0) of `gp_Ax3(origin, normal, x)`, its 3D curves built by
+        /// `BRepLib::BuildCurves3d` (C2, within `tol`). `params`: `[radius, pitch, height, taper,
+        /// left (0 | 1), tol, turns_per_edge]`. It starts at `origin + radius x` and climbs along
+        /// `normal`; one edge per `turns_per_edge` turns, the last edge takes the rest.
+        fn make_helix(frame: &OcFrame, params: &[f64]) -> Result<UniquePtr<OcShape>>;
         /// `profile` swept by `vec` (`mode` 0), or infinitely along `vec` (1 one way, 2 both
         /// ways). A finite prism of a planar face may be tapered by `taper` rad (positive
         /// grows the profile along the sweep) and have coplanar faces merged.

@@ -37,6 +37,8 @@ pub(crate) struct PipeIn {
     /// 0 transformed, 1 right corner, 2 round corner.
     pub transition: u8,
     pub solid: bool,
+    /// Approximation tolerance, mm; 0 for OCCT's default.
+    pub tol: f64,
     /// Flat `(t, rad)` pairs; empty for none.
     pub twist: Vec<f64>,
     /// Flat `(t, factor)` pairs; empty for none.
@@ -131,6 +133,14 @@ fn law(what: &'static str, samples: &[(f64, f64)], min: Option<f64>) -> KResult<
 pub(crate) fn lower_pipe(operands: &[Shape], profiles: usize, opts: &PipeOpts) -> KResult<PipeIn> {
     if profiles == 0 {
         return Err(invalid("profiles", "a pipe needs at least one profile"));
+    }
+    if let Some(tol) = opts.tol
+        && !(tol.is_finite() && tol > 0.0)
+    {
+        return Err(invalid(
+            "tol",
+            "the approximation tolerance must be finite and positive",
+        ));
     }
     let aux_operand = match opts.mode {
         PipeMode::Guide { wire, .. } => Some(("guide", wire)),
@@ -265,6 +275,7 @@ pub(crate) fn lower_pipe(operands: &[Shape], profiles: usize, opts: &PipeOpts) -
         contact,
         transition,
         solid: opts.solid,
+        tol: opts.tol.unwrap_or(0.0),
         twist,
         scale,
     })

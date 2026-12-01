@@ -17,8 +17,8 @@ use crate::history::{FaceBuild, OpResult, ThinFace};
 use crate::kernel::BrepKernel;
 use crate::opts::{
     BoolOp, BoolOpts, ChamferSpec, Continuity, DraftOpts, FilletOpts, FilletSpec, HealOpts,
-    LoftSection, OffsetJoin, PipeOpts, PrismExtent, PrismOpts, SewOpts, ShellOpts, TessQuality,
-    ThruSectionsOpts, UnifyOpts,
+    HelixSpec, LoftSection, OffsetJoin, PipeOpts, PrismExtent, PrismOpts, SewOpts, ShellOpts,
+    TessQuality, ThruSectionsOpts, UnifyOpts,
 };
 use crate::query::{
     Classification, DistanceResult, EdgeEnds, MassProps, RayHit, SubShapeGeom, SurfacePoint,
@@ -397,6 +397,14 @@ impl<K: BrepKernel> BrepKernel for RecordingKernel<K> {
             },
             || wires.iter().collect(),
             || self.inner.thru_sections(wires, sections, opts, ctx),
+        )
+    }
+
+    fn helix(&self, spec: &HelixSpec) -> KResult<OpResult> {
+        self.guarded(
+            || KernelOp::Helix { spec: spec.clone() },
+            Vec::new,
+            || self.inner.helix(spec),
         )
     }
 

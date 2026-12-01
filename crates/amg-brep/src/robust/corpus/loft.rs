@@ -2070,6 +2070,7 @@ pub fn to_pipe(k: &dyn BrepKernel, p: Prepared) -> KResult<Prepared> {
                 scale: None,
                 solid: opts.solid,
                 transition: Transition::Transformed,
+                tol: None,
             },
         },
         inputs,

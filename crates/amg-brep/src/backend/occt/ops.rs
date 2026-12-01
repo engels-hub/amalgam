@@ -42,6 +42,13 @@ impl Occ {
             .map_err(|e| to_kernel_error(&e))
     }
 
+    /// A helix wire on `frame` (parameters checked by `crate::thread::helix_params`).
+    pub(crate) fn helix(frame: &Plane, params: &[f64]) -> KResult<Occ> {
+        ffi::make_helix(&oc_frame(frame), params)
+            .map(Occ::new)
+            .map_err(|e| to_kernel_error(&e))
+    }
+
     /// `self` swept as a prism.
     pub(crate) fn prism(&self, p: &PrismIn) -> KResult<(Occ, RawHistory)> {
         let op = ffi::prism(&self.shape, &v3(p.vec), p.mode, p.taper, p.merge_coplanar)

@@ -1,0 +1,12 @@
+# B-rep metrics of brep/thread_m10_ext (S02 BREP-11). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 427.0027335035385
+area = 435.90238985357956
+faces = 24
+edges = 49
+vertices = 27
+classes = "YYBYBPBBBBYBBBBBBYBBBPBB"

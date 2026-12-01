@@ -171,5 +171,11 @@ name = "kernel_speed"
 harness = false
 required-features = ["occt"]
 
+# BREP-11: the M6x20 thread budget (< 200 ms).
+[[bench]]
+name = "thread"
+harness = false
+required-features = ["occt"]
+
 [lints]
 workspace = true

@@ -22,6 +22,10 @@
 #include <vector>
 
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_GTransform.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
@@ -36,15 +40,25 @@
 #include <BRepSweep_Prism.hxx>
 #include <BRepSweep_Revol.hxx>
 #include <BRepTools_History.hxx>
+#include <Geom2d_Line.hxx>
+#include <GeomAbs_Shape.hxx>
 #include <GeomAbs_SurfaceType.hxx>
+#include <Geom_ConicalSurface.hxx>
+#include <Geom_CylindricalSurface.hxx>
+#include <Geom_Surface.hxx>
 #include <NCollection_List.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <Standard_ConstructionError.hxx>
 #include <TopExp.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Ax3.hxx>
+#include <gp_Dir2d.hxx>
+#include <gp_Pnt2d.hxx>
 #include <gp_Dir.hxx>
 #include <gp_GTrsf.hxx>
 #include <gp_Mat.hxx>
@@ -194,6 +208,66 @@ std::unique_ptr<OcShape> make_primitive(std::uint8_t kind, const OcFrame &frame,
     break;
   }
   return std::make_unique<OcShape>(shape);
+}
+
+std::unique_ptr<OcShape> make_helix(const OcFrame &frame, rust::Slice<const double> params) {
+  if (params.size() != 7) {
+    fail("make_helix: wrong parameter count");
+  }
+  const double radius = params[0];
+  const double pitch = params[1];
+  const double height = params[2];
+  const double taper = params[3];
+  const bool left = params[4] != 0.0;
+  const double tol = params[5];
+  const double turns_per_edge = params[6];
+  const gp_Ax3 axes(ax2(frame));
+  // (u, v) on the surface: u the angle, v the height (cylinder) or the distance along the
+  // generatrix (cone, whose z is v cos(taper)).
+  occ::handle<Geom_Surface> surface;
+  double v_scale = 1.0;
+  if (taper == 0.0) {
+    surface = new Geom_CylindricalSurface(axes, radius);
+  } else {
+    surface = new Geom_ConicalSurface(axes, taper, radius);
+    v_scale = 1.0 / std::cos(taper);
+  }
+  constexpr double turn = 6.283185307179586476925286766559;
+  const double du = left ? -turn : turn;
+  const double dv = pitch * v_scale;
+  const double turn_length = std::hypot(turn, dv);
+  occ::handle<Geom2d_Line> line = new Geom2d_Line(gp_Pnt2d(0.0, 0.0), gp_Dir2d(du, dv));
+  const double turns = height / pitch;
+  const double length = turns * turn_length;
+  const int count = std::max(1, static_cast<int>(std::ceil(turns / turns_per_edge - 1e-9)));
+  auto vertex_at = [&](double t) {
+    const gp_Pnt2d uv = line->Value(t);
+    return BRepBuilderAPI_MakeVertex(surface->Value(uv.X(), uv.Y())).Vertex();
+  };
+  BRepBuilderAPI_MakeWire wire;
+  double t0 = 0.0;
+  TopoDS_Vertex v0 = vertex_at(t0);
+  for (int i = 1; i <= count; ++i) {
+    // Whole turns per edge, the last edge takes the rest: every full edge is the same curve
+    // screwed along the axis.
+    const double t1 = i == count ? length : std::min(length, i * turns_per_edge * turn_length);
+    const TopoDS_Vertex v1 = vertex_at(t1);
+    BRepBuilderAPI_MakeEdge edge(line, surface, v0, v1, t0, t1);
+    if (!edge.IsDone()) {
+      fail("make_helix: edge construction failed");
+    }
+    TopoDS_Edge e = edge.Edge();
+    if (!BRepLib::BuildCurves3d(e, tol, GeomAbs_C2, 14, 0)) {
+      fail("make_helix: the 3D curve approximation failed");
+    }
+    wire.Add(e);
+    if (!wire.IsDone()) {
+      fail("make_helix: wire construction failed");
+    }
+    t0 = t1;
+    v0 = v1;
+  }
+  return std::make_unique<OcShape>(wire.Wire());
 }
 
 std::unique_ptr<OcOp> prism(const OcShape &profile, const V3 &v, std::uint8_t mode, double taper,

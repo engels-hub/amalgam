@@ -320,6 +320,7 @@ fn pipe_loop(
         scale: factor.map(|x| plan.path.arc_law(1.0, x)),
         solid: true,
         transition: Transition::Transformed,
+        tol: None,
     };
     let r = with_job(ctx, |job| k.pipe(&operands, 1, &opts, job)).map_err(sweep_error)?;
     let sources = edge_sources(ctx, f);
