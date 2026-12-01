@@ -1,14 +1,111 @@
 //! Implicit modeling: SDF expression graph, GPU evaluation, lattices and meshing.
 //!
-//! Spec: S08. Lane: C.
+//! Spec: S08. Lane: C. Design note: `docs/notes/implicit-modeling.md`.
 //!
 //! Implemented so far:
+//! - [`graph`] (IMP-01): [`SdfGraph`] built with a [`GraphBuilder`] (primitives, similarity
+//!   transforms, sharp and smooth booleans, offsets, shells, mesh SDFs), with conservative
+//!   bounds, a Lipschitz bound, a register [`graph::Tape`], CPU f64 point / gradient /
+//!   interval evaluation, the `AMGI` binary encoding and a blake3 [`GraphHash`]. It is an
+//!   [`amg_mesh::iso::ScalarField`].
 //! - [`sdf::MeshSdf`] (IMP-03): exact narrow-band signed distance to a triangle mesh, an
 //!   [`amg_mesh::iso::ScalarField`].
+//!
+//! With the `fidget-bench` feature, `tests/fidget_oracle.rs` and `benches/graph_eval.rs`
+//! compare the evaluator with [fidget](https://github.com/mkeeter/fidget) (dev only).
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(missing_docs)]
 
+pub mod graph;
+pub mod interval;
 pub mod sdf;
 
+use amg_core::{Diagnostic, Severity};
+
+pub use graph::{
+    GraphBuilder, GraphHash, Node, NodeId, Primitive, Ramp, RampCurve, Scalar, SdfGraph, Similarity,
+};
+pub use interval::Interval;
 pub use sdf::MeshSdf;
+
+/// Errors of the implicit modeling crate.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ImplicitError {
+    /// The region `d ≤ 0` has no finite bounding box.
+    #[error("graph is unbounded; intersect lattices and half-spaces with a bounded shape")]
+    Unbounded,
+    /// A transform with non-uniform scale (or shear).
+    #[error("non-uniform scale breaks the distance property")]
+    NonUniformScale,
+    /// A node value is out of its domain, or a node id does not exist.
+    #[error("invalid value for {field}: {msg}")]
+    InvalidValue {
+        /// The offending field.
+        field: &'static str,
+        /// What is wrong with it.
+        msg: String,
+    },
+    /// The tape needs more registers than the limit.
+    #[error("graph needs more than {0} registers")]
+    TapeTooLarge(u32),
+    /// GPU failure (IMP-02).
+    #[error("GPU: {0}")]
+    Gpu(String),
+    /// Bad or truncated `AMGI` data, or an I/O error while writing it.
+    #[error("encoding: {0}")]
+    Encoding(String),
+    /// A mesh operation failed.
+    #[error(transparent)]
+    Mesh(#[from] amg_mesh::MeshError),
+    /// The operation was cancelled.
+    #[error(transparent)]
+    Cancelled(#[from] amg_core::Cancelled),
+}
+
+/// `Result` with [`ImplicitError`].
+pub type ImplicitResult<T> = Result<T, ImplicitError>;
+
+impl Diagnostic for ImplicitError {
+    fn hint(&self) -> Option<String> {
+        match self {
+            ImplicitError::Unbounded => {
+                Some("Intersect the lattice or plane with a bounded body.".to_owned())
+            }
+            ImplicitError::NonUniformScale => {
+                Some("Use a uniform scale; stretch the parameters instead.".to_owned())
+            }
+            ImplicitError::Mesh(e) => e.hint(),
+            _ => None,
+        }
+    }
+
+    fn severity(&self) -> Severity {
+        match self {
+            ImplicitError::Cancelled(_) => Severity::Info,
+            ImplicitError::Mesh(e) => e.severity(),
+            _ => Severity::Error,
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        match self {
+            ImplicitError::Cancelled(_) => true,
+            ImplicitError::Mesh(e) => e.is_cancelled(),
+            _ => false,
+        }
+    }
+}
+
+/// Where heavy evaluation runs. `Auto` = GPU when a `Gpu` is given, else CPU.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Backend {
+    /// GPU when available, else CPU.
+    #[default]
+    Auto,
+    /// Always the CPU (f64 reference).
+    Cpu,
+    /// Always the GPU.
+    Gpu,
+}

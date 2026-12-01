@@ -1,0 +1,418 @@
+//! `AMGI` binary encoding of an [`SdfGraph`] and the canonical bytes its hash covers.
+//!
+//! # `AMGI` v1 layout (all little-endian, floats as raw IEEE-754 bits)
+//! ```text
+//! magic       4 B   "AMGI" (file) or "AMGH" (hash input, never written to disk)
+//! version     u32   1
+//! n_payloads  u32
+//! payloads    file: band f64, len u64, `AMGM` mesh encoding (len bytes)
+//!             hash: band f64, MeshSdf::content_hash u64
+//! n_nodes     u32
+//! root        u32   (always n_nodes − 1)
+//! nodes       n_nodes × (tag u8, fields; see `put_node`)
+//! checksum    32 B  blake3 of every preceding byte (file only)
+//! ```
+//! Node ids are arena indices; the arena is the canonical one produced by
+//! [`GraphBuilder::finish`], so encoding a decoded graph gives the same bytes.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use amg_core::{Mat3, Point3, Transform, Vec3};
+use amg_jobs::JobCtx;
+use amg_mesh::{BoolOp, BvhOpts, MeshBody, MeshSpatial, ShellSide};
+
+use super::{GraphBuilder, Node, NodeId, Primitive, Ramp, RampCurve, Scalar, SdfGraph, Similarity};
+use crate::sdf::MeshSdf;
+use crate::{ImplicitError, ImplicitResult};
+
+const MAGIC_FILE: [u8; 4] = *b"AMGI";
+const MAGIC_HASH: [u8; 4] = *b"AMGH";
+const VERSION: u32 = 1;
+const CHECKSUM_LEN: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    File,
+    Hash,
+}
+
+fn enc_err(msg: impl Into<String>) -> ImplicitError {
+    ImplicitError::Encoding(msg.into())
+}
+
+struct W(Vec<u8>);
+
+impl W {
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn f64(&mut self, v: f64) {
+        self.u64(v.to_bits());
+    }
+    fn vec3(&mut self, v: Vec3) {
+        self.f64(v.x);
+        self.f64(v.y);
+        self.f64(v.z);
+    }
+    fn id(&mut self, n: NodeId) {
+        self.u32(n.0);
+    }
+    fn scalar(&mut self, s: &Scalar) {
+        match s {
+            Scalar::Const(v) => {
+                self.u8(0);
+                self.f64(*v);
+            }
+            Scalar::Field { field, ramp } => {
+                self.u8(1);
+                self.id(*field);
+                for v in ramp.input.iter().chain(&ramp.output) {
+                    self.f64(*v);
+                }
+                self.u8(match ramp.curve {
+                    RampCurve::Linear => 0,
+                    RampCurve::Smoothstep => 1,
+                });
+            }
+        }
+    }
+}
+
+pub(crate) fn encode(nodes: &[Node], root: NodeId, mode: Mode) -> ImplicitResult<Vec<u8>> {
+    let mut w = W(Vec::with_capacity(64 + nodes.len() * 48));
+    w.0.extend_from_slice(match mode {
+        Mode::File => &MAGIC_FILE,
+        Mode::Hash => &MAGIC_HASH,
+    });
+    w.u32(VERSION);
+
+    // Payload table, in order of first use; the same Arc is stored once.
+    let mut payloads: Vec<&Arc<MeshSdf>> = Vec::new();
+    let mut index: HashMap<*const MeshSdf, u32> = HashMap::new();
+    for n in nodes {
+        if let Node::MeshSdf(m) = n {
+            index.entry(Arc::as_ptr(m)).or_insert_with(|| {
+                payloads.push(m);
+                payloads.len() as u32 - 1
+            });
+        }
+    }
+    w.u32(payloads.len() as u32);
+    for m in &payloads {
+        w.f64(m.band());
+        match mode {
+            Mode::File => {
+                let mut bytes = Vec::new();
+                MeshBody::from_arc(m.spatial().mesh().clone())
+                    .write_binary(&mut bytes)
+                    .map_err(|e| enc_err(e.to_string()))?;
+                w.u64(bytes.len() as u64);
+                w.0.extend_from_slice(&bytes);
+            }
+            Mode::Hash => w.u64(m.content_hash()),
+        }
+    }
+
+    w.u32(nodes.len() as u32);
+    w.id(root);
+    for n in nodes {
+        put_node(&mut w, n, &index);
+    }
+    if mode == Mode::File {
+        let sum = *blake3::hash(&w.0).as_bytes();
+        w.0.extend_from_slice(&sum);
+    }
+    Ok(w.0)
+}
+
+fn put_node(w: &mut W, n: &Node, payload: &HashMap<*const MeshSdf, u32>) {
+    match n {
+        Node::Prim(p) => {
+            w.u8(0);
+            match p {
+                Primitive::Sphere { r } => {
+                    w.u8(0);
+                    w.f64(*r);
+                }
+                Primitive::Box { half, corner_r } => {
+                    w.u8(1);
+                    w.vec3(*half);
+                    w.f64(*corner_r);
+                }
+                Primitive::Cylinder { r, half_h } => {
+                    w.u8(2);
+                    w.f64(*r);
+                    w.f64(*half_h);
+                }
+                Primitive::Capsule { a, b, r } => {
+                    w.u8(3);
+                    w.vec3(*a);
+                    w.vec3(*b);
+                    w.f64(*r);
+                }
+                Primitive::Cone { r0, r1, h } => {
+                    w.u8(4);
+                    w.f64(*r0);
+                    w.f64(*r1);
+                    w.f64(*h);
+                }
+                Primitive::Torus { major, minor } => {
+                    w.u8(5);
+                    w.f64(*major);
+                    w.f64(*minor);
+                }
+                Primitive::HalfSpace { normal, offset } => {
+                    w.u8(6);
+                    w.vec3(*normal);
+                    w.f64(*offset);
+                }
+            }
+        }
+        Node::Xform { child, xf } => {
+            w.u8(1);
+            w.id(*child);
+            for v in xf.rigid.matrix3.to_cols_array() {
+                w.f64(v);
+            }
+            w.vec3(xf.rigid.translation);
+            w.f64(xf.scale);
+        }
+        Node::Bool { op, a, b, blend } => {
+            w.u8(2);
+            w.u8(match op {
+                BoolOp::Union => 0,
+                BoolOp::Difference => 1,
+                BoolOp::Intersection => 2,
+            });
+            w.id(*a);
+            w.id(*b);
+            w.f64(*blend);
+        }
+        Node::Offset { child, distance } => {
+            w.u8(3);
+            w.id(*child);
+            w.scalar(distance);
+        }
+        Node::Shell {
+            child,
+            thickness,
+            side,
+        } => {
+            w.u8(4);
+            w.id(*child);
+            w.scalar(thickness);
+            w.u8(match side {
+                ShellSide::Inside => 0,
+                ShellSide::Outside => 1,
+                ShellSide::Both => 2,
+            });
+        }
+        Node::MeshSdf(m) => {
+            w.u8(5);
+            w.u32(payload[&Arc::as_ptr(m)]);
+        }
+    }
+}
+
+struct R<'a> {
+    b: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> R<'a> {
+    fn take(&mut self, n: usize) -> ImplicitResult<&'a [u8]> {
+        let end = self
+            .pos
+            .checked_add(n)
+            .filter(|&e| e <= self.b.len())
+            .ok_or_else(|| enc_err("truncated AMGI data"))?;
+        let s = &self.b[self.pos..end];
+        self.pos = end;
+        Ok(s)
+    }
+    fn u8(&mut self) -> ImplicitResult<u8> {
+        Ok(self.take(1)?[0])
+    }
+    fn u32(&mut self) -> ImplicitResult<u32> {
+        let mut a = [0u8; 4];
+        a.copy_from_slice(self.take(4)?);
+        Ok(u32::from_le_bytes(a))
+    }
+    fn u64(&mut self) -> ImplicitResult<u64> {
+        let mut a = [0u8; 8];
+        a.copy_from_slice(self.take(8)?);
+        Ok(u64::from_le_bytes(a))
+    }
+    fn f64(&mut self) -> ImplicitResult<f64> {
+        Ok(f64::from_bits(self.u64()?))
+    }
+    fn vec3(&mut self) -> ImplicitResult<Vec3> {
+        Ok(Vec3::new(self.f64()?, self.f64()?, self.f64()?))
+    }
+    fn id(&mut self) -> ImplicitResult<NodeId> {
+        Ok(NodeId(self.u32()?))
+    }
+    fn scalar(&mut self) -> ImplicitResult<Scalar> {
+        Ok(match self.u8()? {
+            0 => Scalar::Const(self.f64()?),
+            1 => {
+                let field = self.id()?;
+                let input = [self.f64()?, self.f64()?];
+                let output = [self.f64()?, self.f64()?];
+                let curve = match self.u8()? {
+                    0 => RampCurve::Linear,
+                    1 => RampCurve::Smoothstep,
+                    t => return Err(enc_err(format!("unknown ramp curve {t}"))),
+                };
+                Scalar::Field {
+                    field,
+                    ramp: Ramp {
+                        input,
+                        output,
+                        curve,
+                    },
+                }
+            }
+            t => return Err(enc_err(format!("unknown scalar tag {t}"))),
+        })
+    }
+}
+
+pub(crate) fn decode(bytes: &[u8]) -> ImplicitResult<SdfGraph> {
+    if bytes.len() < 8 + CHECKSUM_LEN || bytes[..4] != MAGIC_FILE {
+        return Err(enc_err("not an AMGI graph (bad magic)"));
+    }
+    let (body, sum) = bytes.split_at(bytes.len() - CHECKSUM_LEN);
+    if blake3::hash(body).as_bytes() != sum {
+        return Err(enc_err("AMGI checksum mismatch"));
+    }
+    let mut r = R { b: body, pos: 4 };
+    let version = r.u32()?;
+    if version != VERSION {
+        return Err(enc_err(format!(
+            "unsupported AMGI version {version} (this build reads {VERSION})"
+        )));
+    }
+    let n_payloads = r.u32()? as usize;
+    let mut payloads: Vec<Arc<MeshSdf>> = Vec::with_capacity(n_payloads.min(1024));
+    for _ in 0..n_payloads {
+        let band = r.f64()?;
+        let len = usize::try_from(r.u64()?).map_err(|_| enc_err("payload too large"))?;
+        let mesh = MeshBody::read_binary(r.take(len)?)?;
+        let spatial = MeshSpatial::build(
+            mesh.mesh().clone(),
+            &BvhOpts::default(),
+            &JobCtx::detached(),
+        )?;
+        payloads.push(Arc::new(MeshSdf::new(Arc::new(spatial), band)));
+    }
+    let n_nodes = r.u32()? as usize;
+    let root = r.id()?;
+    let mut b = GraphBuilder::new();
+    for i in 0..n_nodes {
+        let node = match r.u8()? {
+            0 => Node::Prim(match r.u8()? {
+                0 => Primitive::Sphere { r: r.f64()? },
+                1 => Primitive::Box {
+                    half: r.vec3()?,
+                    corner_r: r.f64()?,
+                },
+                2 => Primitive::Cylinder {
+                    r: r.f64()?,
+                    half_h: r.f64()?,
+                },
+                3 => Primitive::Capsule {
+                    a: r.vec3()?,
+                    b: r.vec3()?,
+                    r: r.f64()?,
+                },
+                4 => Primitive::Cone {
+                    r0: r.f64()?,
+                    r1: r.f64()?,
+                    h: r.f64()?,
+                },
+                5 => Primitive::Torus {
+                    major: r.f64()?,
+                    minor: r.f64()?,
+                },
+                6 => Primitive::HalfSpace {
+                    normal: r.vec3()?,
+                    offset: r.f64()?,
+                },
+                t => return Err(enc_err(format!("unknown primitive tag {t}"))),
+            }),
+            1 => {
+                let child = r.id()?;
+                let mut m = [0.0; 9];
+                for v in &mut m {
+                    *v = r.f64()?;
+                }
+                let translation: Point3 = r.vec3()?;
+                Node::Xform {
+                    child,
+                    xf: Similarity {
+                        rigid: Transform {
+                            matrix3: Mat3::from_cols_array(&m),
+                            translation,
+                        },
+                        scale: r.f64()?,
+                    },
+                }
+            }
+            2 => {
+                let op = match r.u8()? {
+                    0 => BoolOp::Union,
+                    1 => BoolOp::Difference,
+                    2 => BoolOp::Intersection,
+                    t => return Err(enc_err(format!("unknown boolean tag {t}"))),
+                };
+                Node::Bool {
+                    op,
+                    a: r.id()?,
+                    b: r.id()?,
+                    blend: r.f64()?,
+                }
+            }
+            3 => Node::Offset {
+                child: r.id()?,
+                distance: r.scalar()?,
+            },
+            4 => {
+                let child = r.id()?;
+                let thickness = r.scalar()?;
+                let side = match r.u8()? {
+                    0 => ShellSide::Inside,
+                    1 => ShellSide::Outside,
+                    2 => ShellSide::Both,
+                    t => return Err(enc_err(format!("unknown shell side {t}"))),
+                };
+                Node::Shell {
+                    child,
+                    thickness,
+                    side,
+                }
+            }
+            5 => {
+                let k = r.u32()? as usize;
+                let m = payloads
+                    .get(k)
+                    .ok_or_else(|| enc_err(format!("payload {k} does not exist")))?;
+                Node::MeshSdf(m.clone())
+            }
+            t => return Err(enc_err(format!("unknown node tag {t}"))),
+        };
+        let id = b.add(node)?;
+        debug_assert_eq!(id.0 as usize, i);
+    }
+    if r.pos != body.len() {
+        return Err(enc_err("trailing bytes after the AMGI graph"));
+    }
+    b.finish(root)
+}

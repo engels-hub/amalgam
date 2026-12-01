@@ -188,8 +188,19 @@ impl SdfGraph {
     pub fn eval_interval(&self, b: &Aabb3) -> Interval;          // conservative
     pub fn write_binary(&self, w: &mut dyn std::io::Write) -> ImplicitResult<()>;  // versioned "AMGI", checksummed
     pub fn read_binary(bytes: &[u8]) -> ImplicitResult<SdfGraph>;
+    // IMP-01 additions:
+    pub fn bounds_at(&self, level: f64) -> Aabb3;  // conservative box of d ≤ level (may be infinite)
+    pub fn tape(&self) -> &graph::Tape;            // lowered tape, for IMP-02's GPU upload
 }
-impl amg_mesh::iso::ScalarField for SdfGraph { /* value = eval, may_cross via eval_interval */ }
+impl amg_mesh::iso::ScalarField for SdfGraph { /* value = eval, values = eval_batch, may_cross via eval_interval */ }
+// IMP-01 additions (as built): `Node` is #[non_exhaustive]; IMP-01 provides Prim, Xform, Bool,
+// Offset, Shell and MeshSdf (Lattice/InBody: IMP-06, Grid: IMP-12, Field: IMP-16 add theirs).
+// `Node::children()`, `GraphBuilder::{len, is_empty}`, `GraphHash::to_hex()`,
+// `Similarity::{translation, transform_point}`, `Ramp::{output_range, lipschitz, apply}`.
+// `amg_implicit::interval::Interval` (= crate-root `Interval`): EVERYTHING, new, point, contains,
+// width, widened, intersect, scale, abs, min, max, and outward-rounded Add/Sub/Neg.
+// `amg_implicit::graph::{Tape, TapeOp, OpCode}`: read-only tape (ops, params, meshes,
+// scalar_registers, point_registers, output); two register files (points, scalars).
 
 // ───────────── amg_implicit::sdf (IMP-03, IMP-12) ─────────────
 /// Exact narrow-band signed distance to a mesh (negative inside, winding number > 0.5).
@@ -410,7 +421,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 | ID | Title | Deps | Pri | Status | Done when |
 |---|---|---|---|---|---|
 | IMP-03 | Mesh SDF: `MeshSdf` (narrow-band closest point + fast-winding-number sign, clamped to ±band), `closest_group`, `ScalarField` impl | MESH-03 | P0 | Done | On 10 k random points within the band of corpus watertight models, the absolute signed distance equals brute-force closest distance within 1e-9 mm, and the sign equals the exact winding number's for points ≥ 1 mean edge length off the surface. A property test shows the field is 1-Lipschitz (1e-9 slack) and `may_cross` never returns false for a box where 64³ dense sampling finds a crossing. 2 M signed queries on a 1 M-tri mesh (band 2 mm) < 2 s. Results identical across 1/4/16 threads. |
-| IMP-01 | `SdfGraph`: nodes (primitives, similarity transforms, booleans + smooth booleans, offset, shell), `GraphBuilder`, bounds + Lipschitz bound, tape lowering, CPU f64 point/gradient/interval evaluators, `AMGI` binary encoding, blake3 hash, `ScalarField` impl; fidget oracle behind `fidget-bench` | FND-03, MESH-17 | P1 | Todo | Primitives match their closed forms within 1e-12 on 10 k points; smooth booleans with blend 0 equal min/max exactly. Interval property test (1 000 random graphs × 100 boxes): every sampled value lies in the box's interval. Finite-difference test: no graph exceeds its Lipschitz bound. Binary round trip is bit-exact and the hash is equal across runs and thread counts. `finish` rejects unbounded graphs and non-uniform scale. With `fidget-bench`, values match fidget within 1e-5 relative on random closed-form graphs. 1 M point evaluations of R1 < 200 ms on 8+ cores. |
+| IMP-01 | `SdfGraph`: nodes (primitives, similarity transforms, booleans + smooth booleans, offset, shell), `GraphBuilder`, bounds + Lipschitz bound, tape lowering, CPU f64 point/gradient/interval evaluators, `AMGI` binary encoding, blake3 hash, `ScalarField` impl; fidget oracle behind `fidget-bench` | FND-03, MESH-17 | P1 | Review | Primitives match their closed forms within 1e-12 on 10 k points; smooth booleans with blend 0 equal min/max exactly. Interval property test (1 000 random graphs × 100 boxes): every sampled value lies in the box's interval. Finite-difference test: no graph exceeds its Lipschitz bound. Binary round trip is bit-exact and the hash is equal across runs and thread counts. `finish` rejects unbounded graphs and non-uniform scale. With `fidget-bench`, values match fidget within 1e-5 relative on random closed-form graphs. 1 M point evaluations of R1 < 200 ms on 8+ cores. |
 | IMP-11 | Implicit bodies in the timeline: swap `amg-doc` `SdfGraph` stub, body codec arm, `amg-features::implicit` base (input lookup, emit, `ImplicitFeatureError`), `ImplicitPrimitiveFeature` (`implicit.primitive`) | IMP-01, DOC-05, MESH-16 | P1 | Todo | A primitive feature is undoable (undo/redo restores the exact graph hash), parametric (editing a value recomputes it and its dependents only), hits the cache on unchanged inputs and round-trips through serialization. An implicit body survives `.amg` save/load with an equal graph hash. `cargo nextest run -p amg-doc` still passes. |
 | IMP-02 | GPU evaluator: WGSL tape interpreter, tile/brick interval pruning, f16 brick output (`SdfBricks`), `sample()` with CPU fallback | IMP-01, CMP-02, FND-09 | P1 | Todo | GPU vs CPU: on 200 random graphs × 10 k points, the difference is ≤ 1e-4 mm plus f16 quantisation. Pruning is conservative: against a dense 128³ CPU reference, no cell with a sign change within the band is pruned. R1 at 512³ effective resolution (band 2 cells) samples in < 1 s on the GPU and < 10 s on the CPU fallback. A parameter-only edit creates no new pipeline (`pipelines_created` unchanged). Tests run on WARP in CI. |
 | IMP-12 | Sampled grids: `SampledGrid` (bake, `from_dense`, trilinear value + interval), `Grid` node on CPU and GPU, baked `MeshSdf` for GPU use | IMP-02, IMP-03 | P1 | Todo | A baked corpus mesh SDF at cell h differs from the exact `MeshSdf` by ≤ 0.5 h inside the band. Grid interval evaluation is conservative (property test). Baking a 1 M-tri, 100 mm part at 0.25 mm, band 1 mm < 5 s. A graph with a `Grid` node gives the same `sample()` result on GPU and CPU within the IMP-02 tolerance. |
@@ -591,8 +602,107 @@ Reference cases (generators and data in `amg-implicit` tests and `testdata/`):
   could add it later. (3) The closedness check is by vertex index: unwelded but geometrically
   closed meshes count as open (conservative).
 
+### 2026-12-01 - IMP-01 SdfGraph core (lane C)
+- **Landed** in `crates/amg-implicit`: `src/graph/` (`mod.rs` types, `GraphBuilder`, bounds,
+  Lipschitz; `prim.rs` exact primitive SDFs; `real.rs` f64 and forward-mode dual numbers;
+  `tape.rs` lowering, register allocation and the point / gradient / batch / interval
+  interpreters; `codec.rs` `AMGI` encoding and hash input), `src/interval.rs`, crate-root
+  `ImplicitError` (with `Diagnostic`), `ImplicitResult`, `Backend`, `Interval`. Tests
+  `tests/graph.rs`, `tests/fidget_oracle.rs` (feature `fidget-bench`), generators
+  `tests/common/csg.rs` (R1 "csg-100" and the property-test graphs) and
+  `tests/common/fidget_tree.rs`; bench `benches/graph_eval.rs`. New deps: `blake3`, `serde`,
+  `thiserror` (workspace, already listed); `fidget` 0.5.1 optional, `default-features = false`,
+  behind `fidget-bench` (MPL-2.0, dev only; THIRD_PARTY.md row updated; `cargo deny check`
+  passes with default and all features). No change in another crate.
+- **Design as built:**
+  - Arena DAG. `finish` drops nodes the root does not reach (order kept, so the root is last),
+    which makes the arena canonical: decode then encode gives the same bytes. `add` normalises
+    values: `-0.0` becomes `+0.0`; half-space normals are scaled to unit length unless already
+    unit within 1e-12 (so re-validation on decode is the identity); a uniform scale inside
+    `Similarity::rigid` moves into `scale`; `MᵀM` must be `c²I` within 1e-9, else
+    `NonUniformScale` (reflections are allowed).
+  - Semantics: `world = rigid(scale · local)`, value `scale · child(local)`. Smooth booleans
+    are Quilez's quadratic polynomial smooth min/max (exactly `min`/`max` at blend 0, bit for
+    bit); difference is `max(a, −b)`. `Scalar::Field` drivers are evaluated at the user's
+    point, in the user's frame, through the clamped ramp. Any node can drive a field (IMP-16
+    adds dedicated `Field` nodes).
+  - Bounds: a box of `{d ≤ level}` per node and level. Primitives grow by `level`; a smooth
+    union asks its children for `level + k/4`; offsets and shells add their largest scalar;
+    transforms map the box exactly; axis-aligned half-spaces are half-bounded. Computed
+    iteratively with a memo, so deep chains and shared subgraphs are fine. `bounds()` is level
+    0; `bounds_at(level)` is public for IMP-02's band. Not finite: `Unbounded`. An empty solid
+    has an empty box.
+  - Lipschitz: primitives and mesh SDFs 1; min/max and smooth min/max `max(La, Lb)`; offset
+    and shell `L_child + L_scalar`; field scalars `L_field · slope` (× 1.5 for smoothstep);
+    reported as `max(1, L)`.
+  - Tape: SSA lowering per (node, point context), so a subgraph shared under two placements is
+    emitted once per placement. Transforms are point ops (world-to-local affine, 13 params
+    including the ball radius factor); booleans, offsets, shells and ramps are scalar ops;
+    parameters live in a separate buffer; linear-scan allocation (bigger operand first) over
+    two register files. R1 needs 5 scalar and 2 point registers. Limit `u16::MAX` registers
+    (`TapeTooLarge`).
+  - One generic interpreter runs over `f64` and a dual number (value + gradient), so the value
+    from `eval_grad` equals `eval` bit for bit. `eval_batch` runs a 64-lane struct-of-arrays
+    interpreter in rayon chunks of 512 points. It does the same f64 operations in the same
+    order, so it is bit-identical to `eval` for any thread count; it cut R1 from 195 ms to
+    54 ms. Small tapes (≤ 16 scalar and 8 point registers) use stack scratch for single-point
+    calls.
+  - Interval evaluation propagates a ball (similarities map balls to balls exactly).
+    Primitives give `f(c) ± r` (1-Lipschitz) widened for rounding; min/max and smooth min
+    (monotone) and the other ops use outward-rounded interval arithmetic; the root result is
+    intersected with `f(c) ± L·r`. `may_cross` is "the interval contains `iso`" (true for a NaN
+    `iso`).
+  - Mesh SDF nodes (IMP-03 `MeshSdf`) are included: value `signed`, gradient from the closest
+    point, interval `signed(c) ± r` clamped to the band on closed meshes and
+    `±(unsigned(c) + r)` on open ones, bounds = mesh box + level below the band (infinite at or
+    beyond it). `AMGI` files embed the mesh (`AMGM` bytes + band) and rebuild it on read; the
+    hash uses `MeshSdf::content_hash`.
+  - `AMGI` v1: magic, version, payload table, nodes, blake3 checksum (32 B). The hash is blake3
+    of the same layout with magic `AMGH` and payloads by content hash. Bad magic, version,
+    checksum, truncation and trailing bytes are `Encoding` errors.
+- **Evidence** (16-thread dev machine; timings in release):
+  - Primitives against closed forms written independently (2D trapezoid distance for the
+    cone, clamp-based box and cylinder, segment distance for the capsule): 11 primitive
+    variants × 10 k points, worst 3.6e-15 mm (limit 1e-12). Placed versions (rotated, scale
+    1.75) within 1e-11.
+  - Smooth booleans with blend 0 equal min/max bit for bit (5 k points × 3 ops). With blend `k`
+    they stay within `k/4` and equal the sharp result where `|a − b| ≥ k`.
+  - Interval property test: 1 000 random graphs (primitives including cones and clipped
+    half-spaces, scales, smooth booleans, constant and field-driven offsets and shells) ×
+    100 boxes (0.001–25 mm), 21 points per box (8 corners, centre, 12 random): 2 100 000
+    values, all inside (proptest with 1 000 cases, plus a deterministic re-run that counts).
+  - Lipschitz: the same 1 000 graphs × 200 point pairs (steps 1e-4 to 3 mm): worst
+    `|Δf| / (L·|Δp|)` = 0.999997.
+  - Round trip (proptest, 300 graphs, plus a mesh-SDF graph): bytes, hash, bounds, Lipschitz
+    and values are identical. The reference graph's hash (`c9a37851…0e01`) is asserted as a
+    constant, so it is equal across runs; it is also equal with 1, 4 and 16 rayon threads, as
+    are the `eval_batch` values and the `AMGI` bytes.
+  - `finish` rejects a lone half-space and half-space union or difference (`Unbounded`);
+    non-uniform scale and shear give `NonUniformScale`; invalid values give `InvalidValue`.
+  - fidget 0.5.1 VM (f32): 300 random closed-form graphs × 200 points, worst relative
+    difference 3.2e-6 (limit 1e-5, relative to `max(|d|, 1 mm)`); intervals overlap fidget's.
+  - Budget: 1 M point evaluations of R1 (100 primitives including cones, sharp and smooth
+    booleans, 100 mm box; 299 nodes, 319 ops): criterion `graph_r1/eval_batch_1m` 56.8 ms
+    (16 threads). `budget_r1_1m_points` under `AMG_STRICT_TIMING=1`: 53.8 ms (16 threads) and
+    76.9 ms (`RAYON_NUM_THREADS=8`); limit 200 ms on 8+ cores. fidget VM on the cone-free
+    variant: 479 ms, ours 53.6 ms. Gradients 47 ms per 100 k points, intervals 58 ms per
+    100 k boxes.
+  - MESH-17 on a graph (sphere minus a through cylinder, 0.25 mm cells): closed and manifold,
+    volume within 1 % of the napkin-ring formula.
+- **Deviations:** no golden geometry test (IMP-01 produces a field, not geometry; IMP-04 has
+  the goldens). `Node` has only the IMP-01 variants plus `MeshSdf` and is `#[non_exhaustive]`.
+  The fidget comparison uses fidget's VM (core only; the JIT is IMP-02's benchmark) and graphs
+  without cones (branching formula) and half-spaces. Open-mesh `MeshSdf` nodes report L = 1
+  although the sign can jump away from the surface (intervals stay conservative; documented on
+  `Node::MeshSdf`). The CPU tape allows up to 65 535 registers; the 32-register GPU cap and
+  pass splitting are IMP-02's.
+- **Leftovers:** (1) IMP-02: the WGSL interpreter can read `Tape` as is; Xform params hold the
+  world-to-local affine plus the ball factor. (2) Per-tile tape shortening (design note §4
+  step 4) is not done. (3) `cargo fmt --all` fails on Windows in this worktree with "The
+  filename or extension is too long" (os error 206); formatting was checked per package.
+
 ## Interface changes
-None yet (the spec has not reached `Ready`).
+None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01) changed no other lane's code.
 ### 2026-11-08: from the S14 refinement (lane F, additive; needed by GEN-07)
 - GEN-07 calls `SampledGrid::from_dense` with signed distances in mm (negative inside) on a cubic
   grid (S14 resamples and redistances the density first, `docs/notes/generative-design.md` §8.1).
