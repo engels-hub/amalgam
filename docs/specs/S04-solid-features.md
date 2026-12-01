@@ -496,10 +496,11 @@ pub struct Rib { pub curves: Vec<EntityRef>, pub thickness: Expr, pub side: Thin
 pub struct Web { pub curves: Vec<EntityRef>, pub thickness: Expr, pub side: ThinSide, pub depth: RibDepth,
                  pub flip: bool, pub participants: Vec<BodyId> }
 /// solid.emboss (SOL-26).
-pub enum EmbossKind { Emboss, Deboss }
-pub enum EmbossPlacement { Project, Wrap }
-pub struct Emboss { pub profiles: Vec<EntityRef>, pub face: TopoRef, pub depth: Expr, pub kind: EmbossKind,
-                    pub placement: EmbossPlacement, pub angle: Expr, pub offset: [Expr; 2] }
+pub enum EmbossKind { #[default] Emboss /* join */, Deboss /* cut */ }
+pub enum EmbossPlacement { Project /* along the sketch normal */, #[default] Wrap /* unrolled */ }
+pub struct Emboss { pub profiles: Vec<EntityRef>, pub face: Option<TopoRef> /* None until picked */, pub depth: Expr, pub kind: EmbossKind,
+                    pub placement: EmbossPlacement, pub angle: Expr, pub offset: [Expr; 2] /* horizontal, vertical */ }
+impl Emboss { pub fn new(profiles: Vec<EntityRef>, face: TopoRef, depth: &str, kind: EmbossKind) -> Emboss; }
 
 /// Surface tools (SOL-14 boundary fill, SOL-27 patch/stitch/unstitch/reverse normal).
 pub struct BoundaryFill { pub tools: Vec<RefInput>, pub cells: Vec<CellRef>, pub target: OpTarget, pub remove_tools: bool }
@@ -688,7 +689,7 @@ note §5.2 checked by at least one edit-and-resolve test per feature.
 | SOL-23 | Pattern on path (spacing/extent, start, orientation), face pattern (boss/pocket on a planar support), adjust compute type | SOL-08, CON-03 | P0 | Done | 1. 8 instances along a spline path with path-direction orientation: instance frames within 1e-9 of `CurveEval` frames. 2. A face pattern of a boss (6 faces) on a plate gives the analytic volume; a pocket the same. 3. Adjust compute of a to-object extrude seed across a sloped target gives per-instance heights matching the reference within 1e-6. |
 | SOL-24 | Component operations: "New component" body op (`new_component`, S11 request), component pattern and mirror (occurrences), cross-component participants | SOL-08, ASM-02 | P0 | Done | 1. Extrude with "New component" creates one component and one body in one undo entry. 2. A circular pattern of an occurrence creates 6 occurrences with the right transforms; mirror creates a mirrored occurrence. 3. A cut whose participant is in a sub-component (assembly context) works and is undone in one step. |
 | SOL-25 | Thread feature on cylindrical faces (cosmetic/modeled, full length or length+offset, handedness), shared geometry with tapped holes; ISO metric + UNC/UNF tables (BSP/NPT only on request; QUESTIONS #54); per-feature `clearance` (QUESTIONS #53) | SOL-12 | P1 | Todo | 1. ISO M3, M6, M10, M20 external modeled threads on cylinders: crest pitch within 1e-6 mm and diameters within 1e-4 mm of ISO 68-1 (BREP-11 checks reused). 2. A thread size is inferred from the face diameter (Ø6 → M6×1). 3. ¼-20 UNC and ¼-28 UNF pass the same checks. 4. `clearance` on a modeled thread shifts diameters by the given radial amount. |
-| SOL-26 | Emboss / deboss of profiles and text on planar faces (project) and on cylindrical and conical faces (wrap by unrolling) | SOL-02, SK-10 | P1 | Todo | 1. Text "AgB" embossed 1 mm on a plane: volume = text area × 1 within 1e-6. 2. A 10 mm square wrapped on a cylinder r 20 and debossed 1 mm: volume within 1e-4 relative of the analytic value. 3. Editing the depth keeps glyph lateral names. 4. A freeform target face fails with `NotYet { what: "emboss on freeform faces" }`. |
+| SOL-26 | Emboss / deboss of profiles and text on planar faces (project) and on cylindrical and conical faces (wrap by unrolling) | SOL-02, SK-10 | P1 | Review | 1. Text "AgB" embossed 1 mm on a plane: volume = text area × 1 within 1e-6. 2. A 10 mm square wrapped on a cylinder r 20 and debossed 1 mm: volume within 1e-4 relative of the analytic value. 3. Editing the depth keeps glyph lateral names. 4. A freeform target face fails with `NotYet { what: "emboss on freeform faces" }`. |
 | SOL-27 | Surface repair tools (QUESTIONS #1, P1): patch (planar and N-sided, R-S04-9), stitch (sew to a solid when closed), unstitch, reverse normal | SOL-01, BREP-10 | P1 | Todo | 1. Stitching the 6 faces of an imported cube with 1e-4 mm gaps gives a valid solid with volume within 1e-6. 2. A planar patch closes a hole in a sheet; an N-sided G1 patch on a 4-sided curved gap is valid with boundary G1 deviation ≤ 0.5°. 3. Unstitch then stitch round-trips volume and face count. 4. Reverse normal flips the chosen faces (face orientation test). |
 | SOL-28 | Ruled, extend, trim, untrim surfaces | SOL-27 | P2 | Todo | Refine before Phase 5 (needs S02 requests for `BRepLib::ExtendFace` and ruled surfaces between edges). |
 | SOL-29 | Fusion-parity harness and recompute budget: owner Fusion designs (`$AMG_TESTDATA_DIR/fusion/`) rebuilt by Rust test scripts and compared by volume/area/bbox with the STEP exports; scripted 50-feature part bench | SOL-02, SOL-03, SOL-04, SOL-05, SOL-06, SOL-07, SOL-08, SOL-09 | P0 | Done | 1. Every supplied owner design whose features exist is rebuilt; volume and area match the Fusion STEP within 1e-4 relative and bbox within 1e-3 mm, or the difference is explained in the log. Skipped cleanly if the folder is missing. 2. `budget/sol-recompute-50`: a 50-feature part (sketches, extrudes, cuts, fillets, a shell, a pattern, holes) recomputes after an edit to the first sketch in < 500 ms on the reference machine (vision budget); the bench prints the 5 slowest features. |
@@ -2312,6 +2313,84 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
   - Draw `centerline_skin_sections` and rail crossings in the dialog.
   - Occurrence-path (`InContext`) section picks.
   - Lateral names from builder history once S20 records section-edge → face history.
+
+### 2026-12-01 - SOL-26 emboss / deboss (lane A)
+- **Landed.** `amg_features::solid::emboss` (`solid.emboss` v1, `Emboss`, `EmbossKind`,
+  `EmbossPlacement`, `Emboss::new`, `register_tool!`), dialog registration in
+  `emboss/dialog.rs` (Solid ▸ Create, order 50, not pinned; Fusion's Emboss fields: Sketch
+  profiles, Face, Depth, Effect emboss/deboss, Placement wrap/project, Horizontal distance,
+  Vertical distance, Rotation angle; a depth arrow on the face under the first profile), icon
+  `solid-emboss` (S11 Interface changes 2026-12-01). The command, preview and timeline entry are
+  the generic `feature_dialog` ones; the feature is one `AddFeature`, so one undo step.
+- **Behaviour.**
+  - Body operation: emboss joins into the face's body (keeps its `BodyId`), deboss cuts from it
+    (`apply_body_op`); no `OpTarget` is stored (participants = the face's body).
+  - Planar faces: the profiles move along the face normal onto the face (their sketch must be
+    parallel to it, else `Invalid { profiles }`) and are extruded by the depth (`prism`),
+    outwards or inwards. Project and wrap are the same on a plane.
+  - Cylinders and cones: the sketch must be parallel to the axis. Sketch coordinates are `u`
+    across the axis and `v` along it; `u = 0` is the line of the face nearest the sketch. Wrap
+    keeps lengths: `θ = u / r` on a cylinder, the isometric development on a cone (slant
+    distance and angle about the apex, `θ = φ / |sin α|`). Project places a point at
+    `θ = asin(u / r(v))` (along the sketch normal). Each profile curve's image on the face and
+    on its normal offset by the depth is fitted by cubic C1 Hermite B-splines (refined to 1e-7
+    mm); a ruled B-spline face joins the two, the caps are faces on the cylinder / cone and its
+    offset (`make_face` with loops), and the faces are sewn into a solid (`sew`, 1e-5 mm). The
+    seam of the cap surfaces is put at the back of the face; a profile reaching it (more than
+    half the circumference) fails `Invalid { profiles }`; a deboss deeper than the radius
+    fails `Invalid { depth }`. Hole faces (concave) work: the face's outward normal decides
+    the offset side.
+  - Placement: `angle` turns the profiles about their bbox centre, counter-clockwise seen from
+    outside the face; `offset` then moves them along the sketch x / y (planes) or around /
+    along the axis (cylinders, cones; arc length).
+  - Spheres, tori, B-spline and other faces: `NotYet { what: "emboss on freeform faces" }`
+    with the face highlighted.
+  - Naming (the naming note's emboss row): `Lateral#0` per glyph curve from its sketch curve
+    (face profiles: the body edge's name), `EmbossFloor#0` the face at the depth (top of an
+    emboss, floor of a deboss) and `StartCap#0` the one on the face (gone after the boolean),
+    both from `Region(p)`. Depth, angle and offsets don't change names.
+- **Done-when evidence** (`crates/amg-features/tests/solid_emboss.rs` + `solid_emboss/occt.rs`;
+  goldens `tests/golden/solid/sol26_*.toml`, 6 cases; solids BRepCheck-valid; relative errors):
+  1. "AgB" (Noto Sans 10 mm, 3 glyphs, 4 counters, sketch on XY 10 mm below the face) embossed
+     1 mm on a 60 × 30 × 10 plate adds 97.654143357 mm³ = text area × 1 (4.4e-16); debossed it
+     removes the same (4.4e-16). A 5 mm square turned 45° and moved (3, −2) adds 50 mm³
+     (7.3e-14) where the turned, moved square is (classified points).
+  2. A 10 mm square on XZ wrapped on a cylinder r 20 and debossed 1 mm removes 97.499999907 for
+     the analytic 97.5 (9.5e-10, bound 1e-4). Wrapped emboss 102.5 (8.0e-10), projected emboss
+     `θ = 2 asin(1/4)` (2.9e-10), a quarter turn plus 5 mm moved and turned 90° (7.9e-10, boss
+     on the expected side). "AgB" wrapped on the cylinder: emboss `A·d·(1 + d/2r)` 6.3e-10,
+     deboss `A·d·(1 − d/2r)` 4.8e-10. The square on a cone (r 20 → 10 over 30 mm) against the
+     developed offset volume `A·d ± d²/2 ∫ cos α / r dA` (Simpson): emboss 1.3e-9, deboss
+     2.8e-9.
+  3. Editing the depth 1 → 2.5 mm keeps every emboss face reference `Exact` (77 per case: 74
+     glyph laterals, one per glyph curve, distinct sketch-curve sources, and 3 floors) on the
+     plate and on the cylinder.
+  4. A B-spline barrel's side face (loft of three circles) and a sphere fail with exactly
+     `FeatureError::from(SolidError::NotYet { what: "emboss on freeform faces" })`; in the
+     timeline the node errors and the body is unchanged.
+  - Also: a sketch not parallel to a planar face, a too-deep deboss and a missing face fail
+    with clear field errors; the dialog round-trips every effect × placement; `inputs`,
+    `exprs` (LENGTH, ANGLE, LENGTH, LENGTH) and JSON round-trip.
+  - UI (`crates/amg-ui/tests/solid_emboss.rs`, `--features testing,occt`): with a cylinder's side face
+    preselected, Emboss opens with the face filled and Sketch profiles active; a click on the
+    square fills it; the depth arrow sits on the face under the square's centre (handle at
+    r 21, z 20, radial); the preview's body volume is the wrapped boss (+102.5 mm³, 1e-6),
+    switching Effect to deboss previews the pocket (−97.5); OK adds one `solid.emboss`
+    (undo label "Emboss") and one undo restores the cylinder.
+- **Deviations.**
+  - `face` is `Option<TopoRef>` (`None` until picked, like `Combine::target`): the
+    registration invariant test builds every dialog from a profile-only preselection. Compute
+    then fails `Invalid { face: "select the face to emboss" }`.
+  - On cylinders and cones the sketch must be parallel to the axis (sketches through the axis
+    or on a parallel offset plane, as for Fusion's wrap); no projection from tilted sketches.
+  - Text-wrap recompute is ~0.6 s for the 3-glyph document (fit to 1e-7 mm, ~80 sewn faces);
+    the vision sets no emboss budget, so there is no bench. Coarser fitting in preview is a
+    possible speed-up.
+- **Interface changes elsewhere.** S11 (2026-12-01): the `solid-emboss` icon. Inside lane A:
+  `solid::sweep::{path, profile_loops, edge_sources}` are now `pub(crate)` (reused for the
+  profile loops). No `amg-brep`, `amg-sketch` or framework code changed; no new dependency.
+- **Leftovers.** Emboss on spheres, tori and B-spline faces (`NotYet`); tilted sketches on
+  curved faces; a "new body" option (Fusion has none); manipulator drags for the placement.
 
 ## Interface changes
 

@@ -329,6 +329,8 @@ icon("solid-sweep", P("M3 20c4 0 6-3 8-7s4-8 10-8", DASH), ellipse(4, 18, 2, 3, 
      P("M4 15c4 0 6-3 7.5-6.5S16 2 21 2M4 21c5 0 7-3 8.5-6.5S16 8 21 8"), ellipse(21, 5, 1.3, 3))
 icon("solid-loft", poly([(3, 20), (13, 20), (19, 16), (9, 16)], RES), ellipse(12, 5, 5, 2),
      P("M3 20C4 13 6 9 7 5M19 16c-1-4-1.5-7-2-11", DASH))
+icon("solid-emboss", poly([(2, 15), (12, 21), (22, 15), (12, 9)]),
+     poly([(7, 10), (12, 13), (17, 10), (12, 7)], RES), P("M7 10v4l5 3 5-3v-4M12 13v4"))
 icon("solid-box", box(3, 9, 12, 12, 6, RES))
 icon("solid-cylinder", cyl(12, 6, 18, 8, 3, RES))
 icon("solid-sphere", circle(12, 12, 9, RES), ellipse(12, 12, 9, 3.2, THIN))

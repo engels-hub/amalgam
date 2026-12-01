@@ -166,7 +166,7 @@ struct Plan {
 }
 
 /// A profile's boundary loops, the outer one first, each curve tagged with its face edge.
-fn profile_loops(f: &ProfileFace) -> Result<(Anchor, Vec<Chain>), FeatureError> {
+pub(crate) fn profile_loops(f: &ProfileFace) -> Result<(Anchor, Vec<Chain>), FeatureError> {
     let mut segs = Vec::new();
     for e in f.face.edges() {
         let (curve, t0, t1) = f
@@ -186,7 +186,7 @@ fn profile_loops(f: &ProfileFace) -> Result<(Anchor, Vec<Chain>), FeatureError> 
 }
 
 /// The name source of every profile face edge.
-fn edge_sources(ctx: &RecomputeCtx<'_>, f: &ProfileFace) -> Vec<(EdgeId, NameSource)> {
+pub(crate) fn edge_sources(ctx: &RecomputeCtx<'_>, f: &ProfileFace) -> Vec<(EdgeId, NameSource)> {
     f.edge_tags
         .iter()
         .filter_map(|(e, tag)| {

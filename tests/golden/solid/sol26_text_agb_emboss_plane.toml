@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol26_text_agb_emboss_plane (S04 SOL-26). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 18097.65414335669
+area = 5569.186789655019
+faces = 87
+edges = 234
+vertices = 156
+bbox_min = [-0.0000001, -0.0000001, 0.0]
+bbox_max = [60.0000001, 30.0000001, 11.0000001]

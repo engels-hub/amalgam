@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol26_square_emboss_cone (S04 SOL-26). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 22094.714434378453
+area = 4599.03120127044
+faces = 8
+edges = 15
+vertices = 10
+bbox_min = [-20.0000001, -20.0000001, -0.0000001]
+bbox_max = [20.0000001, 20.0000001, 30.000000100000005]
