@@ -387,6 +387,20 @@ impl<K: BrepKernel> BrepKernel for HardenedKernel<K> {
         self.inner.heal(s, opts, ctx)
     }
 
+    fn fill_patch(
+        &self,
+        boundary: &[Shape],
+        support: &[(Shape, FaceId)],
+        cont: crate::Continuity,
+        ctx: &JobCtx,
+    ) -> KResult<OpResult> {
+        self.inner.fill_patch(boundary, support, cont, ctx)
+    }
+
+    fn reverse_faces(&self, s: &Shape, faces: &[FaceId]) -> KResult<OpResult> {
+        self.inner.reverse_faces(s, faces)
+    }
+
     fn unify_same_domain(&self, s: &Shape, opts: &UnifyOpts) -> KResult<OpResult> {
         self.inner.unify_same_domain(s, opts)
     }

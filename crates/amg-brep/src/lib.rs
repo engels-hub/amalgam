@@ -45,9 +45,9 @@ pub use history::{
 };
 pub use kernel::{BrepKernel, OcctKernel, init, kernel_version};
 pub use opts::{
-    BoolOp, BoolOpts, ChamferSpec, DraftOpts, FilletOpts, FilletShape, FilletSpec, Glue, HealOpts,
-    HelixSpec, LoftSection, OffsetJoin, PipeMode, PipeOpts, PrismExtent, PrismOpts, SewOpts,
-    ShellOpts, TessQuality, ThruSectionsOpts, Transition, UnifyOpts,
+    BoolOp, BoolOpts, ChamferSpec, Continuity, DraftOpts, FilletOpts, FilletShape, FilletSpec,
+    Glue, HealOpts, HelixSpec, LoftSection, OffsetJoin, PipeMode, PipeOpts, PrismExtent, PrismOpts,
+    SewOpts, ShellOpts, TessQuality, ThruSectionsOpts, Transition, UnifyOpts,
 };
 pub use query::{
     Classification, DistanceResult, EdgeEnds, MASS_PROPS_EPS, MassProps, RayHit, SubShapeGeom,

@@ -690,7 +690,7 @@ note §5.2 checked by at least one edit-and-resolve test per feature.
 | SOL-24 | Component operations: "New component" body op (`new_component`, S11 request), component pattern and mirror (occurrences), cross-component participants | SOL-08, ASM-02 | P0 | Done | 1. Extrude with "New component" creates one component and one body in one undo entry. 2. A circular pattern of an occurrence creates 6 occurrences with the right transforms; mirror creates a mirrored occurrence. 3. A cut whose participant is in a sub-component (assembly context) works and is undone in one step. |
 | SOL-25 | Thread feature on cylindrical faces (cosmetic/modeled, full length or length+offset, handedness), shared geometry with tapped holes; ISO metric + UNC/UNF tables (BSP/NPT only on request; QUESTIONS #54); per-feature `clearance` (QUESTIONS #53) | SOL-12 | P1 | Todo | 1. ISO M3, M6, M10, M20 external modeled threads on cylinders: crest pitch within 1e-6 mm and diameters within 1e-4 mm of ISO 68-1 (BREP-11 checks reused). 2. A thread size is inferred from the face diameter (Ø6 → M6×1). 3. ¼-20 UNC and ¼-28 UNF pass the same checks. 4. `clearance` on a modeled thread shifts diameters by the given radial amount. |
 | SOL-26 | Emboss / deboss of profiles and text on planar faces (project) and on cylindrical and conical faces (wrap by unrolling) | SOL-02, SK-10 | P1 | Done | 1. Text "AgB" embossed 1 mm on a plane: volume = text area × 1 within 1e-6. 2. A 10 mm square wrapped on a cylinder r 20 and debossed 1 mm: volume within 1e-4 relative of the analytic value. 3. Editing the depth keeps glyph lateral names. 4. A freeform target face fails with `NotYet { what: "emboss on freeform faces" }`. |
-| SOL-27 | Surface repair tools (QUESTIONS #1, P1): patch (planar and N-sided, R-S04-9), stitch (sew to a solid when closed), unstitch, reverse normal | SOL-01, BREP-10 | P1 | Todo | 1. Stitching the 6 faces of an imported cube with 1e-4 mm gaps gives a valid solid with volume within 1e-6. 2. A planar patch closes a hole in a sheet; an N-sided G1 patch on a 4-sided curved gap is valid with boundary G1 deviation ≤ 0.5°. 3. Unstitch then stitch round-trips volume and face count. 4. Reverse normal flips the chosen faces (face orientation test). |
+| SOL-27 | Surface repair tools (QUESTIONS #1, P1): patch (planar and N-sided, R-S04-9), stitch (sew to a solid when closed), unstitch, reverse normal | SOL-01, BREP-10 | P1 | Review | 1. Stitching the 6 faces of an imported cube with 1e-4 mm gaps gives a valid solid with volume within 1e-6. 2. A planar patch closes a hole in a sheet; an N-sided G1 patch on a 4-sided curved gap is valid with boundary G1 deviation ≤ 0.5°. 3. Unstitch then stitch round-trips volume and face count. 4. Reverse normal flips the chosen faces (face orientation test). |
 | SOL-28 | Ruled, extend, trim, untrim surfaces | SOL-27 | P2 | Todo | Refine before Phase 5 (needs S02 requests for `BRepLib::ExtendFace` and ruled surfaces between edges). |
 | SOL-29 | Fusion-parity harness and recompute budget: owner Fusion designs (`$AMG_TESTDATA_DIR/fusion/`) rebuilt by Rust test scripts and compared by volume/area/bbox with the STEP exports; scripted 50-feature part bench | SOL-02, SOL-03, SOL-04, SOL-05, SOL-06, SOL-07, SOL-08, SOL-09 | P0 | Done | 1. Every supplied owner design whose features exist is rebuilt; volume and area match the Fusion STEP within 1e-4 relative and bbox within 1e-3 mm, or the difference is explained in the log. Skipped cleanly if the folder is missing. 2. `budget/sol-recompute-50`: a 50-feature part (sketches, extrudes, cuts, fillets, a shell, a pattern, holes) recomputes after an edit to the first sketch in < 500 ms on the reference machine (vision budget); the bench prints the 5 slowest features. |
 | SOL-30 | Recompute budget follow-up (to SOL-29, owner 2026-11-28): re-measure `budget/sol-recompute-50` on an idle machine and speed up the booleans after blends that dominate it (pin pattern, pin, rim notch), e.g. by reusing KH-21's faster boolean or reordering independent features | SOL-29, KH-21 | P2 | Todo | 1. `budget/sol-recompute-50` median < 500 ms on the idle reference machine after an edit to the first sketch. 2. The bench's 5 slowest features are listed in the log before and after. 3. No golden changes. |
@@ -2392,6 +2392,108 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
 - **Leftovers.** Emboss on spheres, tori and B-spline faces (`NotYet`); tilted sketches on
   curved faces; a "new body" option (Fusion has none); manipulator drags for the placement.
 
+### 2026-12-01 - SOL-27 surface repair tools (lane A)
+- **Landed.** `amg_features::solid::surface`: `solid.patch` (`Patch`, `PatchContinuity`),
+  `solid.stitch` (`Stitch`, `STITCH_TOLERANCE` = 0.01 mm), `solid.unstitch` (`Unstitch`) and
+  `solid.reverse_normal` (`ReverseNormal`), all v1 with the Interfaces' fields. Dialogs in
+  `surface/dialog.rs` on Fusion's SURFACE tab: Create ▸ Patch (Boundary edges, Continuity
+  Connected (G0) / Tangent (G1) / Curvature (G2), Merge), Modify ▸ Stitch (Stitch surfaces,
+  Tolerance, Keep tools), Unstitch (Faces) and Reverse Surface Normal (Surfaces). Icons
+  `solid-patch`, `solid-stitch`, `solid-unstitch` and `solid-reverse-normal` (S11 Interface
+  changes 2026-12-01). Commands, preview and timeline entries are the generic `feature_dialog` ones;
+  each feature is one `AddFeature`, so one undo step. R-S04-9 (`fill_patch`, `reverse_faces`)
+  landed in `amg-brep` / `amg-occt-sys` (S02 Interface changes 2026-12-01).
+- **Behaviour.**
+  - Patch: the boundary is body edges and sketch curves (sketch curves are grown by chain
+    selection, one wire each).
+    - Connected with a planar loop gives an exact planar face. Otherwise an N-sided plate
+      (`BRepOffsetAPI_MakeFilling`), G1 to the faces along the picked edges.
+    - The patch is a new surface body. With Merge it is sewn into the boundary edges' bodies
+      (the first keeps its id, the others are consumed; tolerance 2 × the patch's largest
+      tolerance, clamped to [1e-5, 0.1] mm), and a closed result becomes a solid.
+    - Curvature: OCCT 8.0.1 has no G2 edge constraint, so the patch falls back to G1 with a
+      warning.
+    - A tangent patch whose achieved tangency is worse than 1° (measured at 8 points per picked
+      edge) warns. The plate is a displacement over a mean plane, so for example a cap tangent
+      to a cylinder's wall comes out flat.
+    - A boundary that doesn't close fails `Invalid { boundary }` with the picks highlighted.
+  - Stitch sews surface bodies (`sew` without the solid flag), then calls `make_solid` when
+    every edge has two faces. Solid inputs are refused. Bodies without names are accepted:
+    STEP imports (`io.import_brep` creates bodies with `naming: None`, so `input_solid` refuses
+    them in every other solid feature). Their faces get names by operand and face order
+    (`StitchInput#n`), so the result is fully named.
+  - Unstitch, per body: each picked face becomes its own surface body (`BodyId { self, k }`,
+    `CreatedFrom`), and the rest stays in the original body as an open shell (SOL-09's
+    `remove_faces`, sewn). When every face is picked, the first stays in the original body.
+  - Reverse normal uses `reverse_faces`. A face inside a sewn shell flips its whole shell, so
+    the surface stays consistently oriented (Fusion flips the surface body). Solid bodies are
+    refused.
+  - Naming: the patch face is `Patch#0` from the first pick (`Sel(r)` of an edge, else the
+    sketch curve). Sewn, split-off and reversed faces keep their names through the histories.
+- **Done-when evidence** (`crates/amg-features/tests/solid_surface.rs` + `solid_surface/occt.rs`,
+  15 tests; `crates/amg-brep/tests/patch.rs`, 3 tests; goldens
+  `tests/golden/solid/sol27_{stitched_cube,patched_plate,patched_open_box,unstitch_stitch_box}.toml`;
+  OCCT 8.0.1; every result BRepCheck-valid):
+  1. Met. The six faces of a 20 mm cube, each shifted 1e-4 mm in its own plane (largest vertex
+     gap 1.414e-4 mm), written to STEP (AP242) and imported (6 bodies without names), then
+     stitched at 0.001 mm.
+     - Result: one valid solid, 6 faces, volume 8000.000000000 (relative error **1.4e-15**).
+     - The same faces each shrunk by 1e-4 mm on every side also stitch into a valid solid. The
+       sewn edges then sit between the faces' edges, and the volume moves by 2.0e-5
+       (O(gap × area); reported, not part of the item).
+     - Keep tools leaves the inputs; a 1e-5 mm tolerance leaves an open surface.
+  2. Met.
+     - A 40 × 30 plate with a 10 × 10 hole: the Connected patch is a planar face of area 100
+       (exact to 1e-12). Merged, the plate is one 2-face sheet of area 1200 whose only free
+       edges are the 4 outer ones.
+     - N-sided: a sphere sheet (r 20) of 8 faces around a 4-sided gap bounded by two meridian
+       and two latitude arcs. Tangent patch: valid, one B-spline face, **max G1 deviation
+       0.0080°** and G0 4.4e-15 mm over 4 × 50 boundary samples (bound 0.5°); area within
+       1.9e-6 of the exact spherical cap. A Connected patch on the same gap reaches 1.12°, so
+       the tangency comes from the constraint. Merged, the sheet has no gap left.
+     - Also: an open box patched with Merge is a solid again (volume 6000 to 1e-9); a sketch
+       rectangle (one line picked) gives a 600 mm² planar patch.
+  3. Met. A 10 × 20 × 30 box unstitched into 6 one-face bodies (total area 2200) and stitched
+     back: a valid solid with 6 faces and volume 6000 (relative difference 0). Unstitching one
+     face and stitching it back also restores the solid.
+  4. Met. Reverse normal on a plate face flips `face_reversed` and the normal at the face centre
+     ((0,0,1) → (0,0,−1)); the area is unchanged. On the 8-face sphere sheet, picking one face
+     flips all 8 (flag and normal). Reversing twice restores the original; a box face is
+     refused.
+  - Naming: a merged patch face (`Patch#0`) and a side face resolve `Exact` after the box height
+    30 → 40. Unstitch → reverse → stitch faces resolve `Exact` after 30 → 45 (all features Ok).
+  - UI (`crates/amg-ui/tests/solid_surface.rs`, `--features testing,occt`, 3 tests):
+    the four commands sit in SURFACE ▸ Create / Modify with their own pictograms. With an open
+    box's four rim edges preselected, Patch opens with them filled and shows Boundary edges,
+    Continuity and Merge; the preview is a 200 mm² planar body, with Merge on the box is a
+    6000 mm³ solid; OK adds one `solid.patch` (undo label "Patch") and one undo restores the
+    open box. Unstitch from a preselected face and Stitch from two preselected bodies commit
+    ("Unstitch", "Stitch") and give 4 + 1 faces, then 5 faces in one body.
+- **Deviations.**
+  - Curvature (G2) falls back to G1 with a warning (OCCT has no G2 edge constraint).
+  - A tangent patch can't turn steeper than its mean plane allows; it warns instead.
+  - `fill_patch` and `reverse_faces` have default trait bodies (`BackendUnavailable`), so the
+    forwarding test kernels compile unchanged.
+  - Stitch accepts unnamed (imported) bodies with index-based names. Patch, Unstitch and
+    Reverse normal still need named bodies, because they take sub-shape picks.
+  - No interior rails or points, per-edge continuity, weight or "Keep chains" (Fusion has
+    them).
+  - The reverse-normal command is titled "Reverse Surface Normal" (Fusion: "Reverse Normal"):
+    the Mesh tab has a "Reverse Normal" too, and the global command search (UI-03) ranks
+    same-named commands by label only, so the mesh test that its title finds it first would
+    fail.
+- **Interface changes elsewhere.** S02 (2026-12-01): R-S04-9 in `amg-brep` and `amg-occt-sys`.
+  S11 (2026-12-01): the four icons. Inside lane A: `solid::face_ops::{face_inputs,
+  picked_faces, emit_modified}` are now `pub(crate)`. No new dependency.
+- **Leftovers.**
+  - G2 patches (an own N-sided patch, S20 KH-19 / KH-10).
+  - Steep tangent patches (an initial surface from the supports,
+    `MakeFilling::LoadInitSurface`).
+  - Names for imported bodies in `io.import_brep` (lane E), so every solid feature can take
+    them.
+  - Interior rails and points and per-edge continuity in the Patch dialog; Unstitch "Keep
+    chains".
+
 ## Interface changes
 
 ### 2026-11-30: UI-26 (lane D, S11) - additive change in `amg_features::dialog`
@@ -2409,3 +2511,11 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
   types are as specified; `LoftSection::of`, `Loft::through`, `Loft::correspondence`,
   `Loft::compute_classified`, `loft::{loft_policy, warning_message, CENTERLINE_PER_GAP}` and
   `loft::harness::{run_loft, correspondence, LoftRun, LoftRunError}` are new public items.
+
+### 2026-12-01: SOL-27 (lane A) - additive changes for the surface tools
+- New public items in `amg_features::solid`: `surface::{Patch, PatchContinuity, Stitch,
+  Unstitch, ReverseNormal, STITCH_TOLERANCE}` (re-exported at `solid::`), with `Patch::new` and
+  `Stitch::new`. `solid::face_ops::{face_inputs, picked_faces, emit_modified}` are `pub(crate)`
+  (were private); no behaviour change.
+- The Interfaces' `Continuity` (R-S04-9) is `amg_brep::Continuity` in `amg_brep::opts`, with
+  the same variants.

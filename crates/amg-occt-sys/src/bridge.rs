@@ -926,6 +926,29 @@ pub mod ffi {
         fn make_solid_op(shape: &OcShape) -> Result<UniquePtr<OcOp>>;
         /// A compound of `shapes` (sharing their TShapes).
         fn make_compound_of(shapes: &OcShapeList) -> Result<UniquePtr<OcShape>>;
+
+        // -- surface repair (R-S04-9, S04 SOL-27), implemented in occt_patch.cpp --
+
+        /// One face over the closed loop of the edges of `boundary` (one operand each), on
+        /// private copies. `continuity` 0: positional only (a plane when the loop is planar,
+        /// else `BRepOffsetAPI_MakeFilling` with C0 constraints); 1 / 2: G1 / G2 to the face of
+        /// `supports` that holds each edge (C0 on edges no support holds). History: each
+        /// boundary edge `Modified` into the patch edge along it and `Generated` into the face,
+        /// each vertex `Modified` into the coincident patch vertex. Failures and cancellation
+        /// are reported by `op_bool_status`.
+        fn fill_patch_op(
+            boundary: &OcShapeList,
+            supports: &OcShapeList,
+            continuity: u8,
+            sink: &ProgressSink,
+        ) -> Result<UniquePtr<OcOp>>;
+        /// `shape` (copied) with the shell of each of `faces` reversed (a free face alone).
+        /// Raises `invalid: ` for a face of a solid. History: everything `Modified` 1:1.
+        fn reverse_faces_op(
+            shape: &OcShape,
+            index: &OcIndex,
+            faces: &[u32],
+        ) -> Result<UniquePtr<OcOp>>;
         /// `BOPAlgo_ArgumentAnalyzer` problems (self-interference, too small edges, curves off
         /// their surfaces), per sub-shape of `index` (kind 3 for anything else).
         fn analyze_shape(shape: &OcShape, index: &OcIndex) -> Result<Vec<OcCheckProblem>>;

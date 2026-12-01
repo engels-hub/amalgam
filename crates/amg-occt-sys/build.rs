@@ -86,6 +86,7 @@ mod occt {
         println!("cargo:rerun-if-changed=cpp/occt_blend.cpp");
         println!("cargo:rerun-if-changed=cpp/occt_offset.cpp");
         println!("cargo:rerun-if-changed=cpp/occt_heal.cpp");
+        println!("cargo:rerun-if-changed=cpp/occt_patch.cpp");
         println!("cargo:rerun-if-changed=cpp/occt_sweep.cpp");
         println!("cargo:rerun-if-changed=cpp/occt_local.cpp");
         println!("cargo:rerun-if-changed=cpp/occt_xde.cpp");
@@ -111,6 +112,7 @@ mod occt {
             .file("cpp/occt_blend.cpp")
             .file("cpp/occt_offset.cpp")
             .file("cpp/occt_heal.cpp")
+            .file("cpp/occt_patch.cpp")
             .file("cpp/occt_sweep.cpp")
             .file("cpp/occt_local.cpp")
             .file("cpp/occt_xde.cpp")

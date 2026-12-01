@@ -25,6 +25,8 @@
 //! - [`loft`]: `solid.loft` (SOL-11) on S20's loft builder, and the corpus-harness entry point
 //!   [`loft::harness::run_loft`].
 //! - [`emboss`]: `solid.emboss` (SOL-26).
+//! - [`surface`]: `solid.patch`, `solid.stitch`, `solid.unstitch` and `solid.reverse_normal`
+//!   (SOL-27, the SURFACE tab's repair tools).
 //!
 //! Without the `occt` feature every kernel call fails with "geometry kernel is not available
 //! in this build", so solid features compute to a clear `Kernel` error.
@@ -47,6 +49,7 @@ pub mod profile;
 pub mod revolve;
 pub mod shell;
 pub mod split;
+pub mod surface;
 pub mod sweep;
 pub mod transform;
 
@@ -79,6 +82,7 @@ pub use profile::{
 pub use revolve::Revolve;
 pub use shell::{BodyFaces, PlannedFace, Shell, ShellDirection, Thicken};
 pub use split::{SplitBody, SplitFace, SplitFaceTool};
+pub use surface::{Patch, PatchContinuity, ReverseNormal, Stitch, Unstitch};
 pub use sweep::{RailScaling, Sweep, SweepMode, SweepOrientation};
 pub use transform::{Scale, ScaleKind};
 

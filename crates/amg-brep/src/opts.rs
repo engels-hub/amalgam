@@ -343,6 +343,20 @@ impl Default for UnifyOpts {
     }
 }
 
+/// Continuity of a patch with the faces along its boundary (R-S04-9, `fill_patch`).
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum Continuity {
+    /// Positional only: the patch passes through the boundary.
+    #[default]
+    C0,
+    /// Tangent to the support faces.
+    G1,
+    /// Tangent and curvature-continuous with the support faces.
+    G2,
+}
+
 /// Sewing options.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SewOpts {

@@ -3782,3 +3782,33 @@ Additive; no existing method or shim function changed.
   refused as before. `SHIM_VERSION` is unchanged.
 - Tested through `amg-features` (`solid_sweep`,
   `dw3_guide_surface_along_two_edges_from_either_end`).
+
+### 2026-12-01: R-S04-9 implemented by S04 SOL-27 (lane A)
+Additive; no existing method or shim function changed.
+- `amg-brep`: `BrepKernel::fill_patch(boundary, support, Continuity, ctx)` and
+  `BrepKernel::reverse_faces(s, faces)` as S04's Interfaces give them, each with a default body
+  that fails `BackendUnavailable`, so the test kernels that forward the trait (`api_contract`,
+  `common/fault`, the amg-features wrappers) need no change. `OcctKernel`, `RecordingKernel` and
+  `HardenedKernel` implement / forward them. New `opts::Continuity { C0, G1, G2 }` (re-exported),
+  `KernelOp::{FillPatch, ReverseFaces}` (capture and replay), input checks in `heal.rs`,
+  `backend/occt/patch.rs` and stubs in `backend/none.rs`.
+  - `fill_patch`: the edges of every boundary shape (one operand each) form one closed loop.
+    C0 with a planar loop: an exact planar face (`BRepBuilderAPI_MakeFace(wire, OnlyPlane)` on
+    the loop from `ShapeAnalysis_FreeBounds::ConnectEdgesToWires`). Otherwise
+    `BRepOffsetAPI_MakeFilling` with energy degree = order + 2, retried with a denser
+    discretisation; G1/G2 to the support face that holds each edge (C0 on edges without one).
+    History: each boundary edge `Modified` into the patch edge along it (matched
+    geometrically) and `Generated` into the face; vertices `Modified` into the coincident
+    patch vertex. OCCT 8.0.1 refuses G2 edge constraints ("The continuity is not G0 G1 or G2"),
+    so G2 fails `LocalOpFailed` (SOL-27 falls back to G1 with a warning). The plate is a
+    displacement over a mean plane, so a tangent patch can't turn vertical at its boundary (a
+    cap tangent to a cylinder's wall comes out flat; SOL-27 measures and warns).
+  - `reverse_faces`: on a copy, each chosen face's shell is reversed (a free face alone), so a
+    sewn surface stays consistently oriented; faces of solids fail `InvalidInput { faces }`.
+    History `Modified` 1:1 onto the same indices.
+- `amg-occt-sys`: new `cpp/occt_patch.cpp` in `build.rs` with two category-C functions,
+  `fill_patch_op(boundary, supports, continuity, sink)` and
+  `reverse_faces_op(shape, index, faces)`. `SHIM_VERSION` stays 4.
+- Tests: `crates/amg-brep/tests/patch.rs` (planar patch and its history, G1 with a support,
+  open loop and bad inputs, reverse history and refusals); capture's op table lists the new
+  ops.

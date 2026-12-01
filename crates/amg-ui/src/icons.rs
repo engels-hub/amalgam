@@ -363,18 +363,22 @@ command_icons! {
         SOLID_MIRROR = "solid-mirror",
         SOLID_MOVE = "solid-move",
         SOLID_OFFSET_FACE = "solid-offset-face",
+        SOLID_PATCH = "solid-patch",
         SOLID_PATTERN = "solid-pattern",
         SOLID_PRESS_PULL = "solid-press-pull",
         SOLID_REPLACE_FACE = "solid-replace-face",
+        SOLID_REVERSE_NORMAL = "solid-reverse-normal",
         SOLID_REVOLVE = "solid-revolve",
         SOLID_SCALE = "solid-scale",
         SOLID_SHELL = "solid-shell",
         SOLID_SPHERE = "solid-sphere",
         SOLID_SPLIT_BODY = "solid-split-body",
         SOLID_SPLIT_FACE = "solid-split-face",
+        SOLID_STITCH = "solid-stitch",
         SOLID_SWEEP = "solid-sweep",
         SOLID_THICKEN = "solid-thicken",
         SOLID_TORUS = "solid-torus",
+        SOLID_UNSTITCH = "solid-unstitch",
     }
     /// `sketch`.
     SKETCH_SET {
