@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol12_on_face_flat (S04 SOL-12). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000000001
+
+[metrics]
+volume = 23773.80532894154
+area = 5350.796447372311
+faces = 8
+edges = 15
+vertices = 10
+bbox_min = [0.0, 0.0, 0.0]
+bbox_max = [40.0, 30.0, 20.0]

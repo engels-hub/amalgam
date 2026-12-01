@@ -366,6 +366,7 @@ command_icons! {
         SOLID_EMBOSS = "solid-emboss",
         SOLID_EXTRUDE = "solid-extrude",
         SOLID_FILLET = "solid-fillet",
+        SOLID_HOLE = "solid-hole",
         SOLID_LOFT = "solid-loft",
         SOLID_MIRROR = "solid-mirror",
         SOLID_MOVE = "solid-move",

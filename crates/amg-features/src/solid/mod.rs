@@ -29,6 +29,8 @@
 //! - [`surface`]: `solid.patch`, `solid.stitch`, `solid.unstitch` and `solid.reverse_normal`
 //!   (SOL-27, the SURFACE tab's repair tools).
 //! - [`boundary_fill`]: `solid.boundary_fill` (SOL-14).
+//! - [`hole`]: `solid.hole` (SOL-12) and [`cosmetic_threads`]; [`standards`]: the ISO metric
+//!   thread and hole tables.
 //!
 //! Without the `occt` feature every kernel call fails with "geometry kernel is not available
 //! in this build", so solid features compute to a clear `Kernel` error.
@@ -44,6 +46,7 @@ pub mod extent;
 pub mod extrude;
 pub mod face_ops;
 pub mod fillet;
+pub mod hole;
 pub mod loft;
 pub mod moves;
 pub mod pattern;
@@ -53,6 +56,7 @@ pub mod revolve;
 pub mod rib;
 pub mod shell;
 pub mod split;
+pub mod standards;
 pub mod surface;
 pub mod sweep;
 pub mod transform;
@@ -73,6 +77,9 @@ pub use fillet::{
     BodyEdges, Chamfer, ChamferKind, ChamferSet, CornerType, Fillet, FilletRadius, FilletSet,
     PlannedEdge, VarRadius,
 };
+pub use hole::{
+    CosmeticThread, DrillPoint, Fit, Hole, HolePlacement, HoleType, TapType, cosmetic_threads,
+};
 pub use loft::{Loft, LoftEnd, LoftGuide, LoftMapPoint, LoftSection};
 pub use moves::{Align, Move, MoveSpec};
 pub use pattern::{
@@ -88,6 +95,7 @@ pub use revolve::Revolve;
 pub use rib::{Rib, RibDepth, RibMode, Web};
 pub use shell::{BodyFaces, PlannedFace, Shell, ShellDirection, Thicken};
 pub use split::{SplitBody, SplitFace, SplitFaceTool};
+pub use standards::ThreadSize;
 pub use surface::{Patch, PatchContinuity, ReverseNormal, Stitch, Unstitch};
 pub use sweep::{RailScaling, Sweep, SweepMode, SweepOrientation};
 pub use transform::{Scale, ScaleKind};

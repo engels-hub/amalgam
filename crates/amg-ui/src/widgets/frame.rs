@@ -23,6 +23,7 @@ pub struct DialogFrame<'a> {
     help: Option<&'a str>,
     health: Option<&'a Health>,
     ok: Enablement,
+    busy: bool,
 }
 
 impl<'a> DialogFrame<'a> {
@@ -33,6 +34,7 @@ impl<'a> DialogFrame<'a> {
             help: None,
             health: None,
             ok: Enablement::Enabled,
+            busy: false,
         }
     }
 
@@ -46,6 +48,14 @@ impl<'a> DialogFrame<'a> {
     /// tooltip.
     pub fn ok_enabled(mut self, e: Enablement) -> Self {
         self.ok = e;
+        self
+    }
+
+    /// The dialog is computing (a preview job runs): OK reads "Computing…" with a spinner next
+    /// to it (owner rule, S11 UI-29; additive, S04 SOL-12). OK stays clickable when enabled: the
+    /// commit then runs as the document's recompute job.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
         self
     }
 
@@ -83,12 +93,16 @@ impl<'a> DialogFrame<'a> {
             ui.separator();
             ui.horizontal(|ui| {
                 let enabled = self.ok == Enablement::Enabled;
-                let mut ok = ui.add_enabled(enabled, egui::Button::new("OK"));
+                let text = if self.busy { "Computing…" } else { "OK" };
+                let mut ok = ui.add_enabled(enabled, egui::Button::new(text));
                 if let Enablement::Disabled(why) = &self.ok {
                     ok = ok.on_disabled_hover_text(why.as_ref());
                 }
                 if ok.clicked() && enabled {
                     action = DialogAction::Ok;
+                }
+                if self.busy {
+                    ui.spinner();
                 }
                 if ui.button("Cancel").clicked() {
                     action = DialogAction::Cancel;

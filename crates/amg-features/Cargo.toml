@@ -34,6 +34,8 @@ blake3.workspace = true
 rayon.workspace = true
 # INS-02 section caps: 2D CDT with split constraints (same pin as amg-mesh; ADR-012, THIRD_PARTY.md).
 spade = "=2.15.1"
+# SOL-12: the embedded thread tables (`data/threads/*.toml`; already a workspace dependency).
+toml.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

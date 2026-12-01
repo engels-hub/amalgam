@@ -474,6 +474,14 @@ fn status_bar(app: &mut AmalgamApp, ui: &mut egui::Ui) {
             amg_doc::RecomputeStatus::Failed(_) => "Recompute failed".to_owned(),
         };
         ui.label(recompute);
+        // Busy feedback (owner rule, S11 UI-29; additive, S04 SOL-12): a spinner while the
+        // document recomputes (a feature commit). Job spinners (with a grace period) are UI-29's.
+        if matches!(
+            doc.document.recompute_status(),
+            amg_doc::RecomputeStatus::Running { .. }
+        ) {
+            ui.spinner();
+        }
         if let Some(hint) = app.tool_hint() {
             ui.separator();
             ui.label(hint.as_ref());

@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol12_distance_cbore_clearance_flat (S04 SOL-12). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000000001
+
+[metrics]
+volume = 31268.624663873685
+area = 6695.812364262017
+faces = 10
+edges = 18
+vertices = 12
+bbox_min = [0.0, 0.0, 0.0]
+bbox_max = [40.0, 40.0, 20.0]

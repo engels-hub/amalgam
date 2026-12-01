@@ -156,6 +156,12 @@ pub fn dispatch_def(d: &'static DispatchRegistration) -> CommandDef {
     finish_def(def, d.command_id, &d.command)
 }
 
+/// The icon id of a choice option that has its own icon (`opt-<kind>-<field>-<option>`; additive,
+/// S04 SOL-12).
+pub fn option_icon(kind: &str, field: &str, option: &str) -> IconId {
+    IconId(intern(format!("opt-{kind}-{field}-{option}")))
+}
+
 /// Adds the generated commands, icons and timeline infos to `reg` (runs after every module;
 /// entries a module registered itself are kept).
 pub(crate) fn register_generic(reg: &mut UiRegistry) {
@@ -173,6 +179,19 @@ pub(crate) fn register_generic(reg: &mut UiRegistry) {
         let icon = icon_of(d.kind, &d.command);
         if !d.command.icon_svg.is_empty() && !r.reg.has_icon(icon) {
             r.icon(icon, d.command.icon_svg);
+        }
+        // Choice options with their own icon (icon rows such as the hole type, SOL-12).
+        for f in &(d.schema)().fields {
+            if let dialog::FieldKind::Choice { options, .. } = &f.kind {
+                for o in options {
+                    if let Some(svg) = o.icon_svg {
+                        let id = option_icon(d.kind, f.key.0, o.id);
+                        if !r.reg.has_icon(id) {
+                            r.icon(id, svg);
+                        }
+                    }
+                }
+            }
         }
         if r.reg.command(cmd).is_none() {
             r.command(command_def(d));

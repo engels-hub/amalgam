@@ -999,9 +999,17 @@ impl FieldsUi<'_> {
                     Some(FieldValue::Choice(c)) => *c,
                     _ => options.first().map_or("", |o| o.id),
                 };
+                // Option icons of an icon row (registered by `register_generic`).
+                let icons: Vec<Option<crate::module::IconId>> = options
+                    .iter()
+                    .map(|o| {
+                        o.icon_svg
+                            .map(|_| super::option_icon(self.schema.kind, spec.key.0, o.id))
+                    })
+                    .collect();
                 let mut field = ChoiceField::new(label, &mut cur, &opts);
                 if *style == amg_features::dialog::ChoiceStyle::IconRow {
-                    field = field.buttons();
+                    field = field.buttons().icons(&icons);
                 }
                 let r = field.show(ui);
                 self.values.0.insert(spec.key, FieldValue::Choice(cur));
@@ -1261,6 +1269,7 @@ impl Tool for GenericFeatureTool {
         let action = DialogFrame::new(self.schema.title.as_str())
             .banner(health.as_ref())
             .ok_enabled(ok)
+            .busy(computing)
             .show_inside(ui, |ui| {
                 fields.all(ui);
                 for n in &notes {
