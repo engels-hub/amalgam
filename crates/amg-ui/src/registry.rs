@@ -53,6 +53,8 @@ pub struct UiRegistry {
     doc_layer_modules: Vec<&'static str>,
     /// The position guard and its module (additive, ASM-02).
     position_guard: Option<(&'static str, crate::guard::PositionGuard)>,
+    /// Viewport grab handlers in registration order (additive, ASM-12).
+    grab_handlers: Vec<(&'static str, crate::tool::GrabHandler)>,
 }
 
 impl fmt::Debug for UiRegistry {
@@ -298,6 +300,16 @@ impl UiRegistry {
     /// The registered position guard (additive, ASM-02; see [`crate::guard`]).
     pub fn position_guard(&self) -> Option<crate::guard::PositionGuard> {
         self.position_guard.map(|(_, g)| g)
+    }
+
+    pub(crate) fn add_grab_handler(&mut self, module: &'static str, h: crate::tool::GrabHandler) {
+        self.grab_handlers.push((module, h));
+    }
+
+    /// The viewport grab handlers in registration order (additive, ASM-12; see
+    /// [`crate::tool::GrabHandler`]).
+    pub fn grab_handlers(&self) -> Vec<crate::tool::GrabHandler> {
+        self.grab_handlers.iter().map(|(_, h)| *h).collect()
     }
 
     pub(crate) fn add_context_menu(

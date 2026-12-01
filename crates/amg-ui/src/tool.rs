@@ -120,6 +120,16 @@ pub trait Tool: 'static {
     fn finish(&mut self, reason: FinishReason, cx: &mut ToolCx<'_>) -> Option<CommitBatch>;
 }
 
+/// A module's offer to take over a primary drag that starts over the hovered item while no
+/// tool is active (additive, ASM-12; [`crate::module::Registrar::viewport_grab`]). `Some(tool)`
+/// makes `tool` the active tool: it gets the `DragStart` and owns the button until release
+/// (Fusion: dragging a component moves it). `None` leaves the drag to the select tool's box.
+/// Handlers are asked in registration order; the first `Some` wins.
+pub type GrabHandler = fn(&CmdEnv<'_>, &HoverHit, egui::Modifiers) -> Option<Box<dyn Tool>>;
+
+/// A hover answer this close to a drag's press point is what the drag grabs, points.
+const GRAB_HOVER_PT: f32 = 8.0;
+
 /// The newest hover pick.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HoverHit {
@@ -1136,7 +1146,46 @@ impl AmalgamApp {
     }
 }
 
-/// One pointer event through tool → navigation → select tool.
+/// Offers a primary drag that starts at `from` over the hovered item to the registered grab
+/// handlers (additive, ASM-12). On a taker its tool becomes active and gets `ev`.
+fn try_grab(
+    app: &mut AmalgamApp,
+    ts: &mut ToolState,
+    ev: &ViewportEvent,
+    from: egui::Pos2,
+    mods: egui::Modifiers,
+) -> bool {
+    let Some(hover) = ts
+        .frame
+        .hover
+        .clone()
+        .filter(|h| h.at.distance(from) <= GRAB_HOVER_PT)
+    else {
+        return false;
+    };
+    let handlers = app.registry.grab_handlers();
+    if handlers.is_empty() {
+        return false;
+    }
+    let tool = {
+        let doc = &app.docs[app.active];
+        let env = app.env_for(doc, Some(&hover.item), None);
+        handlers.iter().find_map(|h| h(&env, &hover, mods))
+    };
+    let Some(tool) = tool else {
+        return false;
+    };
+    let id = tool.id();
+    tracing::debug!(tool = %id, "tool started by a viewport grab");
+    ts.select.reset();
+    ts.owners.clear();
+    ts.active = Some(ActiveTool { id, tool });
+    with_tool(app, ts, |t, cx| t.start(cx));
+    with_tool(app, ts, |t, cx| t.input(ev, cx));
+    true
+}
+
+/// One pointer event through tool → navigation → (grab handlers →) select tool.
 fn route_pointer(
     app: &mut AmalgamApp,
     ts: &mut ToolState,
@@ -1171,7 +1220,7 @@ fn route_pointer(
                 crate::marking::begin(app, ts, *pos);
             }
         }
-        ViewportEvent::DragStart { button, from, .. } => match ts.owner(*button) {
+        ViewportEvent::DragStart { button, from, mods } => match ts.owner(*button) {
             Some(Owner::Tool) => {
                 tool(app, ts);
             }
@@ -1182,6 +1231,11 @@ fn route_pointer(
                     ts.set_owner(*button, Owner::Nav);
                     // The pointer moved away from the hover answer.
                     ts.frame.hover = None;
+                } else if !has_tool
+                    && *button == egui::PointerButton::Primary
+                    && try_grab(app, ts, ev, *from, *mods)
+                {
+                    ts.set_owner(*button, Owner::Tool);
                 } else if !has_tool && tool(app, ts) == InputResult::Consumed {
                     ts.set_owner(*button, Owner::Select);
                 }

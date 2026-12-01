@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use amg_core::Transform;
-use amg_doc::{ComponentId, Design, DesignMode, Evaluated, OccurrenceId, Revision};
+use amg_doc::{ComponentId, Design, DesignMode, Evaluated, OccurrenceId, Placements, Revision};
 
 use crate::app::AppCx;
 use crate::layer::{DocLayer, LayerOut};
@@ -44,6 +44,10 @@ pub struct AssemblyLayer {
     /// The joint glyphs (ASM-11) and the evaluated state they were found in.
     glyphs: Vec<super::glyphs::JointGlyph>,
     glyphs_seen: Option<Arc<Evaluated>>,
+    /// Placements the glyphs follow instead of the evaluated ones (a drag frame, ASM-12) and
+    /// the ones they were last found in.
+    glyph_placements: Option<Arc<Placements>>,
+    glyphs_placed: Option<Arc<Placements>>,
 }
 
 impl Default for AssemblyLayer {
@@ -58,6 +62,8 @@ impl Default for AssemblyLayer {
             held: None,
             glyphs: Vec::new(),
             glyphs_seen: None,
+            glyph_placements: None,
+            glyphs_placed: None,
         }
     }
 }
@@ -85,6 +91,12 @@ impl AssemblyLayer {
         self.held = Some((revision, 0));
     }
 
+    /// Makes the joint glyphs follow `placements` (a drag frame) instead of the evaluated
+    /// placements; `None` goes back (ASM-12). A held overlay clears it when it is released.
+    pub(super) fn set_glyph_placements(&mut self, placements: Option<Arc<Placements>>) {
+        self.glyph_placements = placements;
+    }
+
     /// The glyph of every evaluated joint, as drawn (ASM-11).
     pub fn joint_glyphs(&self) -> &[super::glyphs::JointGlyph] {
         &self.glyphs
@@ -93,14 +105,22 @@ impl AssemblyLayer {
     /// Refreshes the joint glyphs for the newest evaluated state and draws them.
     fn draw_glyphs(&mut self, cx: &mut AppCx<'_>, out: &mut amg_render::OverlayList) {
         let evaluated = &cx.doc_tab().document.evaluated();
-        if !self
+        let placements = self
+            .glyph_placements
+            .as_ref()
+            .unwrap_or_else(|| evaluated.placements());
+        let same_eval = self
             .glyphs_seen
             .as_ref()
-            .is_some_and(|e| Arc::ptr_eq(e, evaluated))
-        {
-            self.glyphs =
-                super::glyphs::joint_glyphs(evaluated.asm_items(), evaluated.placements());
+            .is_some_and(|e| Arc::ptr_eq(e, evaluated));
+        let same_place = self
+            .glyphs_placed
+            .as_ref()
+            .is_some_and(|p| Arc::ptr_eq(p, placements));
+        if !same_eval || !same_place {
+            self.glyphs = super::glyphs::joint_glyphs(evaluated.asm_items(), placements);
             self.glyphs_seen = Some(Arc::clone(evaluated));
+            self.glyphs_placed = Some(Arc::clone(placements));
         }
         super::glyphs::draw_glyphs(out, &self.glyphs);
     }
@@ -131,6 +151,7 @@ impl AssemblyLayer {
         };
         if release {
             self.held = None;
+            self.glyph_placements = None;
             cx.set_placement_overlay(None);
             cx.request_repaint();
         } else {

@@ -23,11 +23,16 @@
 //!   keypoint hover snapping, alignment, type, limits, animate) and the Joint Origin dialog;
 //!   both also edit their timeline nodes. Every evaluated joint shows a glyph of its type at
 //!   its origin ([`glyphs`]).
+//! - **Joint-aware drag** ([`drag`], ASM-12): dragging a component in the viewport moves the
+//!   mechanism through its joints live (joint solver, no recompute), stops at limits and says
+//!   why in the status bar, shows DOF arrows on the dragged joints' glyphs, and the release
+//!   leaves one pending move (rest values applied).
 //!
 //! [`Document::set_active_component`]: amg_doc::Document::set_active_component
 
 mod actions;
 mod browser;
+pub mod drag;
 pub mod glyphs;
 pub mod joint;
 pub mod moving;
@@ -38,6 +43,7 @@ mod state;
 use amg_doc::DesignMode;
 
 pub use actions::{selected_bodies, selected_occurrences};
+pub use drag::{DRAG_CMD, DRAG_LABEL, DragTool};
 pub use glyphs::JointGlyph;
 pub use joint::{JOINT_CMD, JOINT_ORIGIN_CMD, JointOriginTool, JointTab, JointTool};
 pub use moving::{MOVE_CMD, MoveMode, MoveTool};
@@ -363,6 +369,7 @@ pub fn register(r: &mut Registrar<'_>) {
     r.browser_provider(Box::new(browser::AssemblyRows));
     r.context_menu(Box::new(ViewportEntries));
     r.position_guard(position::guard);
+    r.viewport_grab(drag::grab);
     let commands: [Row; 10] = [
         (
             cmd::NEW_COMPONENT,

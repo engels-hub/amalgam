@@ -3619,3 +3619,11 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
   document layer with existing RND-07 primitives.
 - Note for lane D: running the generator deletes `cmd/mesh-wall-thickness.svg`, which is not in
   the script (restore it from git, or add it to the script).
+
+### 2026-12-01 - ASM-12 (lane E, S06 joint-aware drag) - additive
+- `tool::GrabHandler` (`fn(&CmdEnv, &HoverHit, egui::Modifiers) -> Option<Box<dyn Tool>>`),
+  `Registrar::viewport_grab` and `UiRegistry::grab_handlers`. The router offers a primary drag that
+  starts within 8 pt of the hover answer, with no tool active and not taken by navigation, to the
+  handlers in registration order before the select tool's box; the first `Some(tool)` becomes the
+  active tool and gets the `DragStart`. Without a handler (or when every handler declines) nothing
+  changes. `amg-ui::assembly` registers one to drag components through `AsmDrag`.

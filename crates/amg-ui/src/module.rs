@@ -208,6 +208,13 @@ impl Registrar<'_> {
         self.reg.set_position_guard(self.module, guard);
     }
 
+    /// Adds a viewport grab handler (additive, ASM-12; see [`crate::tool::GrabHandler`]):
+    /// offered a primary drag that starts over the hovered item while no tool is active,
+    /// before the select tool's box.
+    pub fn viewport_grab(&mut self, h: crate::tool::GrabHandler) {
+        self.reg.add_grab_handler(self.module, h);
+    }
+
     /// Adds a context-menu provider (UI-21): its commands appear in the browser row menu,
     /// the timeline node menu and the marking menu's overflow list.
     pub fn context_menu(&mut self, p: Box<dyn crate::marking::ContextMenuProvider>) {

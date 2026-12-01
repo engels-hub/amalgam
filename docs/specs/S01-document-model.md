@@ -2233,3 +2233,9 @@ Small changes in `recompute.rs`; no change to `Dependency`, `design.json` or `EN
   (serde-defaulted, omitted while empty: no `FORMAT_VERSION` bump, existing `design.json`
   unchanged), `Design::{base_joint_state, place_joint_states}`.
 - Details: S06 Refinement log 2026-12-01 (ASM-04).
+
+### 2026-12-01 - ASM-12 landed (lane E, additive)
+- `Placements::with_locals(&self, moves: &[(OccurrenceId, Transform)]) -> Placements`: a copy
+  with some local transforms replaced (the drag tool's overlay of the released, rest-applied
+  place). No behaviour change.
+- Details: S06 Refinement log 2026-12-01 (ASM-12).

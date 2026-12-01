@@ -16,10 +16,15 @@
 //!
 //! The sprite path of RND-07 (icon atlas images) is not reachable from `amg-ui`'s scene
 //! adapter, so the type pictogram is vector-drawn; the dialog shows the same pictograms as
-//! SVG icons. DOF arrows that follow drags are ASM-12.
+//! SVG icons.
+//!
+//! While a component is dragged (ASM-12) the glyphs follow the moving parts and every dragged
+//! joint also shows its **DOF arrows** ([`JointGlyph::draw_dof`]): a pair of tangent arrows
+//! on a ring for each free rotation, a pair of long arrows for each free slide; green while
+//! free, red for the value a limit stopped.
 
-use amg_core::{Dir3, Transform};
-use amg_doc::joints::{AsmItem, JointAxis, JointKind};
+use amg_core::{Dir3, Transform, Vec3};
+use amg_doc::joints::{AsmItem, JointAxis, JointKind, ValueSel};
 use amg_doc::{FeatureId, Placements};
 use amg_render::{DepthMode, LineStyle, OverlayList, PointStyle};
 
@@ -29,6 +34,16 @@ const GLYPH_COLOR: [f32; 4] = [0.06, 0.38, 0.95, 1.0];
 const RING_PX: f32 = 11.0;
 /// Arrow length, px.
 const ARROW_PX: f32 = 24.0;
+/// DOF arrow colour while free (linear RGBA).
+pub const DOF_FREE: [f32; 4] = [0.10, 0.72, 0.28, 1.0];
+/// DOF arrow colour of a value stopped at a limit (linear RGBA).
+pub const DOF_STOPPED: [f32; 4] = [0.92, 0.18, 0.12, 1.0];
+/// Radius of the rotation DOF ring, px (outside the type pictogram's ring).
+const DOF_RING_PX: f64 = 17.0;
+/// Rotation DOF arrow length, px.
+const DOF_TURN_PX: f32 = 12.0;
+/// Slide DOF arrow length, px.
+const DOF_SLIDE_PX: f32 = 38.0;
 
 /// One joint's glyph: where and what.
 #[derive(Clone, Debug, PartialEq)]
@@ -109,6 +124,67 @@ impl JointGlyph {
     }
 }
 
+impl JointGlyph {
+    /// Number of overlay primitives [`JointGlyph::draw_dof`] adds for `kind`: two arrows per
+    /// free value.
+    pub fn dof_primitives(kind: JointKind) -> usize {
+        2 * kind.values().len()
+    }
+
+    /// The world direction of joint axis `a`.
+    fn world_axis(&self, a: JointAxis) -> Vec3 {
+        (self.frame.matrix3 * a.unit()).normalize()
+    }
+
+    /// The axis a joint value moves about (rotations) or along (slides), in A's axes.
+    pub fn value_axis(&self, sel: ValueSel) -> JointAxis {
+        let (u, v) = in_plane(self.motion_axis);
+        match sel {
+            ValueSel::Rotation => self.motion_axis,
+            ValueSel::Slide => match self.kind {
+                JointKind::PinSlot => self.slide_axis.unwrap_or(u),
+                _ => self.motion_axis,
+            },
+            ValueSel::SlideX => u,
+            ValueSel::SlideY => v,
+            ValueSel::Roll => JointAxis::X,
+            ValueSel::Pitch => JointAxis::Y,
+            ValueSel::Yaw => JointAxis::Z,
+        }
+    }
+
+    /// Draws the DOF arrows of every free value (ASM-12): `world_per_px` is the view's world
+    /// size of one point at the glyph, `stopped` the value a limit stopped (drawn red).
+    pub fn draw_dof(&self, out: &mut OverlayList, world_per_px: f64, stopped: Option<ValueSel>) {
+        let o = self.frame.translation;
+        for &sel in self.kind.values() {
+            let color = if stopped == Some(sel) {
+                DOF_STOPPED
+            } else {
+                DOF_FREE
+            };
+            let style = LineStyle {
+                width_px: 2.5,
+                color,
+                dash: None,
+                depth: DepthMode::AlwaysOnTop,
+            };
+            let axis = self.world_axis(self.value_axis(sel));
+            if sel.is_angle() {
+                // Tangent arrows both ways at a point of a ring about the axis.
+                let radial = axis.any_orthonormal_vector();
+                let at = o + radial * (DOF_RING_PX * world_per_px);
+                let tangent = axis.cross(radial).normalize();
+                out.arrow(at, Dir3::new_unchecked(tangent), DOF_TURN_PX, style, None);
+                out.arrow(at, Dir3::new_unchecked(-tangent), DOF_TURN_PX, style, None);
+            } else {
+                out.arrow(o, Dir3::new_unchecked(axis), DOF_SLIDE_PX, style, None);
+                out.arrow(o, Dir3::new_unchecked(-axis), DOF_SLIDE_PX, style, None);
+            }
+        }
+    }
+}
+
 /// The two axes ⊥ `m`.
 fn in_plane(m: JointAxis) -> (JointAxis, JointAxis) {
     match m {
@@ -173,6 +249,13 @@ mod tests {
                 out.primitive_count(),
                 JointGlyph::primitives(kind),
                 "{kind:?}"
+            );
+            let mut dof = OverlayList::new();
+            g.draw_dof(&mut dof, 0.1, kind.values().first().copied());
+            assert_eq!(
+                dof.primitive_count(),
+                JointGlyph::dof_primitives(kind),
+                "{kind:?} DOF"
             );
         }
     }

@@ -477,6 +477,18 @@ impl Placements {
         }
     }
 
+    /// A copy with the local transforms of `moves` replaced (occurrences not placed here are
+    /// skipped): what a drag commit will look like, for the viewport overlay (additive,
+    /// ASM-12).
+    #[must_use]
+    pub fn with_locals(&self, moves: &[(OccurrenceId, Transform)]) -> Placements {
+        let mut out = self.clone();
+        for (o, t) in moves {
+            out.set_local(*o, *t);
+        }
+        out
+    }
+
     /// Every occurrence with its parent, component and local transform, by id.
     pub(crate) fn entries(
         &self,

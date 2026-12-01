@@ -551,7 +551,7 @@ pub fn link() {}
 | ASM-03 | Joint origins, joint types and limits: `amg-doc::joints` data (`JointKind`, `JointEval`, `AsmItem`, `JointState`, `joint_values`, `snap_placement`), `FeatureOutput::assembly`, `ConstructionGeom::Frame`; `amg-features::assembly` `JointOrigin` + `origin_frame(_in)` + `keypoints` (snaps, x rule, align), features `assembly.joint` and `assembly.joint_origin` | ASM-01, DOC-06, CON-03 | P1 | Done | 1. On a box-with-hole + pin fixture, every `OriginAt` variant gives the expected frame within 1e-9 (table test, ≥ 14 cases incl. the x-rule fallback and flip/angle/offset). 2. For all 7 joint types, `joint_values` recovers the values of a constructed relative pose within 1e-12 and the note §5.2 rows are zero on it. 3. `snap_placement` puts the pin in the hole: axes coincide within 1e-9 mm. 4. Editing the hole position upstream moves the joint frame with it (DOC-06 naming); deleting the hole face gives the joint an `Error` naming the ref. 5. Moving an occurrence does not re-run joint features (counter). 6. Joint offsets are model parameters: editing one changes the frame. |
 | ASM-04 | Joint solver (3D), assembly stage of recompute and drag: residuals per note §5.2 with analytic Jacobians, LM with SE(3) retraction on `amg_sketch::solve::system`, decomposition (contexts, rigid clusters, connected components), limits active set, DOF, `AsmDiagnostic` → health, `Design::joint_states` (layered per ASM-13), seed from `Design::seed_transform`, `AsmDrag`, `test.joint` feature, golden mechanisms `tests/golden/asm/` | ASM-03, ASM-13, SK-03 | P1 | Done | 1. 4-bar linkage drags correctly: scripted crank drag through 360° in 1° steps keeps the rocker within 1e-9 rad of the closed-form solution at every step with no branch flip; drag frame p95 < 2 ms. 2. Golden mechanisms 1–6 of note §10 pass. 3. Every residual's Jacobian matches finite differences (relative error < 1e-6) on 100 random poses. 4. 100 runs give bit-identical placements. 5. Budgets of note §9 (assembly stage rows) met in criterion. 6. An over-constrained loop reports `Overconstrained` on the later joint and leaves the earlier result in place. 7. With a pending move on a jointed occurrence, editing a joint offset re-solves from the pending seed (same branch) and keeps the move pending; Revert re-solves from the captured seed. |
 | ASM-11 | Joint tools UI: Joint dialog (type, two origin picks with keypoint hover snapping, align fields, limits tab, animate preview), Joint Origin dialog, edit joint, joint glyph overlay (RND-07) | ASM-03, ASM-02, UI-05, UI-06, RND-07 | P1 | Done | 1. Kittest: pick the pin's circular edge, then the hole's → preview snaps; OK gives `AddFeature` + `SetOccurrenceTransforms` in one undo entry and leaves nothing pending. 2. Hover keypoints update within one frame. 3. Each joint shows one glyph at its origin with the type icon (overlay count test). 4. Editing a joint's type from revolute to slider keeps its origins. |
-| ASM-12 | Joint-aware drag in the viewport: drag tool on `AsmDrag`, rest value on release, limit/stop feedback, DOF arrows on glyphs, scene placement overlay during drag; release gives a pending move | ASM-04, ASM-11 | P1 | Todo | 1. Kittest on the 4-bar: dragging the coupler moves crank and rocker consistently (positions vs ASM-04 golden within 1e-9) and commits one `SetPendingPositions` undo entry holding every occurrence that moved and the joint states; Capture Position then stores the same values (1e-12); Revert restores the pre-drag placements. 2. A revolute with limits 0..90° stops at 90° and the status bar says why. 3. A joint with `rest` returns to it on release. 4. No recompute runs during the drag (counter); UI frame < 16 ms. |
+| ASM-12 | Joint-aware drag in the viewport: drag tool on `AsmDrag`, rest value on release, limit/stop feedback, DOF arrows on glyphs, scene placement overlay during drag; release gives a pending move | ASM-04, ASM-11 | P1 | Review | 1. Kittest on the 4-bar: dragging the coupler moves crank and rocker consistently (positions vs ASM-04 golden within 1e-9) and commits one `SetPendingPositions` undo entry holding every occurrence that moved and the joint states; Capture Position then stores the same values (1e-12); Revert restores the pre-drag placements. 2. A revolute with limits 0..90° stops at 90° and the status bar says why. 3. A joint with `rest` returns to it on release. 4. No recompute runs during the drag (counter); UI frame < 16 ms. |
 | ASM-05 | As-built joints, rigid groups: features `assembly.as_built_joint` (captured frame) and `assembly.rigid_group`, rigid-cluster substitution, dialogs | ASM-04, ASM-11 | P1 | Todo | 1. An as-built revolute between two occurrences changes no placement on creation (1e-12), then a drag rotates about the picked axis only. 2. A rigid group of 3 occurrences moves as one (relative transforms unchanged within 1e-12); `AsmStats::clusters` shows the substitution. 3. A rigid group that contradicts a rigid joint reports `Overconstrained`. |
 | ASM-06 | Motion links, drive joints, motion study: `assembly.motion_link`, link residual, Drive Joints tool, `motion::MotionStudy` ExtRecord, playback job, Motion Study panel with "use this frame" (pending move) | ASM-04, ASM-12 | P2 | Todo | 1. Gear pair linked 2:1 driven through 5 turns: phase error < 1e-9 rad. 2. Rack and pinion (revolute ↔ slider, 360° ↔ 2π·10 mm) tracks within 1e-9 mm. 3. Drive Joints sets 45° exactly and commits one `SetPendingPositions` undo entry; a motion-study "use this frame" does the same for that frame. 4. 4-bar motion study, 360 steps: playback job < 200 ms; frames equal the ASM-04 golden values. 5. A study survives save/load and undo. |
 | ASM-07 | Contact sets: `contact::ContactConfig` ExtRecord (Off/Sets/All), `prepare` job (BREP-08 tessellation, BVHs), `MeshContact: ContactCheck`, bisection stop in `AsmDrag` and playback, Contact Sets UI | ASM-04, ASM-12, MESH-03, BREP-08 | P2 | Todo | 1. A pin on a slider joint driven into a blind hole stops at the bottom within the tessellation deviation + 1e-3 mm. 2. With mode Off nothing stops. 3. Touching faces (within tolerance) do not count as contact. 4. Drag frame with one contact pair of 2 × 100 k triangles: p95 < 8 ms. 5. `All` on 20 occurrences tests only pairs whose boxes overlap (counter) and stops correctly. |
@@ -1206,6 +1206,67 @@ blocks > 16 ms):
   --all-targets -- -D warnings` and `cargo clippy -p amg-doc -p amg-features --features
   amg-doc/occt,amg-features/occt --all-targets -- -D warnings` clean.
 
+### 2026-12-01 - ASM-12 (joint-aware drag in the viewport, `amg-ui::assembly`, lane E; status Review)
+- **Landed** (`crates/amg-ui/src/assembly/drag.rs`, additions to `glyphs.rs`, `state.rs`,
+  `mod.rs`; tests `crates/amg-ui/tests/assembly_drag.rs`):
+  - **Grab (Fusion):** with no tool active, a primary drag (no modifier) that starts on a body
+    placed by an occurrence starts `DragTool` (`assembly.drag`) on that occurrence path through a
+    new framework hook, `Registrar::viewport_grab` (see Interface changes). A drag on empty space,
+    on a root body or with Ctrl / Shift / Cmd / Alt stays the select tool's box; a click still
+    selects.
+  - **Follow:** the grab point follows the pointer in the plane through it facing the camera;
+    every pointer move is one `AsmDrag::update(DragTarget::Point)` (ASM-04), shown through the
+    scene's placement overlay (`AppCx::set_placement_overlay`): no recompute, no upload. The
+    joint glyphs follow the frame (`AssemblyLayer` takes the frame's placements while dragging
+    and while the released place is held).
+  - **Limits:** a `Stop::Limit` shows in the status bar as "Stopped: <Joint label> reached its
+    maximum|minimum <value> (<bound>)" (timeline label, bound in display units; the nearer end of
+    the joint's limits at the stopped value).
+  - **DOF arrows:** the tool's overlay draws, for each joint touching a moved occurrence, two
+    arrows per free value at its glyph (`JointGlyph::draw_dof`: tangent arrows on a 17 pt ring
+    for rotations, ±38 pt arrows for slides); green while free, red for the stopped value.
+  - **Release:** `AsmDrag::finish` (rest values, unwrapped states) → one `CommitBatch` "Drag"
+    with `SetPendingPositions` (Direct mode: `PlaceOccurrences`); the released place (rest
+    applied, `Placements::with_locals`) stays in the overlay until the evaluation catches up
+    (ASM-02's hold). The Position panel then offers Capture Position / Revert. Esc cancels.
+  - Grounded / fixed-by-joints components start the tool but do not move; the status bar says
+    "<name> is grounded and cannot be moved" (or "... is fixed by its joints ...").
+- **Deviations:**
+  - The drag starts from the select tool (Fusion behaviour), not from a toolbar command; this
+    needed the additive framework hook `GrabHandler` in `amg-ui::tool` (lane D code).
+  - "Every occurrence that moved": `AsmDrag::finish` lists occurrences whose local transform
+    changed (bitwise), the joint states of every joint in the dragged system.
+  - The scene overlay and the glyph layer show a drag frame from the next frame's logic pass
+    (the router runs layers before that frame's pointer input), i.e. one frame of latency, as for
+    every tool.
+- **Leftovers:** the Move tool's free-move preview still uses seeds, not `AsmDrag` (ASM-02
+  note); no contact stop yet (ASM-07 `set_contact` is wired to the status text only); a grab on a
+  deep sub-occurrence drags the system `AsmDrag::start` picks (deepest jointed one); the
+  framework hook should be copied into S11 Interface changes by lane D.
+- **Tests** (`tests/assembly_drag.rs`, 7 kittests; 1 unit test extended in `glyphs`), numbers
+  from `--no-capture`:
+  1. `dw1_dragging_the_coupler_moves_crank_and_rocker_and_commits_one_pending_move`: 4-bar
+     (20/60/50/70, branch +1) from real `assembly.joint` revolutes, coupler grabbed with the
+     pointer and pulled to its crank-60° place in 30 moves: 26 drag frames, crank at 60.000°,
+     crank/coupler/rocker vs the closed form worst 1.3e-14; one undo entry "Drag" =
+     [`SetPendingPositions`] with crank, coupler, rocker and the 4 joint states; Capture Position
+     node vs pending: worst difference 0; undo capture + Revert: pre-drag placements, worst
+     difference 0. `dw1_a_scripted_coupler_drag_follows_the_asm04_golden`: full turn in 1° steps
+     with exact targets: 35 rows of `tests/golden/asm/four_bar.json` matched, worst rocker error
+     2.4e-11 rad, every frame vs closed form ≤ 9.4e-12; `drag_to` p50 0.10 ms, p95 0.11–0.14 ms.
+  2. `dw2_a_revolute_limited_to_0_90_stops_at_90_and_the_status_bar_says_why`: pulled to 130°,
+     stopped at 90° (error 0), `Stop::Limit(joint, Rotation)`, status bar label "Stopped: Joint1
+     reached its maximum rotation (90 deg)", DOF arrow marked stopped; release pending at 90°.
+  3. `dw3_a_joint_with_a_rest_value_returns_to_it_on_release`: dragged to 60°, released at the
+     30° rest (error 0); pending transform, joint state and evaluated placement at 30°.
+  4. Evaluated-state swaps during every drag: 0 (DW1, DW2, DW4). `amg_ui.frame` while dragging:
+     DW1 p50 0.60 ms, p95 1.2–1.7 ms, max 1.8 ms; DW4 (120 frames, 4-bar to crank 150°) p50
+     0.55–0.62 ms, p95 0.78–0.88 ms, max 1.1 ms; 0 frames over 16 ms; asserted < 16 ms under
+     `AMG_STRICT_TIMING=1` (passes).
+  Also: a grounded component does not move and says why; a drag on empty space is still a
+  window box. `cargo nextest run -p amg-ui --features testing`: 565 passed, 2 skipped (existing
+  tests and snapshots unchanged).
+
 ## Interface changes
 Changes this spec needs in S01 (lane E; the ASM-13 ones are copied to S01, 2026-11-10; to be copied into S01's Interface changes by the
 owning agent; all additive except where marked):
@@ -1267,6 +1328,15 @@ owning agent; all additive except where marked):
   - `GeomCache` keeps the last 4 assembly-stage solutions (cleared with the cache).
   - `joints::capture_command` also captures solved joint states.
   - `amg_doc::testing::{TestJoint, TestAsm, TestLimit}` (`test.joint`, test features only).
+- **2026-12-01, ASM-12** (all additive):
+  - `amg-doc` (S01, recorded there the same day): `Placements::with_locals(&self, moves) ->
+    Placements`.
+  - `amg-ui` framework (lane D, S11; to be copied into S11 Interface changes): `tool::GrabHandler`
+    (`fn(&CmdEnv, &HoverHit, egui::Modifiers) -> Option<Box<dyn Tool>>`),
+    `Registrar::viewport_grab`, `UiRegistry::grab_handlers`; the router offers a primary drag
+    that starts within 8 pt of the hover answer, with no tool active and not taken by
+    navigation, to the handlers before the select tool's box. Without a handler (or when every
+    handler declines) nothing changes.
 Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs".
 
 ### 2026-11-30 - UI-24 command icons (S11, lane D)
