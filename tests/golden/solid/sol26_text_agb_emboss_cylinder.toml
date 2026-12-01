@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol26_text_agb_emboss_cylinder (S04 SOL-26). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 50365.57795431401
+area = 7715.724449662075
+faces = 84
+edges = 225
+vertices = 150
+bbox_min = [-20.0000001, -21.000000114100573, -0.0000001]
+bbox_max = [20.0000001, 20.0000001, 40.0000001]

@@ -356,6 +356,7 @@ command_icons! {
         SOLID_CYLINDER = "solid-cylinder",
         SOLID_DELETE_FACE = "solid-delete-face",
         SOLID_DRAFT = "solid-draft",
+        SOLID_EMBOSS = "solid-emboss",
         SOLID_EXTRUDE = "solid-extrude",
         SOLID_FILLET = "solid-fillet",
         SOLID_MIRROR = "solid-mirror",

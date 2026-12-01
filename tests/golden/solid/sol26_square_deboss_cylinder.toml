@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol26_square_deboss_cylinder (S04 SOL-26). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 50167.9824575292
+area = 7574.322368556646
+faces = 8
+edges = 15
+vertices = 10
+bbox_min = [-20.0000001, -20.0000001, -0.0000001]
+bbox_max = [20.0000001, 20.0000001, 40.0000001]

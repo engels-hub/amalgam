@@ -327,6 +327,8 @@ icon("solid-revolve", line(4, 2, 4, 22, 'stroke-dasharray="4 2 1 2"'), poly([(4,
      P("M9 8c6 0 10 1.5 10 4s-4 4-10 4", DASH), arc_arrow(12, 19, 6, 200, 330, s=2))
 icon("solid-sweep", P("M3 20c4 0 6-3 8-7s4-8 10-8", DASH), ellipse(4, 18, 2, 3, RES),
      P("M4 15c4 0 6-3 7.5-6.5S16 2 21 2M4 21c5 0 7-3 8.5-6.5S16 8 21 8"), ellipse(21, 5, 1.3, 3))
+icon("solid-emboss", poly([(2, 15), (12, 21), (22, 15), (12, 9)]),
+     poly([(7, 10), (12, 13), (17, 10), (12, 7)], RES), P("M7 10v4l5 3 5-3v-4M12 13v4"))
 icon("solid-box", box(3, 9, 12, 12, 6, RES))
 icon("solid-cylinder", cyl(12, 6, 18, 8, 3, RES))
 icon("solid-sphere", circle(12, 12, 9, RES), ellipse(12, 12, 9, 3.2, THIN))

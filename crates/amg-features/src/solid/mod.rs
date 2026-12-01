@@ -22,6 +22,7 @@
 //! - [`draft`]: `solid.draft` (SOL-06).
 //! - [`transform`]: `solid.scale` (SOL-06).
 //! - [`sweep`]: `solid.sweep` (SOL-10).
+//! - [`emboss`]: `solid.emboss` (SOL-26).
 //!
 //! Without the `occt` feature every kernel call fails with "geometry kernel is not available
 //! in this build", so solid features compute to a clear `Kernel` error.
@@ -30,6 +31,7 @@ pub mod combine;
 pub mod common;
 pub mod component;
 pub mod draft;
+pub mod emboss;
 pub mod error;
 pub mod extent;
 pub mod extrude;
@@ -51,6 +53,7 @@ pub use common::{
     resolve_subs, simplify, tangent_blend_faces, tangent_chain_edges, tangent_chain_faces, tool_of,
 };
 pub use draft::{Draft, DraftSides};
+pub use emboss::{Emboss, EmbossKind, EmbossPlacement};
 pub use error::{SolidError, kernel_failure};
 pub use extent::{Direction, Extent, ExtentSide, Start, ThinSide, ThinSpec};
 pub use extrude::Extrude;
