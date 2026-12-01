@@ -13,8 +13,8 @@ use amg_core::Transform;
 use amg_jobs::JobCtx;
 use amg_jobs::gpu::Gpu;
 use amg_render::{
-    EdgeData, EdgesKey, FaceRange, FieldKey, GpuEdges, GpuField, GpuMesh, Instance, InstanceKey,
-    Layer, Material, MeshKey, RenderError, RenderScene,
+    EdgeData, EdgesKey, FaceRange, FieldKey, GpuEdges, GpuField, GpuImage, GpuMesh, ImageKey,
+    Instance, InstanceKey, Layer, Material, MeshKey, RenderError, RenderScene, RgbaImage,
 };
 
 use super::RenderEntityKey;
@@ -32,6 +32,44 @@ pub struct InstanceSlot(pub u64);
 /// additive, MESH-11).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FieldSlot(pub u64);
+
+/// An overlay image allocated by the adapter (never reused within a session; additive,
+/// S12 IO-10).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ImageSlot(pub u64);
+
+/// An uploaded RGBA image (RND-07 `upload_image`), or only its size for the CPU backend
+/// (additive, S12 IO-10: canvas pictures).
+#[derive(Debug)]
+pub struct UploadedImage {
+    gpu: Option<GpuImage>,
+    size: [u32; 2],
+}
+
+impl UploadedImage {
+    /// An image on the GPU of `size` pixels.
+    pub fn gpu(image: GpuImage, size: [u32; 2]) -> UploadedImage {
+        UploadedImage {
+            gpu: Some(image),
+            size,
+        }
+    }
+
+    /// No GPU: only the size is kept.
+    pub fn cpu(size: [u32; 2]) -> UploadedImage {
+        UploadedImage { gpu: None, size }
+    }
+
+    /// Width and height in pixels.
+    pub fn size(&self) -> [u32; 2] {
+        self.size
+    }
+
+    /// The GPU image, if this is one.
+    pub fn into_gpu(self) -> Option<GpuImage> {
+        self.gpu
+    }
+}
 
 /// An uploaded per-vertex scalar field (RND-08 `upload_scalar_values`), or only its length for
 /// the CPU backend (additive, MESH-11).
@@ -187,6 +225,20 @@ pub trait MeshUploader: Send + Sync + 'static {
     fn gpu(&self) -> Option<Arc<Gpu>> {
         None
     }
+
+    /// Uploads an RGBA8 sRGB image for overlay image planes (additive, S12 IO-10). Job threads.
+    /// The default only records the size.
+    ///
+    /// # Errors
+    /// [`RenderError::InvalidData`] for an empty image or a pixel buffer of the wrong length;
+    /// the GPU upload's errors.
+    fn upload_image(&self, img: &RgbaImage) -> Result<UploadedImage, RenderError> {
+        let [w, h] = img.size;
+        if w == 0 || h == 0 || img.pixels.len() as u64 != 4 * u64::from(w) * u64::from(h) {
+            return Err(RenderError::InvalidData("bad image size".into()));
+        }
+        Ok(UploadedImage::cpu(img.size))
+    }
 }
 
 fn polyline_count(edges: &EdgeData) -> u32 {
@@ -320,6 +372,15 @@ pub enum SceneOp {
     },
     /// Removes a field (instances were repointed before; additive, MESH-11).
     RemoveField(FieldSlot),
+    /// Adds a finished image upload (additive, S12 IO-10).
+    InsertImage {
+        /// Its slot.
+        slot: ImageSlot,
+        /// The upload.
+        image: UploadedImage,
+    },
+    /// Removes an image (additive, S12 IO-10).
+    RemoveImage(ImageSlot),
 }
 
 /// Applies scene ops; owned by the [`SceneAdapter`](super::SceneAdapter). UI thread only.
@@ -330,6 +391,11 @@ pub trait SceneBackend: 'static {
     fn apply(&mut self, ops: Vec<SceneOp>);
     /// For tests that inspect a concrete backend.
     fn as_any(&self) -> &dyn Any;
+    /// The `RenderScene` key of an inserted image, for overlay image planes (additive, S12
+    /// IO-10). `None` without a GPU.
+    fn image_key(&self, _slot: ImageSlot) -> Option<ImageKey> {
+        None
+    }
 }
 
 // ---- CPU backend --------------------------------------------------------------------------
@@ -359,6 +425,7 @@ pub struct CpuSceneBackend {
     colors: [[f32; 4]; 4],
     ops: u64,
     fields: BTreeMap<FieldSlot, u32>,
+    images: BTreeMap<ImageSlot, [u32; 2]>,
 }
 
 impl CpuSceneBackend {
@@ -421,6 +488,16 @@ impl CpuSceneBackend {
     pub fn field_count(&self) -> usize {
         self.fields.len()
     }
+
+    /// Size of a live image (additive, S12 IO-10).
+    pub fn image_size(&self, slot: ImageSlot) -> Option<[u32; 2]> {
+        self.images.get(&slot).copied()
+    }
+
+    /// Number of live images (additive, S12 IO-10).
+    pub fn image_count(&self) -> usize {
+        self.images.len()
+    }
 }
 
 impl SceneBackend for CpuSceneBackend {
@@ -459,6 +536,12 @@ impl SceneBackend for CpuSceneBackend {
                 }
                 SceneOp::RemoveField(slot) => {
                     self.fields.remove(&slot);
+                }
+                SceneOp::InsertImage { slot, image } => {
+                    self.images.insert(slot, image.size());
+                }
+                SceneOp::RemoveImage(slot) => {
+                    self.images.remove(&slot);
                 }
             }
         }
@@ -515,6 +598,11 @@ impl MeshUploader for GpuUploader {
         Ok(UploadedField::gpu(f))
     }
 
+    fn upload_image(&self, img: &RgbaImage) -> Result<UploadedImage, RenderError> {
+        let i = amg_render::upload_image(&self.gpu, img)?;
+        Ok(UploadedImage::gpu(i, img.size))
+    }
+
     fn gpu(&self) -> Option<Arc<Gpu>> {
         Some(Arc::clone(&self.gpu))
     }
@@ -543,6 +631,7 @@ pub struct GpuSceneBackend {
     highlights: [Vec<HighlightItem>; 4],
     colors: [[f32; 4]; 4],
     fields: HashMap<FieldSlot, FieldKey>,
+    images: HashMap<ImageSlot, ImageKey>,
 }
 
 impl std::fmt::Debug for GpuSceneBackend {
@@ -569,6 +658,7 @@ impl GpuSceneBackend {
             highlights: Default::default(),
             colors: [[0.0; 4]; 4],
             fields: HashMap::new(),
+            images: HashMap::new(),
         }
     }
 
@@ -658,17 +748,34 @@ impl SceneBackend for GpuSceneBackend {
         let edges = &mut self.edges;
         let instances = &mut self.instances;
         let fields = &mut self.fields;
+        let images = &mut self.images;
         let mut pending = Some(scene_ops);
         (self.access)(&mut |scene: &mut RenderScene| {
             let Some(ops) = pending.take() else { return };
             for op in ops {
-                apply_gpu(scene, meshes, edges, instances, fields, op);
+                match op {
+                    SceneOp::InsertImage { slot, image } => {
+                        if let Some(i) = image.into_gpu() {
+                            images.insert(slot, scene.insert_image(i));
+                        }
+                    }
+                    SceneOp::RemoveImage(slot) => {
+                        if let Some(k) = images.remove(&slot) {
+                            scene.remove_image(k);
+                        }
+                    }
+                    op => apply_gpu(scene, meshes, edges, instances, fields, op),
+                }
             }
         });
     }
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn image_key(&self, slot: ImageSlot) -> Option<ImageKey> {
+        self.images.get(&slot).copied()
     }
 }
 
@@ -764,6 +871,8 @@ fn apply_gpu(
                 scene.remove_field(k);
             }
         }
+        // Applied by `GpuSceneBackend::apply`, which owns the image keys.
+        SceneOp::InsertImage { .. } | SceneOp::RemoveImage(_) => {}
     }
 }
 

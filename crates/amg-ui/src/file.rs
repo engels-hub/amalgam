@@ -225,6 +225,8 @@ struct SaveJob {
 struct Opened {
     document: Document,
     warnings: Vec<String>,
+    /// Payloads of the extension-record blobs (S12 IO-10).
+    blobs: amg_doc::io::BlobStore,
 }
 
 struct OpenJob {
@@ -732,11 +734,16 @@ impl AmalgamApp {
         let handle = self
             .jobs
             .spawn_fn(label, SpawnOptions::default(), move |ctx| {
-                let loaded = load_in_job(&job_path, &StubBodyCodec, ctx)?;
+                let mut loaded = load_in_job(&job_path, &StubBodyCodec, ctx)?;
                 let warnings = loaded.warnings.clone();
+                let blobs = std::mem::take(&mut loaded.blobs);
                 let mut document = loaded.into_document();
                 document.history_mut().mark_saved();
-                Ok(Opened { document, warnings })
+                Ok(Opened {
+                    document,
+                    warnings,
+                    blobs,
+                })
             });
         self.files.opens.push(OpenJob { path, handle });
     }
@@ -754,6 +761,9 @@ impl AmalgamApp {
                     let id = self.add_document(tab_name(&job.path), opened.document);
                     if let Some(d) = self.docs.iter_mut().find(|d| d.id == id) {
                         d.path = Some(job.path.clone());
+                        for (blob, data) in opened.blobs {
+                            d.add_blob(blob, data);
+                        }
                     }
                     self.add_recent(&job.path);
                     for w in opened.warnings {
@@ -824,6 +834,8 @@ impl AmalgamApp {
         let revision = doc.document.design().revision();
         let opts = SaveOptions {
             cache: (!compact).then(|| doc.document.cache_export()),
+            // Only the blobs a record lists are written (S12 IO-10).
+            blobs: doc.blobs.clone(),
             ..SaveOptions::default()
         };
         let job_path = path.clone();
@@ -1197,7 +1209,13 @@ impl AmalgamApp {
                         ));
                     }
                     // Starting the new session takes over (and resets) the old folder.
-                    self.add_document(name, rec.document);
+                    let rec = *rec;
+                    let id = self.add_document(name, rec.document);
+                    if let Some(d) = self.docs.iter_mut().find(|d| d.id == id) {
+                        for (blob, data) in rec.blobs {
+                            d.add_blob(blob, data);
+                        }
+                    }
                 }
             }
             RecoveryAction::Open(_) | RecoveryAction::Discard(_) => {}

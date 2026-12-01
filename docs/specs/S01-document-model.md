@@ -2264,3 +2264,16 @@ Small changes in `recompute.rs`; no change to `Dependency`, `design.json` or `EN
   (possibly re-seeded) node seed. Designs without rigid clusters, or whose cluster members agree,
   solve exactly as before (ASM-04 tests, goldens and benches unchanged).
 - Details: S06 Refinement log 2026-12-01 (ASM-05).
+
+### 2026-12-01 - IO-10 (lane G, S12 canvases) - additive, `amg_doc::recovery`
+- The crash-recovery journal holds commands only, so an extension record that lists blobs
+  (canvas pictures) could not be snapshotted (`SaveOptions::default()` has no payloads:
+  `MissingBlob`, and the failed snapshot set `force`, retrying every tick). Additive fix:
+  - `RecoverySession::add_blob(&self, BlobRef, Arc<[u8]>)`: payloads the snapshots write
+    (`write_snapshot` passes them as `SaveOptions::blobs`; unlisted payloads are not written);
+  - a commit with an `AddExt` / `SetExt { record: Some(_) }` whose record lists blobs forces a
+    snapshot (the journal line is still written);
+  - `Recovered::blobs: BlobStore` (new pub field: the snapshot's payloads).
+- Designs without blob-carrying records behave exactly as before (all DOC-14 recovery tests
+  unchanged). New test `crates/amg-doc/tests/recovery_blobs.rs`. `amg-ui` hands every document
+  blob to its session (`DocTab::add_blob`).

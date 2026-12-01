@@ -97,6 +97,8 @@ rpds = "1.2.1"
 inventory = "0.3.25"
 # amg-doc (S01, DOC-03): cache keys.
 blake3 = "1.8.2"
+# amg-io (S12 IO-10): PNG/JPEG canvas images; decoders only (png, zune-jpeg), ADR-012, THIRD_PARTY.md.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

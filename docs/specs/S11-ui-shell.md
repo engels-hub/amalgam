@@ -3643,3 +3643,31 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
   status bar; UI-29 adds a visible activity indicator, dialog and timeline feedback, and an audit of
   UI-thread work. From now on every WP that adds an operation which can take > 100 ms runs it as a
   job with progress and shows a spinner or bar in its dialog or the status bar.
+
+### 2026-12-01 - IO-10 (lane G, S12 canvases) - additive framework changes
+- **Document blobs.** `DocTab` keeps the payloads of extension-record blobs (`pub(crate) blobs`,
+  read with `DocTab::blob`); `AppCx::{add_blob, blob}`. `file.rs`: open fills the store from
+  `LoadedDocument::blobs`, every save passes it as `SaveOptions::blobs` (only listed blobs are
+  written), recovery fills it from `Recovered::blobs`; each payload is also handed to the
+  document's `RecoverySession::add_blob` (S01 2026-12-01). Before, loaded blobs were dropped and
+  a design with an `ExtRecord` blob could not be saved from the app.
+- **Overlay images in the scene adapter.** `scene::{ImageSlot, UploadedImage, ImageUpload,
+  ImagePlane, DrawnImage}`; `MeshUploader::upload_image` (default: size only; the GPU uploader
+  calls RND-07 `upload_image`); `SceneOp::{InsertImage, RemoveImage}`;
+  `SceneBackend::image_key` (default `None`); `CpuSceneBackend::{image_size, image_count}`;
+  `SceneAdapter::{set_image_planes, drawn_images}`. An upload enters the `RenderScene` once and
+  stays while any holder keeps its `Arc` (documents that are not active keep their pictures).
+- **`LayerOut::image_planes`** (new field): layers list pictures on world quads; the router
+  passes them to `set_image_planes`, which adds RND-07 `image_plane`s to the view list after
+  the background (origin) and before the other overlays.
+- `icons::cmd::IO_SET` gains `IO_CANVAS` ("io-canvas") and `IO_CANVAS_CALIBRATE`
+  ("io-canvas-calibrate") from `gen_cmd_icons.py` (only the two new SVGs copied; every other
+  generated icon came out byte-identical).
+- New commands in the SOLID tab's INSERT dropdown (not pinned; the shell snapshot is unchanged):
+  `io.canvas` "Canvas…" (also File ▸ Import) and `io.canvas_calibrate` "Calibrate Canvas".
+- **Not changed, for lane D (UI-18):** `sketch.canvas` is still the disabled placeholder with
+  `CANVAS_PENDING`, because `tests/sketch_advanced.rs::canvas_and_project_to_surface_are_disabled_with_the_reason`
+  asserts it and IO-10 must leave existing tests unchanged. To connect it: make its action
+  `CmdAction::Run(|cx| cx.run_command(amg_ui::io::CANVAS_CMD))` (or start
+  `amg_ui::io::CanvasTool` directly, preselecting the sketch plane), drop `canvas_pending`, and
+  update that test.

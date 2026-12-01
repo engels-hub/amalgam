@@ -436,6 +436,7 @@ struct LayerResults {
     construction_picks: Vec<crate::scene::ConstructionPick>,
     origin_picks: Vec<crate::scene::OriginPick>,
     background: amg_render::OverlayList,
+    image_planes: Vec<crate::scene::ImagePlane>,
 }
 
 /// Runs the active document's layers (created on first use) in registration order.
@@ -466,6 +467,7 @@ fn run_doc_layers(
                 origin_picks: &mut r.origin_picks,
                 background: &mut r.background,
                 preview,
+                image_planes: &mut r.image_planes,
             };
             layer.update(&mut cx, &mut out);
         }
@@ -683,6 +685,7 @@ impl AmalgamApp {
                 construction_picks,
                 origin_picks,
                 background,
+                image_planes,
             } = run_doc_layers(app, &mut overlay, active_tool, preview.as_deref());
             app.scene.set_construction_picks(construction_picks);
             app.scene.set_origin_picks(origin_picks);
@@ -727,6 +730,8 @@ impl AmalgamApp {
             // over it (CON-05).
             let mut view = std::mem::take(&mut ts.view_overlay);
             view.clone_from(&background);
+            // Layer pictures (S12 IO-10) between the background and everything else.
+            app.scene.set_image_planes(&image_planes, &mut view);
             view.append(&overlay);
             ts.view_overlay = view;
             ts.overlay = overlay;

@@ -45,8 +45,8 @@ use serde::{Deserialize, Serialize};
 use crate::command::Command;
 use crate::document::Document;
 use crate::history::HistoryObserver;
-use crate::io::{FormatError, SaveOptions, load, save};
-use crate::model::DesignSnapshot;
+use crate::io::{BlobStore, FormatError, SaveOptions, load, save};
+use crate::model::{BlobRef, DesignSnapshot};
 
 /// Default snapshot interval (S01 §8: 5 minutes, a preference).
 pub const DEFAULT_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -132,6 +132,8 @@ pub struct RecoverySession {
     writer: Mutex<Option<JoinHandle<()>>>,
     lock: Mutex<Option<File>>,
     journal_failed: Arc<AtomicBool>,
+    /// Payloads of extension-record blobs for the snapshots (additive, S12 IO-10).
+    blobs: Mutex<BlobStore>,
 }
 
 impl std::fmt::Debug for RecoverySession {
@@ -231,7 +233,16 @@ impl RecoverySession {
             writer: Mutex::new(Some(writer)),
             lock: Mutex::new(Some(lock_file)),
             journal_failed: failed,
+            blobs: Mutex::new(BlobStore::new()),
         }))
+    }
+
+    /// Hands the session the payload of an extension-record blob (additive, S12 IO-10: canvas
+    /// pictures). Snapshots write every blob a record lists from these payloads, so a document
+    /// with such records needs them here; payloads no record lists are not written. Cheap: the
+    /// bytes are shared.
+    pub fn add_blob(&self, blob: BlobRef, data: Arc<[u8]>) {
+        lock(&self.blobs).insert(blob, data);
     }
 
     /// The folder holding this document's recovery data.
@@ -282,10 +293,11 @@ impl RecoverySession {
         let snap = doc.snapshot();
         let seq = st.seq;
         let (dir, tx) = (self.dir.clone(), lock(&self.tx).clone());
+        let blobs = lock(&self.blobs).clone();
         st.job = Some(jobs.spawn_fn(
             "Autosave",
             SpawnOptions::default(),
-            move |_ctx: &amg_jobs::JobCtx| write_snapshot(&dir, seq, &snap, tx.as_ref()),
+            move |_ctx: &amg_jobs::JobCtx| write_snapshot(&dir, seq, &snap, &blobs, tx.as_ref()),
         ));
         st.snapshot_seq = seq;
         st.undo_depth = 0;
@@ -318,7 +330,8 @@ impl RecoverySession {
             st.last_snapshot = Instant::now();
             (st.seq, lock(&self.tx).clone())
         };
-        write_snapshot(&self.dir, seq, &doc.snapshot(), tx.as_ref())?;
+        let blobs = lock(&self.blobs).clone();
+        write_snapshot(&self.dir, seq, &doc.snapshot(), &blobs, tx.as_ref())?;
         lock(&self.state).has_snapshot = true;
         Ok(())
     }
@@ -443,6 +456,11 @@ impl RecoverySession {
             },
             &mut st,
         );
+        // The journal holds no blob payloads: a record that lists blobs is covered by a
+        // snapshot, written from the payloads of `add_blob` (S12 IO-10).
+        if commands.iter().any(lists_blobs) {
+            st.force = true;
+        }
     }
 
     /// A commit replay cannot reproduce (a DOC-08 bake needs evaluated geometry): snapshot
@@ -488,17 +506,31 @@ impl RecoverySession {
     }
 }
 
+/// Whether `cmd` stores an extension record that lists blobs.
+fn lists_blobs(cmd: &Command) -> bool {
+    match cmd {
+        Command::AddExt { record }
+        | Command::SetExt {
+            record: Some(record),
+            ..
+        } => !record.blobs.is_empty(),
+        _ => false,
+    }
+}
+
 /// Writes `snapshot-<seq>.amg` (compact), deletes older ones and asks the writer to drop the
 /// journal records it contains.
 fn write_snapshot(
     dir: &Path,
     seq: u64,
     snap: &DesignSnapshot,
+    blobs: &BlobStore,
     tx: Option<&Sender<Msg>>,
 ) -> Result<(), FormatError> {
     let path = dir.join(snapshot_name(seq));
     let opts = SaveOptions {
         keep_backup: false,
+        blobs: blobs.clone(),
         ..SaveOptions::default()
     };
     save(&path, snap, &opts)?;
@@ -637,6 +669,8 @@ pub struct Recovered {
     /// Why replay stopped before the end of the journal (torn last line, a command that no
     /// longer applies), if it did.
     pub stopped: Option<String>,
+    /// Payloads of the snapshot's extension-record blobs (additive, S12 IO-10).
+    pub blobs: BlobStore,
 }
 
 /// Loads the newest snapshot of `c` and replays the journal after it through the normal
@@ -648,6 +682,7 @@ pub fn recover(c: &RecoveryCandidate) -> Result<Document, FormatError> {
 /// [`recover`] with the replay report.
 pub fn recover_with_report(c: &RecoveryCandidate) -> Result<Recovered, FormatError> {
     let loaded = load(&c.snapshot)?;
+    let blobs = loaded.blobs;
     let mut doc = Document::from_design(loaded.design);
     let journal = match fs::read(c.dir.join(JOURNAL_FILE)) {
         Ok(b) => b,
@@ -679,6 +714,7 @@ pub fn recover_with_report(c: &RecoveryCandidate) -> Result<Recovered, FormatErr
         document: doc,
         replayed,
         stopped,
+        blobs,
     })
 }
 
