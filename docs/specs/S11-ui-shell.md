@@ -3604,3 +3604,8 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
     them, for Project to Surface.
   - **S12 / IO-10:** the `io.canvas` record and its insert / calibrate UI; when it lands, connect
     `sketch.canvas` (now disabled with `CANVAS_PENDING`) to it.
+
+### 2026-12-01 - ASM-03 (lane E, S06) - additive
+- `browser::framework`: a construction whose geometry is the new `ConstructionGeom::Frame` (an
+  `assembly.joint_origin`) is listed in the Construction folder with the default label
+  "Joint Origin<n>" (one match arm; no other change).

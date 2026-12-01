@@ -466,6 +466,9 @@ impl<'a> Pass<'a> {
             self.out.set_construction(id, g);
             self.construction_key.insert(id, key);
         }
+        if let Some(item) = &out.assembly {
+            self.out.set_asm_item(node.id, node.context, item.clone());
+        }
         self.feature_key.insert(node.id, key);
     }
 

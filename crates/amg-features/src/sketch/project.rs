@@ -262,6 +262,8 @@ impl Target<'_, '_> {
     ) -> Result<Pieces, ProjectionError> {
         match geom {
             ConstructionGeom::Point(p) => self.point(t.transform_point3(p)),
+            // S06 ASM-03: a joint origin projects as its origin point.
+            ConstructionGeom::Frame(f) => self.point(t.transform_point3(f.translation)),
             ConstructionGeom::Axis(l) => {
                 if self.mode != ProjectionMode::Intersect {
                     return Err(self.not_applicable("a construction axis"));

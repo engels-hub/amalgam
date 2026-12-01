@@ -10,13 +10,33 @@
 //! - [`components_from_bodies`] and [`move_bodies`] build the commands of one transaction
 //!   ("Create Components from Bodies", "Move to Component").
 //!
+//!
+//! ASM-03 adds joints:
+//!
+//! - [`JointOrigin`] ([`OriginAt`], [`Align`]): a frame on geometry, resolved by
+//!   [`origin_frame`] inside a recompute (component space, never positions) and by
+//!   [`origin_frame_in`] / [`keypoints`] for tools (world space).
+//! - [`JointFeature`] (`assembly.joint` v1): two origins, a [`JointKind`] and limits; its
+//!   output is an [`AsmItem::Joint`](amg_doc::joints::AsmItem) in `FeatureOutput::assembly`.
+//!   It lists only the inner targets of its origins as inputs, so moving an occurrence does
+//!   not re-run it.
+//! - [`JointOriginFeature`] (`assembly.joint_origin` v1): a joint origin as construction
+//!   geometry (`ConstructionGeom::Frame`).
+//!
 //! Call [`link`] from a binary or test so the registrations are linked in.
 
 mod bodies;
+mod joint;
+mod origin;
 
+pub use amg_doc::joints::{JointAxis, JointKind, ValueSel};
 pub use bodies::{
     AsmPrepError, BODIES_TO_COMPONENTS_KIND, BodiesToComponentsFeature, BodyMove,
     components_from_bodies, move_bodies,
+};
+pub use joint::{JOINT_KIND, JOINT_ORIGIN_KIND, JointFeature, JointOriginFeature, LimitSpec};
+pub use origin::{
+    Align, AxisPos, Frame, JointOrigin, OriginAt, keypoints, origin_frame, origin_frame_in,
 };
 
 /// Forces this module's feature registrations to be linked (registry `link()` convention).

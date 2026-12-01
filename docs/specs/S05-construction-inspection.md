@@ -2111,3 +2111,13 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
 ### 2026-11-30 - UI-24 command icons (S11, lane D)
 
 - `amg-ui::construct` and `amg-ui::inspect` register their own UI-24 pictogram tables (`icons::register_set(r, icons::cmd::{CONSTRUCT_SET, INSPECT_SET})`); `construct::icon_of` and the inspect commands' `.with_icon(..)` now use `icons::cmd::*` (one icon per command, no behaviour change).
+
+### 2026-12-01 - ASM-03 (lane E, S06) - additive
+- `amg_doc::ConstructionGeom` gained `Frame(Transform)` (a joint origin, `assembly.joint_origin`).
+  Lane A matches got one arm each: `construct::resolve` reads a frame as its xy plane (origin,
+  x, y, z as the normal), `construct::display::placed` moves it and `display_extent` shows a point
+  marker at its origin, `construct::dialog::Accepts::fits` lets it fill plane inputs,
+  `sketch::project` projects its origin point. No other behaviour change.
+- S06 joint origins (`amg_features::assembly::origin_frame`) call `resolve_input` for sketch,
+  construction and origin references only; B-rep snaps read `amg_brep` directly (they need face
+  centroids, axial extents and face parameters).

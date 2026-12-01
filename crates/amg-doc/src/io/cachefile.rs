@@ -123,6 +123,9 @@ enum WireConstruction {
     Plane(Plane),
     Axis(Line3),
     Point([f64; 3]),
+    /// S06 ASM-03 (joint origins), column-major `DAffine3`. Appended, so entries written
+    /// before it still decode.
+    Frame([f64; 12]),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -194,6 +197,11 @@ impl OutputCodec for StubOutputCodec {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        if out.assembly.is_some() {
+            return Err(OutputCodecError(
+                "assembly items are not persisted; the feature recomputes on open".to_owned(),
+            ));
+        }
         if out.sketch.is_some() {
             return Err(OutputCodecError(
                 "solved sketches are not persisted yet; the sketch recomputes on open".to_owned(),
@@ -206,6 +214,7 @@ impl OutputCodec for StubOutputCodec {
                 ConstructionGeom::Plane(p) => WireConstruction::Plane(p),
                 ConstructionGeom::Axis(l) => WireConstruction::Axis(l),
                 ConstructionGeom::Point(p) => WireConstruction::Point(p.to_array()),
+                ConstructionGeom::Frame(t) => WireConstruction::Frame(t.to_cols_array()),
             }),
             warnings,
         };
@@ -266,7 +275,11 @@ impl OutputCodec for StubOutputCodec {
                 WireConstruction::Plane(p) => ConstructionGeom::Plane(p),
                 WireConstruction::Axis(l) => ConstructionGeom::Axis(l),
                 WireConstruction::Point(p) => ConstructionGeom::Point(p.into()),
+                WireConstruction::Frame(t) => {
+                    ConstructionGeom::Frame(amg_core::Transform::from_cols_array(&t))
+                }
             }),
+            assembly: None,
             warnings: wire
                 .warnings
                 .into_iter()
