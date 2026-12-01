@@ -129,6 +129,9 @@ impl<K: BrepKernel> BrepKernel for FaultKernel<K> {
         self.inner.thru_sections(wires, sections, opts, ctx)
     }
 
+    fn helix(&self, spec: &amg_brep::HelixSpec) -> KResult<OpResult> {
+        self.inner.helix(spec)
+    }
     fn mirrored(&self, _s: &Shape, _plane: &Plane) -> KResult<OpResult> {
         Err(not_done("mirrored"))
     }

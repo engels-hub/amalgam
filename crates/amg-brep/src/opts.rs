@@ -143,6 +143,11 @@ pub struct PipeOpts {
     pub solid: bool,
     /// Corner treatment.
     pub transition: Transition,
+    /// Tolerance of the swept surfaces' approximation (`SetTolerance`, 3D and boundary), mm;
+    /// `None` keeps OCCT's 1e-4 (BREP-11: threads use 1e-6 to measure their diameters within
+    /// 1e-4). Must be finite and positive.
+    #[serde(default)]
+    pub tol: Option<f64>,
 }
 
 impl Default for PipeOpts {
@@ -154,6 +159,7 @@ impl Default for PipeOpts {
             scale: None,
             solid: true,
             transition: Transition::Transformed,
+            tol: None,
         }
     }
 }

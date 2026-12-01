@@ -29,6 +29,7 @@ pub mod robust;
 mod shape;
 mod sweep;
 mod tess;
+pub mod thread;
 
 pub use amg_core::{
     Aabb3, Dir3, Line3, Mat3, Plane, Point2, Point3, Ray3, Tolerance, Transform, Vec2, Vec3,

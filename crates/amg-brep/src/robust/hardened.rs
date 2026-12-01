@@ -16,8 +16,8 @@ use crate::geom;
 use crate::history::{FaceBuild, KernelWarning, OpResult, ThinFace};
 use crate::kernel::BrepKernel;
 use crate::opts::{
-    BoolOp, BoolOpts, ChamferSpec, DraftOpts, FilletOpts, FilletSpec, HealOpts, LoftSection,
-    OffsetJoin, PipeOpts, PrismExtent, PrismOpts, SewOpts, ShellOpts, TessQuality,
+    BoolOp, BoolOpts, ChamferSpec, DraftOpts, FilletOpts, FilletSpec, HealOpts, HelixSpec,
+    LoftSection, OffsetJoin, PipeOpts, PrismExtent, PrismOpts, SewOpts, ShellOpts, TessQuality,
     ThruSectionsOpts, UnifyOpts,
 };
 use crate::query::{
@@ -229,6 +229,10 @@ impl<K: BrepKernel> BrepKernel for HardenedKernel<K> {
         ctx: &JobCtx,
     ) -> KResult<OpResult> {
         self.inner.thru_sections(wires, sections, opts, ctx)
+    }
+
+    fn helix(&self, spec: &HelixSpec) -> KResult<OpResult> {
+        self.inner.helix(spec)
     }
 
     fn mirrored(&self, s: &Shape, plane: &Plane) -> KResult<OpResult> {

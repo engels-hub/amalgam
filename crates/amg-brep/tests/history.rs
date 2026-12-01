@@ -1,5 +1,5 @@
 //! BREP-05: the history framework applied to the BREP-03, BREP-14 and BREP-04 ops (and the
-//! later op corpora: BREP-06, BREP-07, BREP-10, BREP-15).
+//! later op corpora: BREP-06, BREP-07, BREP-10, BREP-15, BREP-16, BREP-11).
 //!
 //! Done-when 1 (completeness over the op corpora), 2 (prism of a tagged profile), 3 (a box cut
 //! by a cylinder: split order, 10 runs), 4 (`compose` of prism + unify equals the end-to-end
@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 use amg_brep::geom::{
     Curve2d, Curve3, CurveSeg, GeomClass, Loop2, PlanarProfile, ProfileEdge2, Tag,
 };
+use amg_brep::thread::{ThreadKind, ThreadSpec, thread_tool};
 use amg_brep::{
     BoolOp, BoolOpts, BrepKernel, Dir3, EdgeId, FaceId, InputSub, JobCtx, KernelConfig, OcctKernel,
     OpResult, OpRole, Plane, Point2, Point3, PrismExtent, PrismOpts, Relation, Shape, ShapeHistory,
@@ -554,10 +555,63 @@ fn every_output_face_has_a_source_or_a_role() {
         }
         faces += r.shape.count(SubKind::Face);
     }
+    // BREP-11: the groove tool (its operand is the profile wire, which only `thread_tool`
+    // holds, so only its roles and sources are checked) and the cut of an M3 external and an
+    // internal thread (operands: the blank and the tool).
+    let mut threads = 0;
+    for kind in [ThreadKind::External, ThreadKind::Internal] {
+        let spec = ThreadSpec::iso_coarse(Plane::XY, 3.0, 2.3, kind).unwrap();
+        let tool = thread_tool(&k, &spec, &JobCtx::detached()).unwrap();
+        let tool_faces = tool.shape.count(SubKind::Face);
+        if !tool.history.unexplained_faces(tool_faces).is_empty() {
+            failures.push(format!("thread_tool {kind:?}: unexplained faces"));
+        }
+        let blank = match kind {
+            ThreadKind::External => {
+                k.make_cylinder(&Plane::XY, spec.blank_radius(), 2.3, TAU)
+                    .unwrap()
+                    .shape
+            }
+            ThreadKind::Internal => {
+                let outer = k.make_cylinder(&Plane::XY, 3.0, 2.3, TAU).unwrap().shape;
+                let below = Plane {
+                    origin: Point3::new(0.0, 0.0, -1.0),
+                    ..Plane::XY
+                };
+                let hole = k
+                    .make_cylinder(&below, spec.blank_radius(), 4.3, TAU)
+                    .unwrap()
+                    .shape;
+                k.boolean(
+                    BoolOp::Cut,
+                    &[outer],
+                    &[hole],
+                    &BoolOpts::default(),
+                    &JobCtx::detached(),
+                )
+                .unwrap()
+                .shape
+            }
+        };
+        let cut = k
+            .boolean(
+                BoolOp::Cut,
+                std::slice::from_ref(&blank),
+                std::slice::from_ref(&tool.shape),
+                &BoolOpts::default(),
+                &JobCtx::detached(),
+            )
+            .unwrap();
+        if let Some(e) = completeness_error(&cut, &[&blank, &tool.shape]) {
+            failures.push(format!("thread cut {kind:?}: {e}"));
+        }
+        faces += tool_faces + cut.shape.count(SubKind::Face);
+        threads += 2;
+    }
     eprintln!(
         "completeness: {} BREP-03/14 results, {bool_ok} BREP-04 results, {} BREP-06 results, \
          {} BREP-07 results, {heal_ok} BREP-10 results, {} BREP-15 results, {} BREP-16 \
-         results, {faces} output faces",
+         results, {threads} BREP-11 results, {faces} output faces",
         corpus.len(),
         blends.len(),
         offsets.len(),

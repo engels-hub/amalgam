@@ -9,8 +9,8 @@ use crate::geom::{self, Curve3, GeomClass};
 use crate::kernel::BrepKernel;
 use crate::opts::{
     BoolOp, BoolOpts, ChamferSpec, Continuity, DraftOpts, FilletOpts, FilletSpec, HealOpts,
-    LoftSection, OffsetJoin, PipeOpts, PrismExtent, PrismOpts, SewOpts, ShellOpts, TessQuality,
-    ThruSectionsOpts, UnifyOpts,
+    HelixSpec, LoftSection, OffsetJoin, PipeOpts, PrismExtent, PrismOpts, SewOpts, ShellOpts,
+    TessQuality, ThruSectionsOpts, UnifyOpts,
 };
 use crate::shape::{EdgeId, FaceId, Shape, SubKind, SubShape};
 
@@ -282,6 +282,11 @@ pub enum KernelOp {
         /// Options.
         opts: ThruSectionsOpts,
     },
+    /// `helix` (BREP-11).
+    Helix {
+        /// The helix.
+        spec: HelixSpec,
+    },
     /// `mirrored`.
     Mirrored {
         /// Shape.
@@ -517,6 +522,7 @@ impl KernelOp {
             KernelOp::Revol { .. } => "revol",
             KernelOp::Pipe { .. } => "pipe",
             KernelOp::ThruSections { .. } => "thru_sections",
+            KernelOp::Helix { .. } => "helix",
             KernelOp::Mirrored { .. } => "mirrored",
             KernelOp::Boolean { .. } => "boolean",
             KernelOp::Split { .. } => "split",
@@ -723,6 +729,7 @@ impl KernelOp {
                 sections,
                 opts,
             } => shape(k.thru_sections(&many(wires)?, sections, opts, ctx)),
+            KernelOp::Helix { spec } => shape(k.helix(spec)),
             KernelOp::Mirrored { shape: s, plane } => shape(k.mirrored(one(s)?, plane)),
             KernelOp::Boolean {
                 kind,
@@ -961,6 +968,7 @@ mod tests {
                     scale: None,
                     solid: false,
                     transition: crate::opts::Transition::RightCorner,
+                    tol: Some(1e-6),
                 },
             },
             KernelOp::ThruSections {
@@ -971,6 +979,16 @@ mod tests {
                     LoftSection::Wire(1),
                 ],
                 opts: ThruSectionsOpts::default(),
+            },
+            KernelOp::Helix {
+                spec: HelixSpec {
+                    axis: frame,
+                    radius: 3.0,
+                    pitch: 1.0,
+                    height: 5.0,
+                    taper: 0.1,
+                    left_handed: true,
+                },
             },
             KernelOp::Mirrored {
                 shape: InputRef(0),

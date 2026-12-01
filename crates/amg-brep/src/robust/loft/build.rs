@@ -958,6 +958,7 @@ fn pipe_shell_engine(
             scale: None,
             solid: want_solid,
             transition: Transition::Transformed,
+            tol: None,
         },
         ctx,
     )

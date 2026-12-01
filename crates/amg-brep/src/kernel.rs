@@ -25,8 +25,8 @@ use crate::offset::{self, OffsetIn};
 use crate::ops::{self, PrimitiveKind};
 use crate::opts::{
     BoolOp, BoolOpts, ChamferSpec, Continuity, DraftOpts, FilletOpts, FilletSpec, HealOpts,
-    LoftSection, OffsetJoin, PipeOpts, PrismExtent, PrismOpts, SewOpts, ShellOpts, TessQuality,
-    ThruSectionsOpts, UnifyOpts,
+    HelixSpec, LoftSection, OffsetJoin, PipeOpts, PrismExtent, PrismOpts, SewOpts, ShellOpts,
+    TessQuality, ThruSectionsOpts, UnifyOpts,
 };
 use crate::query::{
     self, Classification, DistanceResult, EdgeEnds, MassProps, RayHit, SubShapeGeom, SurfacePoint,
@@ -35,6 +35,7 @@ use crate::robust::POLICY_VERSION;
 use crate::shape::{EdgeId, FORMAT_VERSION, FaceId, Shape, SubKind, SubShape};
 use crate::sweep;
 use crate::tess::{self, TessMesh, TessProfile};
+use crate::thread;
 
 /// `occt-<version>;amg-brep-<FORMAT_VERSION>;policy-<POLICY_VERSION>`, for example
 /// `occt-8.0.1;amg-brep-1;policy-1`. Part of S01's `ENGINE_SALT`: any change invalidates
@@ -333,6 +334,23 @@ pub trait BrepKernel: Send + Sync {
         opts: &ThruSectionsOpts,
         ctx: &JobCtx,
     ) -> KResult<OpResult>;
+
+    /// A helix wire (BREP-11): a `Geom2d_Line` on a cylindrical surface (a conical one when
+    /// `spec.taper` != 0, the radius growing by `tan(taper)` per mm of height) on
+    /// `spec.axis`, with 3D B-spline curves from `BRepLib::BuildCurves3d` (C2, within
+    /// [`crate::thread::HELIX_APPROX_TOL`]). It starts at `origin + radius x`, climbs `pitch`
+    /// along `normal` per turn up to `height`, and turns counter-clockwise about `normal`
+    /// (clockwise if `left_handed`). One edge per whole turn; the last edge takes the rest.
+    /// The spine of threads (`crate::thread`) and of S04's coil (SOL-19). No history.
+    ///
+    /// # Errors
+    /// `InvalidInput { what: "frame" | "radius" | "pitch" | "height" | "taper" }`; `Occt` when
+    /// the approximation fails; `InvalidResult` under the validation policy. The default (no
+    /// OCCT) is `BackendUnavailable`.
+    fn helix(&self, spec: &HelixSpec) -> KResult<OpResult> {
+        let _ = spec;
+        Err(KernelError::BackendUnavailable)
+    }
 
     /// `s` reflected about `plane` into new geometry (S04 R-S04-6), faces still facing out of
     /// the material; history `Modified` 1:1 ([`Shape::gtransformed`]). [`Shape::transformed`]
@@ -1543,6 +1561,14 @@ impl BrepKernel for OcctKernel {
         let (occ, raw) =
             outcome.map_err(|status| sweep::failure("thru_sections", "sections", &status))?;
         self.swept_n("thru_sections", wires, occ, &raw)
+    }
+
+    fn helix(&self, spec: &HelixSpec) -> KResult<OpResult> {
+        backend::require()?;
+        let params = thread::helix_params(spec, &self.cfg.tolerance)?;
+        let shape = Shape::from_occ(Occ::helix(&spec.axis, &params)?);
+        self.validate_result("helix", &shape)?;
+        Ok(finished(shape, ShapeHistory::default(), Vec::new()))
     }
 
     fn mirrored(&self, s: &Shape, plane: &Plane) -> KResult<OpResult> {

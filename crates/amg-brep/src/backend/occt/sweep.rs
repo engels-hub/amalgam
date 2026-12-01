@@ -46,6 +46,7 @@ impl Occ {
                 contact: p.contact,
                 transition: p.transition,
                 solid: p.solid,
+                tol: p.tol,
             },
             &p.twist,
             &p.scale,

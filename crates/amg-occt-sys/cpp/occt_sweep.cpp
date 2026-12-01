@@ -585,6 +585,11 @@ std::unique_ptr<OcOp> pipe_op(const OcShapeList &operands, const OcPipeParams &p
       pipe.Add(ops[i].shape, false, false);
     }
   }
+  if (params.tol > 0.0) {
+    // 3D and boundary tolerance of the sweep's surface approximation (OCCT's default 1e-4);
+    // the angular tolerance stays OCCT's 1e-2.
+    pipe.SetTolerance(params.tol, params.tol, 1e-2);
+  }
   switch (params.transition) {
   case 1:
     pipe.SetTransitionMode(BRepBuilderAPI_RightCorner);
