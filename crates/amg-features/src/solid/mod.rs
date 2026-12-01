@@ -26,10 +26,12 @@
 //!   [`loft::harness::run_loft`].
 //! - [`emboss`]: `solid.emboss` (SOL-26).
 //! - [`rib`]: `solid.rib` and `solid.web` (SOL-13).
+//! - [`boundary_fill`]: `solid.boundary_fill` (SOL-14).
 //!
 //! Without the `occt` feature every kernel call fails with "geometry kernel is not available
 //! in this build", so solid features compute to a clear `Kernel` error.
 
+pub mod boundary_fill;
 pub mod combine;
 pub mod common;
 pub mod component;
@@ -52,6 +54,7 @@ pub mod split;
 pub mod sweep;
 pub mod transform;
 
+pub use boundary_fill::{BoundaryFill, CellRef};
 pub use combine::Combine;
 pub use common::{
     BodyOp, OpTarget, SolidTool, ToolBody, ToolRegistration, apply_body_op, input_solid, op_kernel,

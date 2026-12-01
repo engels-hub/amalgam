@@ -12,6 +12,10 @@
 //!   document's [`PreviewDriver`](crate::preview::PreviewDriver) (a job; never on the UI
 //!   thread) and its health as the dialog banner.
 //!
+//! A registration with a `CheckListRegistration` (S04 SOL-14: Boundary Fill's cells) also gets
+//! a check list in place of its storage field, listed in a job when its input fields change,
+//! with each item's outline in the viewport and OK disabled while nothing is checked.
+//!
 //! A [`DispatchRegistration`] becomes a command that opens the dialog of the kind its
 //! `dispatch` picks for the selection.
 //!
@@ -25,6 +29,7 @@
 //! `EditFeature` (bound fields keep their model parameter) and a `SetParamExpr` for every
 //! bound field whose text changed, so a timeline dimension `d3` stays `d3`.
 
+mod check_list;
 mod profiles;
 mod tool;
 

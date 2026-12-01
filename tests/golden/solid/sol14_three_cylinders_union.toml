@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol14_three_cylinders_union (S04 SOL-14). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 45234.95927062563
+area = 9800.576596879899
+faces = 12
+edges = 31
+vertices = 21
+bbox_min = [0.0, 0.0, 0.0]
+bbox_max = [60.0, 60.0, 60.0]

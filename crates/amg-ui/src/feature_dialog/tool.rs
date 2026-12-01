@@ -8,10 +8,11 @@ use amg_doc::{
     ParamTable, UnitPrefs,
 };
 use amg_features::dialog::{
-    DialogGuides, DialogInit, DialogRegistration, DialogSchema, FieldKey, FieldKind, FieldSpec,
-    FieldValue, FieldValues, ManipAnchor, ManipKind,
+    CheckItem, DialogGuides, DialogInit, DialogRegistration, DialogSchema, FieldKey, FieldKind,
+    FieldSpec, FieldValue, FieldValues, ManipAnchor, ManipKind,
 };
 
+use super::check_list::CheckListState;
 use super::profiles;
 use crate::app::{CmdEnv, CommitBatch};
 use crate::command::{CmdId, Enablement};
@@ -112,6 +113,8 @@ pub struct GenericFeatureTool {
     field_drag: Option<FieldDrag>,
     /// The registration's live guides (S04 SOL-11) and the values they were computed for.
     guides: Option<(FieldValues, DialogGuides)>,
+    /// The registration's check list (S04 SOL-14), if it has one.
+    list: Option<CheckListState>,
 }
 
 impl std::fmt::Debug for GenericFeatureTool {
@@ -267,6 +270,7 @@ impl GenericFeatureTool {
             bindings: Vec::new(),
             field_drag: None,
             guides: None,
+            list: CheckListState::new(reg.kind),
         })
     }
 
@@ -329,6 +333,40 @@ impl GenericFeatureTool {
     /// The registration's live guides for the current values (S04 SOL-11), if it has any.
     pub fn guides(&self) -> Option<&DialogGuides> {
         self.guides.as_ref().map(|(_, g)| g)
+    }
+
+    /// The check list's items (S04 SOL-14), once listed for the current inputs.
+    pub fn check_items(&self) -> Option<&[CheckItem]> {
+        self.list.as_ref().and_then(CheckListState::items)
+    }
+
+    /// Which check-list items the current values check (empty without a list).
+    pub fn check_flags(&self) -> Vec<bool> {
+        self.list
+            .as_ref()
+            .map(|l| l.flags(&self.values))
+            .unwrap_or_default()
+    }
+
+    /// Checks or unchecks check-list item `index`, as its check box does (tests, scripting);
+    /// false without such an item.
+    pub fn set_check(&mut self, index: usize, on: bool) -> bool {
+        match &self.list {
+            Some(l) => l.set(&mut self.values, index, on),
+            None => false,
+        }
+    }
+
+    /// Whether the check list is being listed (a job runs).
+    pub fn check_list_busy(&self) -> bool {
+        self.list.as_ref().is_some_and(CheckListState::is_listing)
+    }
+
+    /// OK's disabled reason from the check list: items listed, none checked.
+    fn list_reason(&self) -> Option<&'static str> {
+        self.list
+            .as_ref()
+            .and_then(|l| l.none_checked(&self.values))
     }
 
     /// The field a manipulator drag is changing, if one is in progress.
@@ -844,6 +882,8 @@ struct FieldsUi<'a> {
     schema: &'static DialogSchema,
     values: &'a mut FieldValues,
     sel: &'a mut BTreeMap<FieldKey, SelState>,
+    /// The check list (S04 SOL-14), drawn in place of its storage field.
+    list: Option<&'a mut CheckListState>,
     errors: &'a BTreeMap<FieldKey, FieldError>,
     params: &'a ParamTable,
     prefs: &'a UnitPrefs,
@@ -881,6 +921,12 @@ impl FieldsUi<'_> {
     }
 
     fn field(&mut self, ui: &mut egui::Ui, spec: &'static FieldSpec) {
+        if let Some(l) = self.list.as_deref_mut()
+            && l.field() == spec.key
+        {
+            l.ui(ui, self.values);
+            return;
+        }
         let on = enabled(spec, self.values);
         ui.add_enabled_ui(on, |ui| {
             let response = self.widget(ui, spec);
@@ -1109,6 +1155,10 @@ impl Tool for GenericFeatureTool {
         self.sync_values();
         let (cmd, ok, guides) = {
             let env = cx.env();
+            let editing = self.edit.as_ref().map(|e| e.id);
+            if let Some(l) = &mut self.list {
+                l.update(&env, &self.values, editing);
+            }
             let checked = self.check(&env, &self.values);
             // Live guides (S04 SOL-11) when the values changed: cheap by contract.
             let stale = self.guides.as_ref().map(|(v, _)| v) != Some(&self.values);
@@ -1123,9 +1173,10 @@ impl Tool for GenericFeatureTool {
                 (Some(_), None) => Some(None),
                 _ => None,
             };
-            let ok = match checked.reason {
-                Some(r) => Enablement::Disabled(r.into()),
-                None => Enablement::Enabled,
+            let ok = match (checked.reason, self.list_reason()) {
+                (Some(r), _) => Enablement::Disabled(r.into()),
+                (None, Some(r)) => Enablement::Disabled(r.into()),
+                (None, None) => Enablement::Enabled,
             };
             (self.preview_command(&env), ok, guides)
         };
@@ -1185,9 +1236,10 @@ impl Tool for GenericFeatureTool {
                 self.check(&env, &self.values),
             )
         };
-        let ok = match &checked.reason {
-            Some(r) => Enablement::Disabled(r.clone().into()),
-            None => Enablement::Enabled,
+        let ok = match (&checked.reason, self.list_reason()) {
+            (Some(r), _) => Enablement::Disabled(r.clone().into()),
+            (None, Some(r)) => Enablement::Disabled(r.into()),
+            (None, None) => Enablement::Enabled,
         };
         let computing = matches!(state, PreviewState::Pending | PreviewState::Computing);
         let notes: Vec<String> = self
@@ -1199,6 +1251,7 @@ impl Tool for GenericFeatureTool {
             schema: self.schema,
             values: &mut self.values,
             sel: &mut self.sel,
+            list: self.list.as_mut(),
             errors: &checked.errors,
             params: &params,
             prefs: &prefs,
@@ -1266,6 +1319,9 @@ impl Tool for GenericFeatureTool {
     fn overlay(&mut self, out: &mut amg_render::OverlayList, cx: &ToolCx<'_>) {
         if let Some(cam) = cx.camera() {
             self.manips.draw(out, cam);
+        }
+        if let Some(l) = &self.list {
+            l.overlay(out, &self.values);
         }
         if let Some((_, g)) = &self.guides {
             let style = amg_render::LineStyle {
