@@ -1,0 +1,28 @@
+# Golden metrics for implicit/to_mesh_torus_10_3_h05. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 1780.3904226435582
+area = 1187.1085298761725
+vertices = 6512
+triangles = 13024
+boundary_edges = 0
+non_manifold_edges = 0
+euler = 0
+
+[metrics.bbox]
+min = [
+    -12.999966214415805,
+    -12.999966214415805,
+    -3.0,
+]
+max = [
+    12.999966214415803,
+    12.999966214415803,
+    3.0,
+]

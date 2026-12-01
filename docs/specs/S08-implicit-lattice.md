@@ -289,6 +289,17 @@ pub struct MeshReport { pub bricks: usize, pub triangles: usize, pub fallback: O
 /// Always closed, oriented (outward) and manifold; possibly empty or multi-shell.
 pub fn to_mesh(g: &SdfGraph, opts: &MeshOpts, gpu: Option<&GpuEvaluator>, ctx: &JobCtx)
     -> ImplicitResult<(IndexedMesh, MeshReport)>;
+// IMP-04 as built (amg_implicit::meshing; re-exported at the crate root: MeshOpts, MeshReport,
+// MeshFallback, to_mesh):
+// - `MeshOpts::new(cell_size)` gives the defaults above (bounds None, sharp true, decimate
+//   Some(0.5 × cell_size), Backend::Auto). Sample (0, 0, 0) is `bounds.min`; the bounds must
+//   span ≥ 1 cell per axis (≤ 2^20); the output lies inside them (caps on the bounds faces).
+// - `MeshFallback` is #[non_exhaustive] and adds `NotOriented { conflicts }`;
+//   `NonManifold::edges` counts non-manifold edges plus vertices.
+// - `MeshReport` adds `self_intersections_raw` (before the relaxation),
+//   `faces_before_decimation`, `decimated_to: Option<f64>` (accepted tolerance; None = raw
+//   kept) and `flipped_faces` (pinch repair, see the IMP-04 log).
+// - `meshing::SECANT_STEPS` (2): regula-falsi steps per edge crossing on the f64 tape.
 
 // ───────────── amg_implicit::lattice (IMP-06, IMP-09, IMP-14) ─────────────
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -457,7 +468,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 | IMP-11 | Implicit bodies in the timeline: swap `amg-doc` `SdfGraph` stub, body codec arm, `amg-features::implicit` base (input lookup, emit, `ImplicitFeatureError`), `ImplicitPrimitiveFeature` (`implicit.primitive`) | IMP-01, DOC-05, MESH-16 | P1 | Done | A primitive feature is undoable (undo/redo restores the exact graph hash), parametric (editing a value recomputes it and its dependents only), hits the cache on unchanged inputs and round-trips through serialization. An implicit body survives `.amg` save/load with an equal graph hash. `cargo nextest run -p amg-doc` still passes. |
 | IMP-02 | GPU evaluator: WGSL tape interpreter, tile/brick interval pruning, f16 brick output (`SdfBricks`), `sample()` with CPU fallback | IMP-01, CMP-02, FND-09 | P1 | Done | GPU vs CPU: on 200 random graphs × 10 k points, the difference is ≤ 1e-4 mm plus f16 quantisation. Pruning is conservative: against a dense 128³ CPU reference, no cell with a sign change within the band is pruned. R1 at 512³ effective resolution (band 2 cells) samples in < 1 s on the GPU and < 10 s on the CPU fallback. A parameter-only edit creates no new pipeline (`pipelines_created` unchanged). Tests run on WARP in CI. |
 | IMP-12 | Sampled grids: `SampledGrid` (bake, `from_dense`, trilinear value + interval), `Grid` node on CPU and GPU, baked `MeshSdf` for GPU use | IMP-02, IMP-03 | P1 | Todo | A baked corpus mesh SDF at cell h differs from the exact `MeshSdf` by ≤ 0.5 h inside the band. Grid interval evaluation is conservative (property test). Baking a 1 M-tri, 100 mm part at 0.25 mm, band 1 mm < 5 s. A graph with a `Grid` node gives the same `sample()` result on GPU and CPU within the IMP-02 tolerance. |
-| IMP-04 | Dual contouring mesher `to_mesh`: one vertex per MC patch, QEF with mass-point bias clamped to cell, edge refinement on the f64 tape, MESH-02 check with MESH-17 fallback, SI relaxation + count (MESH-19), optional MESH-07 decimation | IMP-02, MESH-02, MESH-07, MESH-17, MESH-19 | P1 | Todo | Fuzz over 1 000 random CSG graphs (including surfaces through grid points and touching the bounds): output always closed, oriented and manifold; MESH-17 fallback used in ≤ 1 % of cases. Primitive corpus has 0 self-intersections. Sphere and torus: Hausdorff to analytic ≤ 0.1 cell. 20 mm box at 0.5 mm cells: edges and corners within 0.01 mm. Box via `MeshSdf` (from a tessellated cube): corners within 0.02 mm. Golden tests (volume, area, bbox, Hausdorff). Output identical across thread counts. |
+| IMP-04 | Dual contouring mesher `to_mesh`: one vertex per MC patch, QEF with mass-point bias clamped to cell, edge refinement on the f64 tape, MESH-02 check with MESH-17 fallback, SI relaxation + count (MESH-19), optional MESH-07 decimation | IMP-02, MESH-02, MESH-07, MESH-17, MESH-19 | P1 | Review | Fuzz over 1 000 random CSG graphs (including surfaces through grid points and touching the bounds): output always closed, oriented and manifold; MESH-17 fallback used in ≤ 1 % of cases. Primitive corpus has 0 self-intersections. Sphere and torus: Hausdorff to analytic ≤ 0.1 cell. 20 mm box at 0.5 mm cells: edges and corners within 0.01 mm. Box via `MeshSdf` (from a tessellated cube): corners within 0.02 mm. Golden tests (volume, area, bbox, Hausdorff). Output identical across thread counts. |
 | IMP-05 | Viewport ray-march preview: `RayMarcher` over `SdfBricks` (brick DDA, sphere tracing, bisection, grid normals, S10 lights), `ExternalLayer` output, coarse/fine rebuild; wiring in `amg-ui::implicit` | IMP-02, RND-03, UI-20 | P1 | Todo | R2 at 1920×1080: ray-march pass ≤ 8 ms GPU time on the reference machine. Coarse rebuild after a parameter edit < 300 ms. A WARP golden image (S10 §15 thresholds) of R2 passes. Silhouettes of the ray-march and of the IMP-04 mesh drawn by S10 differ in ≤ 0.5 % of pixels. Never blocks the UI thread (rebuilds are jobs). |
 | IMP-06 | Lattices: TPMS (5 kinds × sheet/network), periodic struts (6 built-in cells + custom `UnitCell`), round-cone beams, `BeamGraph` + `from_periodic` clipping, `InBody` node (lattice ∩ body + skin + solid regions, open faces) | IMP-02, IMP-04 | P1 | Todo | Network mode at `c = 0` for gyroid, Schwarz P and diamond gives volume fraction 0.5 ± 0.005 (1e6 Monte Carlo samples). Sheet wall thickness measured on the mesh (MESH-11) within ±5 % of target or ±1 cell. Strut lattice volume matches Monte Carlo of the explicit capsule union within 1 %. `from_periodic` on a cell-aligned box gives the analytic beam count, and every kept beam end lies in the region within 1e-4 mm. R2 full pipeline (sample + mesh at 0.2 mm) < 30 s; output watertight and manifold. Golden tests for each cell type. |
 | IMP-16 | Fields and grading: `FieldNode` (distance, `FieldExpr`, projected image, grid), `Ramp`, field-driven `Scalar` in offset/shell/lattice thickness, Lipschitz bounds for fields | IMP-06, IMP-12 | P1 | Todo | A gyroid with thickness ramped linearly in z (0.5 → 1.5 mm over 40 mm): measured wall thickness per 5 mm slab within ±5 % of the ramp. Graded strut radii equal the ramp at the beam end nodes exactly. `FieldExpr` table tests (≥ 60 cases, including errors with spans). Image field equals pixel values at pixel centres. Finite-difference test: no field-driven graph exceeds its Lipschitz bound. |
@@ -889,8 +900,119 @@ Reference cases (generators and data in `amg-implicit` tests and `testdata/`):
   lattice graph ever exceeds the register files (IMP-06). (4) The GPU path downloads the grid;
   a GPU-resident `SdfBricks` for IMP-05 could skip the round trip.
 
+### 2026-12-01 - IMP-04 Dual contouring mesher `to_mesh` (lane C)
+- **Landed** in `crates/amg-implicit`: `src/meshing/mod.rs` (`MeshOpts`, `MeshReport`,
+  `MeshFallback`, `to_mesh`: sampling, check and fallback, self-intersections, decimation),
+  `src/meshing/dc.rs` (the extraction), `src/meshing/table.rs` (marching-cubes patches per
+  sign mask and face rules), `src/meshing/qef.rs` (QEF, 3×3 Jacobi); tests `tests/to_mesh.rs`;
+  goldens `tests/golden/implicit/to_mesh_*.toml` (7); bench `benches/to_mesh.rs`. Fix in
+  `src/graph/real.rs`: the `MeshSdf` gradient on the surface (closest point within 1e-9
+  relative of the query) is the closest face's normal; before, it was the direction of a
+  ~1e-15 mm vector, i.e. noise, which cut every corner of a `MeshSdf` box by a cell diagonal.
+  No new dependency, no change in `amg-mesh` or another crate (S07 needs no Interface-changes
+  entry: `analyze`, `extract_isosurface`, `self_intersections`, `decimate` are used as they are).
+- **Design as built:**
+  - `sample()` over the domain box `[min, min + n·h]` (`n = floor(size / h)` per axis), band
+    one cell. Samples beyond `0 ..= n` count as outside, so a surface cut by the bounds is
+    capped on the bounds faces. Cells run `-1 ..= n`: the cells of the stored bricks (corner
+    signs read straight from the brick data; a pruned brick has no sign change by the IMP-02
+    contract) plus the cells straddling the domain faces (signs from per-face tables built
+    with one brick lookup per sample). Inside = `value < 0` (the MESH-17 rule).
+  - Patches: the marching-cubes contour traced on the cell faces; each crossed edge joins one
+    other per face, the cycles are the patches (one vertex each, DMC/MDC). Ambiguous faces
+    keep inside corners separated. Table of 256 masks × 64 face-rule sets, built once.
+  - **Pinch repair.** A cell whose single patch uses both segments of an ambiguous face meets
+    the neighbour across it twice; if the neighbour does the same, the dual edge has 4 faces.
+    Before the repair the fuzz fell back in 22 of 756 non-empty cases (2.9 %), every one
+    `NonManifold`. For one cell and face at most one of the two rules joins (the two face
+    diagonals would need disjoint paths across the rest of the cube surface; the unit test
+    checks all 256 × 64 × 6 cases), so flipping a face both cells join un-joins it on both
+    sides and keeps the surface closed. Flips repeat (≤ 16 rounds) while a flip makes a new
+    pinch; whatever is left goes to the MESH-02 check and the fallback.
+  - Edge crossings: linear interpolation of the samples, then 2 regula-falsi steps with
+    `eval_batch` (f64 tape), normal from `eval_grad` (the edge axis if the gradient is zero or
+    not finite). Edges to a forced sample cross at their in-domain end with the outward axis
+    as normal (flat caps).
+  - Vertex: QEF `Σ (n·(x − p))²` around the mass point, eigenvalues below 0.1² of the largest
+    dropped (singular-value truncation 0.1), clamped into the cell, then into the domain box;
+    `sharp_features = false` uses the mass point. Quads per crossed edge, outward, split along
+    the shorter diagonal. Every step is a parallel map over arrays sorted by cell key, merged
+    in order, so the output does not depend on the thread count.
+  - Check: MESH-02 `analyze`; not closed / manifold / oriented (or inverted) → MESH-17 with the
+    same lattice (bounds = domain box, 2 projection steps), and `MeshReport::fallback` says why.
+  - Self-intersections: MESH-19 on a `MeshSpatial` of the output; vertices of intersecting
+    triangles move to their mass points once, then a recount (reported). Not after a fallback
+    (no mass points).
+  - Decimation: MESH-07 `MaxError(t)` (feature angle 45°, no group or attribute
+    preservation). MESH-07's bound is an RMS per collapse and accumulates (the decimated r = 10
+    sphere at the default tolerance of 0.25 mm was 0.63 mm off, as MESH-10 also found), so a
+    result is accepted only if it is watertight, inside the bounds (≤ 1e-6 cell, then clamped),
+    within `t` of the level set (`|f|` at vertices, edge midpoints and centroids off the caps;
+    for blends and other distance bounds `|f|` can underestimate) and has no more
+    self-intersections than before; `t`, `t/2`, `t/4`, else the raw mesh.
+- **Evidence** (16-thread dev machine, RTX 5060 Ti; optimised test build):
+  - Fuzz (`fuzz_1000_random_graphs_are_watertight_with_rare_fallback`): 1 329 graphs, the
+    first 1 000 with a non-empty mesh counted: 605 random CSGs with every IMP-01 op (2–11
+    primitives, 16–40 cells across), 170 of them cut by bounds inside their box, 225
+    grid-aligned unions / differences / intersections of spheres, boxes and cylinders with
+    integer sizes at cell 1 and integer bounds (surfaces through grid points, faces on grid
+    planes and on the bounds). Every output closed, manifold, oriented, outward and inside the
+    bounds. **MESH-17 fallback: 0 of 1 000** (limit 10); 144 faces flipped by the pinch repair.
+    34 outputs keep self-intersections after the relaxation (reported in `MeshReport`).
+  - Primitive corpus (`primitive_corpus_has_no_self_intersections`): sphere, box, rounded box,
+    cylinder, capsule, cone, cone with apex, torus; each plain at 0.5 mm, rotated and shifted at
+    0.5 and 0.31 mm, raw and decimated (48 meshes): **0 self-intersections** (MESH-19 recount).
+    Before the relaxation the cones had up to 18 pairs and the rotated box 3.
+  - Hausdorff to analytic (two-sided; mesh → surface by the exact SDF at corners, edge
+    midpoints, centroids and 4 interior points per triangle; surface → mesh from 20 000 surface
+    points): sphere r 10 at 0.5 mm 0.0083 mm = **0.017 cell**, off-grid at 0.37 mm 0.013 cell;
+    torus 10/3 at 0.5 mm 0.0199 mm = **0.040 cell**, at 0.3 mm 0.024 cell (limit 0.1 cell).
+    Default decimation (0.25 mm): 14 940 → 454 triangles (accepted at `t/4`), 0.128 mm = 0.26
+    cell, asserted ≤ the tolerance.
+  - 20 mm box at 0.5 mm (`box_20mm_at_half_mm_keeps_edges_and_corners`; on the grid, shifted
+    by (0.137, −0.291, 0.053) mm and by half a cell; raw and decimated): nearest vertex to
+    every corner ≤ 9.3e-15 mm, edge points (201 per edge) to the mesh ≤ 1.1e-14 mm (limit
+    0.01 mm); volume 8 000 mm³ within 1e-6; decimated to 22 triangles.
+  - Box via `MeshSdf` of a 12-triangle cube (shifted off the grid): corners 3.1e-15 mm raw,
+    5.0e-15 mm decimated (44 triangles), edges ≤ 5.4e-15 mm (limit 0.02 mm).
+  - Goldens (`tests/golden/implicit/`): sphere raw (with its Hausdorff asserted) and decimated,
+    torus raw (Hausdorff asserted), off-grid box, napkin ring (Euler 0), smooth union, sphere
+    clipped by the bounds at z = 0 (volume, area, bbox, counts, Euler).
+  - Thread counts: a random CSG, R1 seed 24 and a torus at 48 cells across, default options:
+    bit-identical positions and triangles for 1/4/16 rayon threads.
+  - GPU (`gpu_sampling_meshes_like_the_cpu`, `Backend::Gpu`): sphere and a random CSG give the
+    same triangle counts as the CPU and a Hausdorff of 2.2e-3 / 1.2e-3 mm to the CPU mesh.
+  - Bench (`benches/to_mesh.rs`, criterion, release, CPU sampling, machine shared with
+    another worker): sphere r 10 at 0.1 mm (3 819 bricks, 377 k triangles) raw 174 ms,
+    default decimation 3.00 s; `union_100` at 0.25 mm (16 466 bricks, 1.54 M triangles) raw
+    2.51 s, decimated 23.5 s; R1 seed 24 at 0.2 mm (6 012 bricks, 572 k triangles) raw
+    0.98 s, decimated 9.2 s. Decimation (single-threaded MESH-07, up to three tries, each
+    with a MESH-02 and a MESH-19 pass) dominates.
+  - `cargo nextest run -p amg-implicit`: 82 passed (15 in `to_mesh`, 10 `meshing` unit
+    tests). `cargo clippy --workspace --all-targets -- -D warnings`, `cargo clippy --workspace -- -D warnings` and `-p
+    amg-implicit --all-targets --features fidget-bench` are clean; `cargo fmt -p <pkg>
+    --check` passes for every package (`--all` still hits os error 206 on Windows).
+- **Deviations:** additive API (`MeshOpts::new`, `MeshFallback::NotOriented` and
+  `#[non_exhaustive]`, four extra `MeshReport` fields, `SECANT_STEPS`; Interfaces updated). The
+  decimation acceptance test and its `t/2`, `t/4` ladder go beyond the spec's "optional MESH-07
+  decimation": without them the default tolerance gave a mesh 1.26 cells off. The `MeshSdf`
+  gradient fix touches IMP-01 code in the same crate. No fuzz case falls back any more, so the
+  fallback path is tested through a private hook that forces it
+  (`fallback_path_gives_a_watertight_mesh_and_says_why`: watertight, reason set, sphere volume
+  within 3 %) and the reason mapping on open, non-manifold and misoriented meshes.
+- **Leftovers:** (1) Rotated boxes: a sharp edge whose QEF point lies outside the cell is
+  clamped (spec: clamped to the cell), so a box rotated (0.3, −0.2, 0.5) rad keeps corners
+  within 0.099 mm and edges within 0.22 mm at 0.5 mm cells (asserted ≤ 0.25 mm); a cell-local
+  constrained QEF or neighbour-cell vertex placement (Schaefer–Warren MDC clustering) would
+  tighten it. (2) The self-intersection relaxation is one pass; 3.4 % of the fuzz outputs keep
+  some (the count is reported). (3) The GPU path still downloads `SdfBricks`; the mesher reads
+  the CPU grid. (4) No vision budget for meshing alone; IMP-06 (R2 < 30 s) and IMP-15 (R3
+  < 45 s) will time it inside their pipelines. (5) Decimation is ~10× the extraction on big
+  meshes (above); for R2 the MESH-10 chunked parallel decimation pattern (or a cheaper first
+  tolerance) is the obvious lever.
+
 ## Interface changes
-None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01) and IMP-02 (2026-12-01) changed no other lane's code.
+None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code.
 ### 2026-12-01: IMP-11 (lane C; amg-doc, additive, recorded in S01 Interface changes)
 - `amg_doc::stub::SdfGraph` is `pub use amg_implicit::SdfGraph`; `StubBodyCodec` writes implicit
   bodies as `AMGI` (`SdfGraph::write_binary`) and reads them with `read_binary`; the legacy

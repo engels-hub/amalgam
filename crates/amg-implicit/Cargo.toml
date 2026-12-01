@@ -44,5 +44,9 @@ harness = false
 name = "sample"
 harness = false
 
+[[bench]]
+name = "to_mesh"
+harness = false
+
 [lints]
 workspace = true

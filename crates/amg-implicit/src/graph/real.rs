@@ -10,19 +10,28 @@ use amg_core::Vec3;
 use crate::sdf::MeshSdf;
 
 /// Gradient of a mesh SDF with value `d` at `p`: the unit vector from the closest point,
-/// signed; zero beyond the band (the field is constant there) and on the surface.
+/// signed; zero beyond the band (the field is constant there). On the surface (the
+/// closest point within rounding of `p`, where that direction is noise) it is the normal of
+/// the closest face (IMP-04: the mesher reads gradients at surface crossings).
 fn mesh_grad(m: &MeshSdf, p: Vec3, d: f64) -> Vec3 {
     if d.is_nan() || d.abs() >= m.band() {
         return Vec3::ZERO;
     }
     match m.spatial().closest_point(p, m.band()) {
         Some(c) => {
-            let u = (p - c.point).normalize_or_zero();
+            let off = p - c.point;
+            if off.length() <= ON_SURFACE * (1.0 + p.abs().max_element()) {
+                return m.spatial().mesh().face_normal(c.face);
+            }
+            let u = off.normalize_or_zero();
             if d < 0.0 { -u } else { u }
         }
         None => Vec3::ZERO,
     }
 }
+
+/// Relative distance below which a point counts as on the mesh for [`mesh_grad`].
+const ON_SURFACE: f64 = 1e-9;
 
 /// The arithmetic the tape needs.
 pub(crate) trait Real:

@@ -1,0 +1,28 @@
+# Golden metrics for implicit/to_mesh_smooth_union_h04. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 1681.616060232499
+area = 741.8830598701726
+vertices = 291
+triangles = 578
+boundary_edges = 0
+non_manifold_edges = 0
+euler = 2
+
+[metrics.bbox]
+min = [
+    -6.012300755217716,
+    -6.012300755217714,
+    -6.0123007552177095,
+]
+max = [
+    14.044827667049557,
+    6.031948951352719,
+    6.031948951352718,
+]

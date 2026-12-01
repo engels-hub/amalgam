@@ -1,0 +1,28 @@
+# Golden metrics for implicit/to_mesh_sphere_r10_h05. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 4191.132731259863
+area = 1257.3676518261314
+vertices = 7472
+triangles = 14940
+boundary_edges = 0
+non_manifold_edges = 0
+euler = 2
+
+[metrics.bbox]
+min = [
+    -9.999996083961436,
+    -9.999996083961436,
+    -9.999996083961436,
+]
+max = [
+    9.999996083961435,
+    9.999996083961435,
+    9.999996083961435,
+]

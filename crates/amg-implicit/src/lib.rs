@@ -13,6 +13,9 @@
 //! - [`eval`] (IMP-02): [`sample`] of a graph into sparse f16 bricks ([`SdfBricks`], CMP-02
 //!   storage) with tile/brick interval pruning, on the GPU ([`GpuEvaluator`], one WGSL tape
 //!   interpreter) or the CPU.
+//! - [`meshing`] (IMP-04): [`to_mesh`], dual contouring with one vertex per marching-cubes
+//!   patch, QEF sharp features, a MESH-02 check with a MESH-17 fallback, MESH-19
+//!   self-intersection relaxation and count, and optional MESH-07 decimation.
 //!
 //! With the `fidget-bench` feature, `tests/fidget_oracle.rs` and `benches/graph_eval.rs`
 //! compare the evaluator with [fidget](https://github.com/mkeeter/fidget) (dev only).
@@ -23,6 +26,7 @@
 pub mod eval;
 pub mod graph;
 pub mod interval;
+pub mod meshing;
 pub mod sdf;
 
 use amg_core::{Diagnostic, Severity};
@@ -32,6 +36,7 @@ pub use graph::{
     GraphBuilder, GraphHash, Node, NodeId, Primitive, Ramp, RampCurve, Scalar, SdfGraph, Similarity,
 };
 pub use interval::Interval;
+pub use meshing::{MeshFallback, MeshOpts, MeshReport, to_mesh};
 pub use sdf::MeshSdf;
 
 /// Errors of the implicit modeling crate.

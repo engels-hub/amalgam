@@ -1,0 +1,28 @@
+# Golden metrics for implicit/to_mesh_napkin_ring_h04. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 3202.019098078224
+area = 1609.4000582823585
+vertices = 464
+triangles = 928
+boundary_edges = 0
+non_manifold_edges = 0
+euler = 0
+
+[metrics.bbox]
+min = [
+    -10.037059735391411,
+    -10.011823785218352,
+    -9.17868078761557,
+]
+max = [
+    9.9935688867641,
+    9.993568886764102,
+    9.17868078761557,
+]
