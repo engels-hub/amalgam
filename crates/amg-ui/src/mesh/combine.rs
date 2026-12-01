@@ -345,7 +345,7 @@ impl Tool for CombineTool {
                 }
                 if computing {
                     ui.horizontal(|ui| {
-                        ui.spinner();
+                        crate::busy::spinner(ui);
                         match progress {
                             Some(p) if p > 0.0 => {
                                 ui.add(

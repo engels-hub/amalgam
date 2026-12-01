@@ -159,7 +159,7 @@ impl CheckListState {
         ui.label(egui::RichText::new(self.reg.title).strong());
         if self.is_listing() {
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::busy::spinner(ui);
                 ui.label(format!("Finding {}…", self.reg.title.to_lowercase()));
             });
             return;

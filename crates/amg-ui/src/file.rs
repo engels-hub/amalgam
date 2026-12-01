@@ -618,6 +618,18 @@ impl AmalgamApp {
                 .any(|e| matches!(e.status, EntryStatus::Loading(_)))
     }
 
+    /// True while a save, open or recovery load runs (not while the user is in a file
+    /// dialog): the busy cursor's file part (UI-29).
+    pub(crate) fn file_working(&self) -> bool {
+        !self.files.saves.is_empty()
+            || !self.files.opens.is_empty()
+            || self
+                .files
+                .entries
+                .iter()
+                .any(|e| matches!(e.status, EntryStatus::Loading(_)))
+    }
+
     // ---- operations -------------------------------------------------------------------------
 
     /// Runs a file operation on a document (`None`: the active one).
@@ -1281,7 +1293,7 @@ impl AmalgamApp {
                     match &e.status {
                         EntryStatus::Loading(_) => {
                             ui.horizontal(|ui| {
-                                ui.spinner();
+                                crate::busy::spinner(ui);
                                 ui.label("Reading recovery data…");
                             });
                         }

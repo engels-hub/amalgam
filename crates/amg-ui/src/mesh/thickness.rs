@@ -437,7 +437,7 @@ impl Panel for ThicknessPanel {
         if layer.job.is_some() {
             let p = layer.progress().unwrap_or(0.0);
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::busy::spinner(ui);
                 ui.label(format!("Computing… {:.0} %", p * 100.0));
             });
             if ui.button("Cancel wall thickness").clicked() {

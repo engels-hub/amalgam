@@ -347,7 +347,7 @@ impl SettingsDialog {
                 ));
             }
             if busy {
-                ui.spinner();
+                crate::busy::spinner(ui);
             }
         });
         if let Some(found) = self.found.clone() {

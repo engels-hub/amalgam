@@ -68,6 +68,7 @@
 pub mod app;
 pub mod browser;
 mod builtin;
+pub mod busy;
 pub mod command;
 pub mod design;
 pub mod dialog;

@@ -734,7 +734,7 @@ impl SectionTool {
             if self.picking {
                 ui.weak("Click a face or construction plane in the viewport…");
             } else if self.job.is_some() {
-                ui.spinner();
+                crate::busy::spinner(ui);
                 ui.weak("Fitting the plane…");
             }
         });
@@ -1003,7 +1003,7 @@ impl Tool for SectionTool {
                     Some(s) => stats_ui(ui, s),
                     None => {
                         ui.horizontal(|ui| {
-                            ui.spinner();
+                            crate::busy::spinner(ui);
                             ui.weak("Updating caps…");
                         });
                     }

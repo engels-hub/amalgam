@@ -431,7 +431,7 @@ impl CanvasTool {
         }
         if self.reading.is_some() {
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::busy::spinner(ui);
                 ui.weak("Reading the picture…");
             });
         }
@@ -457,7 +457,7 @@ impl CanvasTool {
             if self.picking {
                 ui.weak("Click a plane or planar face in the viewport…");
             } else if self.face_job.is_some() {
-                ui.spinner();
+                crate::busy::spinner(ui);
             }
         });
         self.sync_plane();

@@ -1055,7 +1055,7 @@ impl MeasureTool {
     fn results_ui(&mut self, ui: &mut egui::Ui) {
         if self.job.is_some() {
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::busy::spinner(ui);
                 ui.label("Measuring…");
             });
         }

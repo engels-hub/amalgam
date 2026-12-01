@@ -434,7 +434,7 @@ impl Tool for ConvertTool {
                 }
                 if computing {
                     ui.horizontal(|ui| {
-                        ui.spinner();
+                        crate::busy::spinner(ui);
                         match progress {
                             Some(p) if p > 0.0 => {
                                 ui.add(

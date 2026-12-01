@@ -627,7 +627,7 @@ impl Panel for PropertiesPanel {
         }
         if self.job.is_some() {
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::busy::spinner(ui);
                 ui.label("Computing…");
                 if ui.button("Cancel").clicked()
                     && let Some(j) = self.job.take()

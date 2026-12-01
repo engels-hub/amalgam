@@ -23,6 +23,7 @@ pub struct DialogFrame<'a> {
     help: Option<&'a str>,
     health: Option<&'a Health>,
     ok: Enablement,
+    busy: bool,
 }
 
 impl<'a> DialogFrame<'a> {
@@ -33,6 +34,7 @@ impl<'a> DialogFrame<'a> {
             help: None,
             health: None,
             ok: Enablement::Enabled,
+            busy: false,
         }
     }
 
@@ -46,6 +48,15 @@ impl<'a> DialogFrame<'a> {
     /// tooltip.
     pub fn ok_enabled(mut self, e: Enablement) -> Self {
         self.ok = e;
+        self
+    }
+
+    /// The dialog's preview (or other work) is computing (UI-29, additive): OK reads
+    /// [`COMPUTING_OK`](crate::busy::COMPUTING_OK) with the shared spinner next to it. OK keeps
+    /// its enablement: committing while the preview computes is allowed (the commit recomputes
+    /// as a job of its own).
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
         self
     }
 
@@ -83,7 +94,15 @@ impl<'a> DialogFrame<'a> {
             ui.separator();
             ui.horizontal(|ui| {
                 let enabled = self.ok == Enablement::Enabled;
-                let mut ok = ui.add_enabled(enabled, egui::Button::new("OK"));
+                let text = if self.busy {
+                    crate::busy::COMPUTING_OK
+                } else {
+                    "OK"
+                };
+                let mut ok = ui.add_enabled(enabled, egui::Button::new(text));
+                if self.busy {
+                    crate::busy::spinner(ui);
+                }
                 if let Enablement::Disabled(why) = &self.ok {
                     ok = ok.on_disabled_hover_text(why.as_ref());
                 }

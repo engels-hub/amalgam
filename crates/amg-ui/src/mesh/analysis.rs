@@ -366,7 +366,7 @@ impl Panel for AnalysisPanel {
         ui.heading(format!("Body {}", body_label(body)));
         if self.job.is_some() {
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::busy::spinner(ui);
                 ui.label("Analysing…");
                 if ui.button("Cancel analysis").clicked()
                     && let Some(j) = self.job.take()

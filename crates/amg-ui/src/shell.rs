@@ -64,6 +64,7 @@ pub(crate) fn draw(app: &mut AmalgamApp, ui: &mut egui::Ui) {
     if let Some(response) = viewport {
         app.route_viewport(ui.ctx(), &response);
     }
+    busy_cursor(app, ui.ctx());
     app.draw_tool_dialog(ui.ctx());
     app.draw_dialogs(ui.ctx());
     crate::select::bar::show(app, ui.ctx());
@@ -457,8 +458,14 @@ fn browser(app: &mut AmalgamApp, ui: &mut egui::Ui) {
 
 fn status_bar(app: &mut AmalgamApp, ui: &mut egui::Ui) {
     let doc = &app.docs[app.active];
-    let jobs = app.jobs.jobs().len();
+    let infos = app.jobs.jobs();
+    let jobs = infos.len();
+    // UI-29: the activity indicator, after the grace period of new work.
+    let activity = crate::busy::Activity::of(&infos, &doc.document.recompute_status());
+    let visible = app.activity_gate.show(ui.ctx(), activity.is_some());
+    let shown = activity.filter(|_| visible);
     let mut toggle_jobs = false;
+    let mut open_jobs = false;
     ui.horizontal_centered(|ui| {
         match app.status.as_deref() {
             Some(msg) => ui.colored_label(app.tokens.error, msg),
@@ -496,10 +503,84 @@ fn status_bar(app: &mut AmalgamApp, ui: &mut egui::Ui) {
             {
                 toggle_jobs = true;
             }
+            if let Some(a) = &shown {
+                ui.separator();
+                open_jobs = activity_indicator(ui, a);
+            }
         });
     });
+    if shown.as_ref().is_some_and(|a| a.progress.is_some()) {
+        // A determinate bar has no animation of its own: refresh it.
+        ui.ctx()
+            .request_repaint_after(crate::busy::PROGRESS_REFRESH);
+    }
+    app.activity = shown;
     if toggle_jobs {
         app.set_jobs_panel_open(!app.jobs_panel_open);
+    } else if open_jobs {
+        app.set_jobs_panel_open(true);
+    }
+}
+
+/// Accessible label of the status-bar spinner (UI-29).
+pub(crate) const STATUS_SPINNER_LABEL: &str = "Activity";
+
+/// Longest job label shown in the status bar, characters.
+const ACTIVITY_LABEL_CHARS: usize = 40;
+
+/// The status-bar activity indicator (UI-29): a spinner, or a determinate bar when the newest
+/// job reports progress, and that job's label. Drawn inside the right-to-left part of the
+/// status bar, so the label is added first. Returns true when it was clicked (open the job
+/// panel).
+fn activity_indicator(ui: &mut egui::Ui, a: &crate::busy::Activity) -> bool {
+    let text: String = if a.label.chars().count() > ACTIVITY_LABEL_CHARS {
+        let mut t: String = a.label.chars().take(ACTIVITY_LABEL_CHARS - 1).collect();
+        t.push('…');
+        t
+    } else {
+        a.label.clone()
+    };
+    let inner = ui.scope(|ui| {
+        ui.label(text);
+        match a.progress {
+            Some(f) => {
+                ui.add(
+                    egui::ProgressBar::new(f)
+                        .desired_width(90.0)
+                        .desired_height(14.0)
+                        .text(crate::busy::Activity::percent_text(f)),
+                );
+            }
+            None => {
+                crate::busy::spinner_labeled(ui, STATUS_SPINNER_LABEL);
+            }
+        }
+    });
+    let r = ui.interact(
+        inner.response.rect,
+        egui::Id::new("amg_status_activity"),
+        egui::Sense::click(),
+    );
+    let label = crate::busy::indicator_label(a);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone()));
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Show the job panel")
+        .clicked()
+}
+
+/// The busy cursor over the viewport (UI-29): while the active document recomputes or a file
+/// opens or saves, after the grace period, the pointer over the viewport is the progress
+/// cursor (the model shown is about to change; the app still takes input).
+fn busy_cursor(app: &mut AmalgamApp, ctx: &egui::Context) {
+    let recomputing = matches!(
+        app.docs[app.active].document.recompute_status(),
+        amg_doc::RecomputeStatus::Running { .. }
+    );
+    let blocking = recomputing || app.file_working();
+    let show = app.cursor_gate.show(ctx, blocking);
+    app.busy_cursor = show && app.viewport_hovered;
+    if app.busy_cursor {
+        ctx.set_cursor_icon(egui::CursorIcon::Progress);
     }
 }
 

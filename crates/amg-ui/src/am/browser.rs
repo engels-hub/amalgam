@@ -217,7 +217,7 @@ impl PlatePanel {
         let p = l.printability();
         if let Some(f) = p.progress() {
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::busy::spinner(ui);
                 ui.label(format!("Checking… {:.0} %", f * 100.0));
             });
         }
@@ -306,7 +306,7 @@ impl PlatePanel {
             ui.selectable_value(&mut self.plate_scope, false, "Selected item");
             ui.selectable_value(&mut self.plate_scope, true, "Plate");
             if busy {
-                ui.spinner();
+                crate::busy::spinner(ui);
             }
         });
         if self.plate_scope {
@@ -398,7 +398,7 @@ impl Panel for PlatePanel {
                         ui.colored_label(ui.visuals().error_fg_color, m);
                     }
                     (None, true) => {
-                        ui.spinner();
+                        crate::busy::spinner(ui);
                     }
                     (None, false) => {
                         ui.weak("fits");

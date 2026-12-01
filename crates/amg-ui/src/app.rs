@@ -629,6 +629,14 @@ pub struct AmalgamApp {
     pub(crate) tracker: JobTracker,
     /// The job panel is expanded (toggled by the status bar's `Jobs: N`).
     pub(crate) jobs_panel_open: bool,
+    /// Grace gate of the status-bar activity indicator (UI-29).
+    pub(crate) activity_gate: crate::busy::BusyGate,
+    /// The activity the status bar showed in the last frame (`None`: hidden).
+    pub(crate) activity: Option<crate::busy::Activity>,
+    /// Grace gate of the busy cursor over the viewport (UI-29).
+    pub(crate) cursor_gate: crate::busy::BusyGate,
+    /// The busy cursor was set over the viewport in the last frame.
+    pub(crate) busy_cursor: bool,
     log_dir: PathBuf,
     folder_opener: Box<dyn FnMut(&std::path::Path)>,
     /// `DocEvent` → render scene (UI-20); shows the active document.
@@ -702,6 +710,10 @@ impl AmalgamApp {
             notifications: Notifications::new(),
             tracker: JobTracker::default(),
             jobs_panel_open: false,
+            activity_gate: crate::busy::BusyGate::default(),
+            activity: None,
+            cursor_gate: crate::busy::BusyGate::default(),
+            busy_cursor: false,
             log_dir: amg_jobs::diag::default_log_dir(),
             folder_opener: Box::new(open_in_file_manager),
             scene: SceneAdapter::new(Box::new(CpuSceneBackend::new()), Vec::new()),
@@ -1316,6 +1328,26 @@ impl AmalgamApp {
     /// Whether the job panel is expanded.
     pub fn jobs_panel_open(&self) -> bool {
         self.jobs_panel_open
+    }
+
+    /// The enablement of a command in the active document's current state (`None`: not
+    /// registered). UI-29 audit; additive.
+    pub fn command_enablement(&self, id: CmdId) -> Option<Enablement> {
+        let env = env_of_doc(self.workspace, &self.docs[self.active], &self.jobs);
+        self.registry.command(id).map(|c| c.enablement(&env))
+    }
+
+    /// What the status-bar activity indicator showed in the last frame (`None`: hidden, also
+    /// during the [`BUSY_GRACE`](crate::busy::BUSY_GRACE) of new work). UI-29.
+    pub fn activity(&self) -> Option<&crate::busy::Activity> {
+        self.activity.as_ref()
+    }
+
+    /// True if the busy cursor was shown over the viewport in the last frame: the pointer is
+    /// on the viewport while the active document recomputes or a file opens or saves (after
+    /// the grace period). UI-29.
+    pub fn busy_cursor(&self) -> bool {
+        self.busy_cursor
     }
 
     /// Expands or collapses the job panel.

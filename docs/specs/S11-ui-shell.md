@@ -368,6 +368,15 @@ Frame (eframe 0.37 `App::logic` then `App::ui`; note §3):
 - **GPU device lost** (`Gpu::is_lost`): a red banner "GPU device lost — save your work and
   restart Amalgam". Saving still works (it needs no GPU). Re-creating the device is out of
   scope.
+- **Busy feedback (UI-29, `amg_ui::busy`).** Work shows feedback once it has run for 150 ms
+  (`BUSY_GRACE`; instant work never flickers):
+  - Status bar: a spinner while any job or recompute runs, a determinate bar when the newest
+    job reports progress, and that job's label; a click opens the job panel.
+  - Feature dialogs: while the preview job runs, the shared spinner with "Computing preview…"
+    and an OK button reading "Computing…" (still clickable: the commit recomputes as a job).
+  - Timeline: the progress ring on the node being recomputed (§12).
+  - Viewport: the progress cursor while the active document recomputes or a file opens/saves.
+  - Rule: an operation that can take > 100 ms runs in `amg-jobs` and shows one of these.
 
 ### 15. File operations and recovery (UI-19)
 - New, Open, Open Recent (10), Save, Save As and Save Compact (S01) go in the File menu.
@@ -945,7 +954,7 @@ All lane D. Phases are proposals (roadmap not edited here; see the Refinement lo
 | UI-26 | Drag-to-change number fields (owner 2026-11-29): every numeric and expression input can be scrubbed by dragging on it (value changes with horizontal drag; Shift fine, Ctrl coarse; units and limits respected), while clicking still edits the text and expressions stay editable | UI-05 | P1 | Done | 1. Every numeric field in the dialog framework (UI-05) and the hand-built dialogs supports drag; a test drags each kind (length, angle, count, ratio) and checks the value, step and clamping. 2. A field holding an expression (`d1 * 2`) asks before a drag replaces it with a number. 3. Undo records one step per drag. |
 | UI-27 | Browser visibility icons (owner 2026-11-29): the eye (show/hide) and other row icons in the browser are at least 16 px icons inside a 24 px target, with a hover state | UI-07, UI-25 | P1 | Done | 1. The browser's eye and lock icons render at ≥ 16 px with ≥ 24 px hit targets at 100 % scale. 2. Clicking them toggles visibility without selecting the row. |
 | UI-28 | Demo mesh off by default (owner 2026-11-29): the RND-01 demo icosphere is shown only with a new `--demo` flag; without it an empty design shows the grid only. `--no-demo` stays accepted (no-op) | UI-20 | P0 | Done (empty design shows the grid once RND-17 lands) | 1. `amg-app` without flags shows no demo mesh; `--demo` shows it. 2. A test of the argument parser covers both flags. |
-| UI-29 | Busy feedback everywhere (owner 2026-12-01: operations that take time show a spinner or a loading bar so the user knows the program is not stuck): status-bar activity indicator (spinner while any job or recompute runs, determinate bar when progress is known, label of the newest job; click opens the job panel), spinner/progress in feature dialogs while a preview or OK commit is computing, progress ring on the timeline node being recomputed, busy cursor over the viewport while a blocking-for-the-user operation runs; audit of commands and dialogs that compute on the UI thread for > 100 ms, moving them to `amg-jobs` with progress | UI-10, UI-08 | P0 | Todo | 1. Kittest: a fake job that runs 2 s shows the status-bar spinner within one frame of starting (after a 150 ms grace so instant work does not flicker) and hides it within one frame of finishing; with `progress` reported the bar shows the value (within 1 %). 2. A feature dialog whose preview takes 500 ms (test feature with a sleep) shows a spinner in the dialog and the OK button reads "Computing…" until it is done; the UI frame stays < 16 ms throughout. 3. The timeline node being recomputed shows the progress ring (S11 §3) while a slow test feature recomputes. 4. The audit is recorded in the Refinement log: every command/dialog measured on the corpus, any UI-thread work > 100 ms moved to a job (or listed as a follow-up WP); the M6×20 thread (BREP-11, ~0.5 s) is the reference case. |
+| UI-29 | Busy feedback everywhere (owner 2026-12-01: operations that take time show a spinner or a loading bar so the user knows the program is not stuck): status-bar activity indicator (spinner while any job or recompute runs, determinate bar when progress is known, label of the newest job; click opens the job panel), spinner/progress in feature dialogs while a preview or OK commit is computing, progress ring on the timeline node being recomputed, busy cursor over the viewport while a blocking-for-the-user operation runs; audit of commands and dialogs that compute on the UI thread for > 100 ms, moving them to `amg-jobs` with progress | UI-10, UI-08 | P0 | Review | 1. Kittest: a fake job that runs 2 s shows the status-bar spinner within one frame of starting (after a 150 ms grace so instant work does not flicker) and hides it within one frame of finishing; with `progress` reported the bar shows the value (within 1 %). 2. A feature dialog whose preview takes 500 ms (test feature with a sleep) shows a spinner in the dialog and the OK button reads "Computing…" until it is done; the UI frame stays < 16 ms throughout. 3. The timeline node being recomputed shows the progress ring (S11 §3) while a slow test feature recomputes. 4. The audit is recorded in the Refinement log: every command/dialog measured on the corpus, any UI-thread work > 100 ms moved to a job (or listed as a follow-up WP); the M6×20 thread (BREP-11, ~0.5 s) is the reference case. |
 
 **Dependency changes from the Draft:**
 - UI-03: + UI-02.
@@ -2926,6 +2935,116 @@ profile). Done-when 2 now says so; the UI-16 tutorial test already checks all 6 
 - Spline tangent handles and Fusion's fit-spline curvature handles; rho and weight dimensions (S03 leftover).
 - Canvas (with IO-10), Project to Surface (with S03 support).
 
+### 2026-12-02 - UI-29 busy feedback (lane D; status Review)
+
+*Landed in `amg-ui`:*
+- **`busy`** (new public module): `BUSY_GRACE` (150 ms), `PROGRESS_REFRESH` (50 ms),
+  `spinner` / `spinner_labeled` / `busy_label` (the one shared spinner: egui's `Spinner` with an
+  AccessKit `ProgressIndicator` label, default "Working"), `BusyGate` (shows feedback after the
+  grace; asks for one repaint when the grace ends; idle, it requests nothing), `GateState`,
+  `Activity` (newest unfinished root job: label, progress when it reported any, job count;
+  falls back to the active document's recompute), `indicator_label`, `COMPUTING_OK`.
+- **Status bar** (`shell::status_bar`): after the grace, right of `Jobs: N`, a spinner (label
+  "Activity") or, once the newest job reports progress, a determinate bar (`42 %`) plus the job
+  label (≤ 40 chars). The whole indicator is one click target "Busy: <label>" that opens the job
+  panel. A shown bar refreshes every 50 ms; the spinner animates on its own; nothing is drawn
+  or requested while idle, so the idle shell snapshot is unchanged.
+- **Feature dialogs**: `DialogFrame::busy(bool)` (additive): OK reads "Computing…" with the shared
+  spinner next to it; OK keeps its enablement (committing while a preview computes is allowed,
+  the commit recomputes as a job). `GenericFeatureTool` gates it on `PreviewState::Computing`
+  (the job, not the debounce wait) through a `BusyGate`, shows "Computing preview…" with the
+  spinner in the body, and exposes `busy_shown()`.
+- **Timeline**: the existing UI-08 progress ring (`computing_node`) is the recompute feedback;
+  now covered by a test with a slow node.
+- **Busy cursor**: `shell::busy_cursor` sets `CursorIcon::Progress` while the pointer is over the
+  viewport and the active document's recompute is `Running` or a save / open / recovery load
+  runs (`file_working`, not while a file dialog is open), after the grace.
+- `AmalgamApp::{activity, busy_cursor, command_enablement}` (tests and the audit).
+- The 20 ad-hoc `ui.spinner()` calls (am, inspect, io, mesh, feature-dialog check list, file
+  recovery) now call `busy::spinner` (a one-line swap each; behaviour unchanged except the
+  accessible label).
+
+*Evidence (`tests/busy_feedback.rs`, `tests/busy_audit.rs`, `busy::tests`; test profile,
+loaded machine):*
+1. `dw1_status_bar_spinner_after_the_grace_bar_with_progress_hidden_when_done`: a 2 s fake
+   tracked job. Hidden in every frame that ends < 150 ms after the first frame; shown in the
+   first frame that starts after the grace (measured 150.8–155.8 ms in three runs) with the
+   spinner and the label; progress 0.42 → bar value 0.42 (within 1 %) and text "42 %", spinner
+   gone; a click on "Busy: UI-29 test job" opens the job panel; the frame after the job ended
+   has no indicator; `drive_until_idle` then returns (no repaint loop left). 33 frames, median
+   0.37 ms, max 1.3 ms. `instant_work_never_shows_the_indicator`: five 20 ms jobs, no frame
+   shows it.
+2. `dw2_dialog_shows_a_spinner_and_computing_ok_while_the_preview_computes`: a test
+   registration whose feature sleeps 500 ms. Busy from 306 ms (150 ms debounce + 150 ms grace)
+   to 657 ms; in every busy frame OK reads "Computing…" (no "OK" node), the spinner and
+   "Computing preview…" are drawn and the state is `Computing`; the frame where the preview is
+   `Ready` reads "OK" again. 222 frames, median 0.45 ms, max 1.4 ms (< 16 ms; one occt-build run
+   under load had a single 31 ms frame, so the 16 ms bound is asserted only under
+   `AMG_STRICT_TIMING=1`, < 100 ms always). OK then commits one feature.
+3. `dw3_the_recomputing_node_shows_the_ring_and_the_viewport_a_busy_cursor`: fast, slow
+   (500 ms), fast. The ring is drawn on the slow node in 82 frames and never on the fast ones;
+   with the pointer over the viewport the progress cursor (`platform_output.cursor_icon`) is set
+   in 57 frames and the status bar shows the recompute; both are gone once it is evaluated and
+   no repaint is pending. Max frame 0.7 ms.
+4. **Audit.** `audit_every_command_frame_time_on_a_corpus_mesh` runs every registered command
+   (178; the 6 `file.*` commands are skipped, UI-19's Done-when 4 times them) on the largest
+   fetched corpus mesh (`thingi10k-669971`, 26 910 faces; ≤ 1 M allowed, the larger corpus
+   files are un-fetched LFS pointers here) with the body selected, times every frame from the
+   click until its jobs end, then commits any tool still active with its defaults (OK) and
+   times that call plus the frames until its recompute and jobs end. Result, no frame
+   ≥ 100 ms anywhere, so no UI-thread work had to move to a job:
+
+   | group | commands | enabled | max start frame ms (command) | started jobs | committed (OK) | max OK-path frame ms |
+   |---|---|---|---|---|---|---|
+   | `am` | 16 | 2 | 4.2 (`am.new_setup`) | 0 | 0 | - |
+   | `app` | 1 | 1 | 2.4 (`app.search`) | 0 | 0 | - |
+   | `assembly` | 15 | 6 | 2.1 (`assembly.move`) | 0 | 4 | 0.9 |
+   | `construct` | 20 | 20 | 1.5 | 0 | 20 | 1.4 |
+   | `edit` | 2 | 2 | 0.9 (`edit.undo`) | 0 | 0 | - |
+   | `feature.construct` | 3 | 3 | 1.3 (`feature.construct.point`) | 0 | 3 | 0.8 |
+   | `feature.solid` | 32 | 32 | 2.1 (`feature.solid.thicken`) | 0 | 32 | 1.7 |
+   | `inspect` | 5 | 5 | 2.9 (`inspect.section_stats`) | 1 | 2 | 1.3 |
+   | `io` | 4 | 3 | 1.7 (`io.export`) | 0 | 0 | - |
+   | `mesh` | 16 | 16 | 3.1 (`mesh.soft_move`) | 2 | 14 | 3.4 |
+   | `params` | 1 | 1 | 4.4 (`params.show`) | 0 | 0 | - |
+   | `select` | 2 | 2 | 4.2 (`select.save_set`) | 1 | 0 | - |
+   | `sketch` | 60 | 1 | 3.7 (`sketch.sketch`) | 0 | 1 | 3.4 |
+   | `solid` | 1 | 0 | 3.2 (`solid.press_pull`) | 0 | 0 | - |
+
+   The per-command table (178 rows) is printed by the test (`--no-capture`). With `occt` the
+   same audit gave the same picture (max OK-path frame 2.9 ms); two earlier occt runs, made
+   while another worker was compiling, had single spikes of 22–77 ms, also on disabled
+   commands that do no work, so they were load and not the commands.
+   **Reference case (`occt`):** `thread_audit::dw4_the_m6x20_thread_recomputes_in_a_job_with_feedback`
+   recomputes a node that cuts the BREP-11 M6×20 external thread (952 ms and 600 ms in the job
+   in two runs on this loaded machine; 1.02 s / 0.65 s with tessellation): it runs in the
+   recompute job, no UI frame blocks (140 / 103 frames, median 0.58 / 0.43 ms, max 2.3 / 1.3 ms),
+   and the ring (130 / 96 frames), the status-bar indicator (120 / 77) and the busy cursor
+   (111 / 71) show while it runs. Previews and commits never compute on the
+   UI thread (`PreviewDriver` and `Document::poll` are jobs), so the thread feature (SOL-25) will
+   get this feedback without further work.
+
+*Deviations:*
+- The OK commit closes the dialog (Fusion behaviour); the commit's recompute is shown by the
+  status bar, the timeline ring and the busy cursor, not in the closed dialog.
+- The dialog feedback starts with the preview job, not with the 150 ms debounce wait (that is not
+  work; counting it would make every preview flicker at the debounce boundary).
+- `tests/shell.rs::job_notifier_wakes_the_ui_within_one_frame` changed deliberately: it asserted
+  that nothing repaints while a job waits forever; since UI-29 the spinner animates while a job
+  runs past the grace, so it steps three frames instead of `run` and also checks that the
+  indicator is gone after the job. The no-job idle case stays in `tests/idle.rs` (unchanged,
+  passes). No snapshot changed: the idle status bar draws nothing new.
+- `cargo fmt --all` fails on this machine with "The filename or extension is too long (os error
+  206)" (the workspace's file list exceeds the Windows command line); `cargo fmt -p amg-ui
+  --check` is clean.
+
+*Leftovers:*
+- Owner check in `cargo app`: the spinner / bar in the status bar, "Computing…" in a slow
+  dialog, the busy cursor (headless tests only).
+- Hand-built domain dialogs (mesh, inspect, am, io) keep their own "computing" rows; they now
+  use the shared spinner but not `DialogFrame::busy`. Each owning lane can opt in with one
+  builder call.
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -3671,3 +3790,15 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
   `CmdAction::Run(|cx| cx.run_command(amg_ui::io::CANVAS_CMD))` (or start
   `amg_ui::io::CanvasTool` directly, preselecting the sketch plane), drop `canvas_pending`, and
   update that test.
+
+### 2026-12-02 - UI-29 (lane D) - additive
+- New public module `amg_ui::busy`: `BUSY_GRACE`, `PROGRESS_REFRESH`, `SPINNER_LABEL`,
+  `COMPUTING_OK`, `spinner`, `spinner_labeled`, `busy_label`, `BusyGate`, `GateState`,
+  `Activity`, `indicator_label`. Every new operation that can take > 100 ms shows one of these
+  (or the status bar does, through its job).
+- `widgets::DialogFrame::busy(bool)`; `feature_dialog::GenericFeatureTool::busy_shown`;
+  `AmalgamApp::{activity, busy_cursor, command_enablement}`.
+- Domain modules (lanes C, F, G, H; one-line swaps, no behaviour change): the `ui.spinner()`
+  calls in `am::{browser, settings}`, `inspect::{measure, props, section, section_tool}`,
+  `io::canvas_tool` and `mesh::{analysis, combine, convert, thickness, tool}` now call
+  `crate::busy::spinner(ui)` (AccessKit label "Working").

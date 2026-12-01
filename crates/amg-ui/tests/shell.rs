@@ -199,9 +199,11 @@ fn job_notifier_wakes_the_ui_within_one_frame() {
     assert!(h.kittest().ctx.has_requested_repaint());
     h.kittest().step();
     assert!(h.kittest().query_by_label("Jobs: 1").is_some());
-    // Settle: nothing else repaints while the job waits.
-    h.kittest().run();
-    assert!(!h.kittest().ctx.has_requested_repaint());
+    // Settle. Since UI-29 a job that runs past the 150 ms grace shows the status-bar spinner,
+    // which animates (repaints) while the job waits, so this steps a few frames instead of
+    // `run` (the idle case without jobs is `tests/idle.rs`).
+    h.kittest().run_steps(3);
+    assert!(h.kittest().query_by_label("Jobs: 1").is_some());
 
     tx.send(()).unwrap();
     let t0 = std::time::Instant::now();
@@ -221,6 +223,10 @@ fn job_notifier_wakes_the_ui_within_one_frame() {
     // ... and a single frame sees it.
     h.kittest().step();
     assert!(h.kittest().query_by_label("Jobs: 0").is_some());
+    assert!(
+        h.app().activity().is_none(),
+        "the busy indicator is gone too"
+    );
 }
 
 #[test]

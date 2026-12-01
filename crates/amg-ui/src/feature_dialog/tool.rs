@@ -115,6 +115,10 @@ pub struct GenericFeatureTool {
     guides: Option<(FieldValues, DialogGuides)>,
     /// The registration's check list (S04 SOL-14), if it has one.
     list: Option<CheckListState>,
+    /// Grace gate of the preview's busy feedback (UI-29).
+    busy: crate::busy::BusyGate,
+    /// The busy feedback (spinner, `Computing…` OK) was shown in the last frame.
+    busy_shown: bool,
 }
 
 impl std::fmt::Debug for GenericFeatureTool {
@@ -271,7 +275,15 @@ impl GenericFeatureTool {
             field_drag: None,
             guides: None,
             list: CheckListState::new(reg.kind),
+            busy: crate::busy::BusyGate::default(),
+            busy_shown: false,
         })
+    }
+
+    /// True if the dialog showed its busy feedback (spinner, OK reading `Computing…`) in the
+    /// last frame (UI-29).
+    pub fn busy_shown(&self) -> bool {
+        self.busy_shown
     }
 
     /// The registration.
@@ -1241,7 +1253,12 @@ impl Tool for GenericFeatureTool {
             (None, Some(r)) => Enablement::Disabled(r.into()),
             (None, None) => Enablement::Enabled,
         };
-        let computing = matches!(state, PreviewState::Pending | PreviewState::Computing);
+        // UI-29: feedback once the preview job has run for the grace period (the debounce
+        // wait is not work, and instant previews must not flicker).
+        let computing = self
+            .busy
+            .show(ui.ctx(), matches!(state, PreviewState::Computing));
+        self.busy_shown = computing;
         let notes: Vec<String> = self
             .guides
             .as_ref()
@@ -1261,16 +1278,14 @@ impl Tool for GenericFeatureTool {
         let action = DialogFrame::new(self.schema.title.as_str())
             .banner(health.as_ref())
             .ok_enabled(ok)
+            .busy(computing)
             .show_inside(ui, |ui| {
                 fields.all(ui);
                 for n in &notes {
                     ui.label(egui::RichText::new(n.as_str()).small());
                 }
                 if computing {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Computing preview…");
-                    });
+                    crate::busy::busy_label(ui, "Computing preview…");
                 }
             });
         let (activated, cleared) = (fields.activated, fields.cleared);

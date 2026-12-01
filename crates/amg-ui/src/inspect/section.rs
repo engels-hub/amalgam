@@ -1236,7 +1236,7 @@ impl Panel for StatsPanel {
         }
         if !s.current || s.running.is_some() {
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::busy::spinner(ui);
                 ui.label("Updating caps…");
             });
         }
