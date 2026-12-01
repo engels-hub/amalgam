@@ -431,6 +431,17 @@ std::unique_ptr<OcOp> make_solid_op(const OcShape &shape);
 // CATEGORY: N (a new compound that shares the shapes' TShapes; they are only read)
 std::unique_ptr<OcShape> make_compound_of(const OcShapeList &shapes);
 
+// CATEGORY: C (R-S04-9: BRepOffsetAPI_MakeFilling, or a planar face, on private
+// BRepBuilderAPI_Copy copies of the boundary edges and support faces made here; they are only
+// read)
+std::unique_ptr<OcOp> fill_patch_op(const OcShapeList &boundary, const OcShapeList &supports,
+                                    std::uint8_t continuity, const ProgressSink &sink);
+
+// CATEGORY: C (R-S04-9: the shells and compounds of a private BRepBuilderAPI_Copy made here are
+// rebuilt with the chosen faces' shells reversed; `shape` is only read)
+std::unique_ptr<OcOp> reverse_faces_op(const OcShape &shape, const OcIndex &index,
+                                       rust::Slice<const std::uint32_t> faces);
+
 // CATEGORY: C (BOPAlgo_ArgumentAnalyzer with self-interference, small-edge and curve-on-surface
 // tests runs on a private BRepBuilderAPI_Copy made here; `shape` and `index` are only read)
 rust::Vec<OcCheckProblem> analyze_shape(const OcShape &shape, const OcIndex &index);

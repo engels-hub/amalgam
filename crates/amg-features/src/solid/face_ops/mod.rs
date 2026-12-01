@@ -119,7 +119,7 @@ fn invalid(field: &'static str, msg: impl Into<String>) -> FeatureError {
 }
 
 /// `Dependency::Body` per body (once) and `Dependency::Entity` per face.
-fn face_inputs(refs: &[TopoRef]) -> Vec<Dependency> {
+pub(crate) fn face_inputs(refs: &[TopoRef]) -> Vec<Dependency> {
     let mut d: Vec<Dependency> = Vec::new();
     for r in refs {
         let b = Dependency::Body(r.body);
@@ -132,7 +132,7 @@ fn face_inputs(refs: &[TopoRef]) -> Vec<Dependency> {
 }
 
 /// The picked faces per body (at least one face somewhere).
-fn picked_faces(
+pub(crate) fn picked_faces(
     ctx: &RecomputeCtx<'_>,
     refs: &[TopoRef],
 ) -> Result<Vec<(BodyId, Vec<FaceId>)>, FeatureError> {
@@ -160,7 +160,7 @@ fn picked_faces(
 }
 
 /// Names `r` from `naming` through its one-operand history and appends `Modified`.
-fn emit_modified(
+pub(crate) fn emit_modified(
     ctx: &RecomputeCtx<'_>,
     k: &dyn BrepKernel,
     body: BodyId,

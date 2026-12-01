@@ -176,6 +176,54 @@ pub(crate) fn check_make_solid(s: &Shape) -> KResult<()> {
     Ok(())
 }
 
+/// `fill_patch` takes at least one edge in non-null boundary shapes and supports that are faces
+/// of their shapes; returns the support faces as standalone shapes (sharing their TShapes, so the
+/// boundary edges are found on them).
+pub(crate) fn check_fill_patch(
+    boundary: &[Shape],
+    support: &[(Shape, crate::FaceId)],
+) -> KResult<Vec<Shape>> {
+    if let Some(i) = boundary.iter().position(Shape::is_null) {
+        return Err(invalid("boundary", format!("shape {i} is null")));
+    }
+    if boundary.iter().all(|b| b.count(SubKind::Edge) == 0) {
+        return Err(invalid("boundary", "the boundary has no edges"));
+    }
+    support
+        .iter()
+        .enumerate()
+        .map(|(i, (s, f))| {
+            if s.is_null() || f.0 >= s.count(SubKind::Face) {
+                return Err(invalid(
+                    "support",
+                    format!("support {i} is not a face of its shape"),
+                ));
+            }
+            s.sub_shape(SubShape {
+                kind: SubKind::Face,
+                index: f.0,
+            })
+        })
+        .collect()
+}
+
+/// `reverse_faces` takes at least one face of `s`, each in range.
+pub(crate) fn check_reverse_faces(s: &Shape, faces: &[crate::FaceId]) -> KResult<()> {
+    not_null("faces", s)?;
+    if faces.is_empty() {
+        return Err(invalid("faces", "no face to reverse"));
+    }
+    let n = s.count(SubKind::Face);
+    if let Some(f) = faces.iter().find(|f| f.0 >= n) {
+        return Err(KernelError::InvalidInput {
+            what: "faces",
+            reason: format!("face {} is out of range ({n} faces)", f.0),
+            offending: Vec::new(),
+        });
+    }
+    Ok(())
+}
+
 /// `make_compound` takes non-null parts.
 pub(crate) fn check_parts(parts: &[Shape]) -> KResult<()> {
     if let Some(i) = parts.iter().position(Shape::is_null) {

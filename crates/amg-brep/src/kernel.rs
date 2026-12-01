@@ -24,8 +24,8 @@ use crate::local;
 use crate::offset::{self, OffsetIn};
 use crate::ops::{self, PrimitiveKind};
 use crate::opts::{
-    BoolOp, BoolOpts, ChamferSpec, DraftOpts, FilletOpts, FilletSpec, HealOpts, LoftSection,
-    OffsetJoin, PipeOpts, PrismExtent, PrismOpts, SewOpts, ShellOpts, TessQuality,
+    BoolOp, BoolOpts, ChamferSpec, Continuity, DraftOpts, FilletOpts, FilletSpec, HealOpts,
+    LoftSection, OffsetJoin, PipeOpts, PrismExtent, PrismOpts, SewOpts, ShellOpts, TessQuality,
     ThruSectionsOpts, UnifyOpts,
 };
 use crate::query::{
@@ -755,6 +755,51 @@ pub trait BrepKernel: Send + Sync {
     /// # Errors
     /// `InvalidInput { what: "parts" }` for a null part; `BackendUnavailable`.
     fn make_compound(&self, parts: &[Shape]) -> KResult<Shape>;
+
+    /// One face over the closed loop formed by the edges of `boundary` (edges, wires or any
+    /// shapes with edges; one operand each, in order; R-S04-9, used by S04 SOL-27), on private
+    /// copies (category C). With [`Continuity::C0`] a planar loop gives an exact planar face;
+    /// otherwise `BRepOffsetAPI_MakeFilling` builds a plate surface through the loop, `G1` / `G2`
+    /// to the face of `support` that holds each edge (the face is found by the edge, so
+    /// `boundary` edges must be sub-shapes of the support shapes; edges no support holds are
+    /// C0). The default has no OCCT backend and fails `BackendUnavailable`.
+    ///
+    /// History (operands in `boundary` order): each boundary edge `Modified` into the patch edge
+    /// along it and `Generated` into the patch face; each vertex `Modified` into the coincident
+    /// patch vertex; anything else `Deleted`. Warns `ToleranceGrown` when the patch is further
+    /// than its tolerance from the boundary.
+    ///
+    /// # Errors
+    /// `InvalidInput { what: "boundary" | "support" }` (no edge, a null shape, a support that is
+    /// not a face of its shape, edges that don't chain into one closed loop);
+    /// `LocalOpFailed { op: "fill_patch" }` when the filling fails (G2 in OCCT 8.0.1);
+    /// `InvalidResult` under the validation policy; `Cancelled`;
+    /// `Occt`.
+    fn fill_patch(
+        &self,
+        boundary: &[Shape],
+        support: &[(Shape, FaceId)],
+        cont: Continuity,
+        ctx: &JobCtx,
+    ) -> KResult<OpResult> {
+        let _ = (boundary, support, cont, ctx);
+        Err(KernelError::BackendUnavailable)
+    }
+
+    /// `s` with the normals of `faces` reversed (R-S04-9, S04 SOL-27), on a private copy
+    /// (category C). A face inside a shell reverses its whole shell, so the shell stays
+    /// consistently oriented; a free face is reversed alone. Faces of solids are refused. The
+    /// default has no OCCT backend and fails `BackendUnavailable`.
+    ///
+    /// History (operand 0): everything `Modified` 1:1, in the same index order.
+    ///
+    /// # Errors
+    /// `InvalidInput { what: "faces" }` (none, out of range, or a face that bounds a solid);
+    /// `InvalidResult` under the validation policy; `Occt`.
+    fn reverse_faces(&self, s: &Shape, faces: &[FaceId]) -> KResult<OpResult> {
+        let _ = (s, faces);
+        Err(KernelError::BackendUnavailable)
+    }
 
     // -- geometry extraction (BREP-17) --
 
@@ -1868,6 +1913,50 @@ impl BrepKernel for OcctKernel {
         heal::check_parts(parts)?;
         let occs: Vec<&Occ> = parts.iter().map(Shape::occ).collect();
         Ok(Shape::from_occ(Occ::compound(&occs)?))
+    }
+
+    fn fill_patch(
+        &self,
+        boundary: &[Shape],
+        support: &[(Shape, FaceId)],
+        cont: Continuity,
+        ctx: &JobCtx,
+    ) -> KResult<OpResult> {
+        backend::require()?;
+        let faces = heal::check_fill_patch(boundary, support)?;
+        ctx.checkpoint()?;
+        let occs: Vec<&Occ> = boundary.iter().map(Shape::occ).collect();
+        let sup: Vec<&Occ> = faces.iter().map(Shape::occ).collect();
+        let code = match cont {
+            Continuity::C0 => 0,
+            Continuity::G1 => 1,
+            Continuity::G2 => 2,
+        };
+        let outcome = Occ::fill_patch(&occs, &sup, code, ctx)?;
+        ctx.checkpoint()?;
+        let (occ, raw) = outcome.map_err(|(status, partial)| {
+            heal::failure("fill_patch", "boundary", status, partial)
+        })?;
+        let shape = Shape::from_occ(occ);
+        self.validate_result("fill_patch", &shape)?;
+        let counts = boundary.iter().map(ops::counts).collect();
+        let history = ops::history_n(&raw, counts);
+        let operands: Vec<&Shape> = boundary.iter().collect();
+        let warnings = boolean::warnings(0.0, &operands, &shape, self.cfg.tolerance.linear);
+        Ok(finished(shape, history, warnings))
+    }
+
+    fn reverse_faces(&self, s: &Shape, faces: &[FaceId]) -> KResult<OpResult> {
+        backend::require()?;
+        heal::check_reverse_faces(s, faces)?;
+        let ids: Vec<u32> = faces.iter().map(|f| f.0).collect();
+        let (occ, raw) = s.occ().reverse_faces(&ids)?.map_err(|(status, partial)| {
+            heal::failure("reverse_faces", "faces", status, partial)
+        })?;
+        let shape = Shape::from_occ(occ);
+        self.validate_result("reverse_faces", &shape)?;
+        let history = ops::history(&raw, ops::counts(s));
+        Ok(finished(shape, history, Vec::new()))
     }
 
     fn plane_section(&self, s: &Shape, plane: &Plane) -> KResult<Vec<geom::CurveSeg>> {

@@ -9,6 +9,7 @@ mod local;
 pub(crate) mod nurbs;
 mod offset;
 mod ops;
+mod patch;
 mod query;
 mod sweep;
 pub(crate) mod xde;

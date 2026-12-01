@@ -16,8 +16,8 @@ use crate::geom;
 use crate::history::{FaceBuild, OpResult, ThinFace};
 use crate::kernel::BrepKernel;
 use crate::opts::{
-    BoolOp, BoolOpts, ChamferSpec, DraftOpts, FilletOpts, FilletSpec, HealOpts, LoftSection,
-    OffsetJoin, PipeOpts, PrismExtent, PrismOpts, SewOpts, ShellOpts, TessQuality,
+    BoolOp, BoolOpts, ChamferSpec, Continuity, DraftOpts, FilletOpts, FilletSpec, HealOpts,
+    LoftSection, OffsetJoin, PipeOpts, PrismExtent, PrismOpts, SewOpts, ShellOpts, TessQuality,
     ThruSectionsOpts, UnifyOpts,
 };
 use crate::query::{
@@ -684,6 +684,44 @@ impl<K: BrepKernel> BrepKernel for RecordingKernel<K> {
             },
             || faces.iter().collect(),
             || self.inner.sew(faces, opts, ctx),
+        )
+    }
+
+    fn fill_patch(
+        &self,
+        boundary: &[Shape],
+        support: &[(Shape, FaceId)],
+        cont: Continuity,
+        ctx: &JobCtx,
+    ) -> KResult<OpResult> {
+        let n = boundary.len();
+        self.guarded(
+            || KernelOp::FillPatch {
+                boundary: refs(0..n),
+                support: (n..)
+                    .zip(support)
+                    .map(|(i, (_, f))| (one(u32::try_from(i).unwrap_or(u32::MAX)), *f))
+                    .collect(),
+                cont,
+            },
+            || {
+                boundary
+                    .iter()
+                    .chain(support.iter().map(|(s, _)| s))
+                    .collect()
+            },
+            || self.inner.fill_patch(boundary, support, cont, ctx),
+        )
+    }
+
+    fn reverse_faces(&self, s: &Shape, faces: &[FaceId]) -> KResult<OpResult> {
+        self.guarded(
+            || KernelOp::ReverseFaces {
+                shape: one(0),
+                faces: faces.to_vec(),
+            },
+            || vec![s],
+            || self.inner.reverse_faces(s, faces),
         )
     }
 

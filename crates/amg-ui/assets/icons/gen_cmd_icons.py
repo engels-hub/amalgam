@@ -337,6 +337,15 @@ icon("solid-web", poly([(3, 3), (21, 3), (21, 21), (3, 21)]), poly([(6, 6), (18,
      poly([(6, 9.5), (18, 9.5), (18, 11), (6, 11)], RES), poly([(6, 13.5), (18, 13.5), (18, 15), (6, 15)], RES),
      poly([(11.25, 6), (12.75, 6), (12.75, 18), (11.25, 18)], RES))
 icon("solid-box", box(3, 9, 12, 12, 6, RES))
+# Surface repair (SOL-27): a sheet with its opening filled, two sheets sewn along a seam, two
+# sheets pulled apart, a sheet with its normal flipped.
+icon("solid-patch", plane(2, 20, 15, 10, 6), plane(7.5, 17.5, 6, 5, 2.5, RES))
+icon("solid-stitch", plane(2, 19, 9, 9, 4, RES), plane(11, 19, 9, 9, 4, RES),
+     P("M10 17l2 1M11 14.5l2 1M12 12l2 1", THIN))
+icon("solid-unstitch", plane(1, 19, 8, 9, 4, RES), plane(14, 19, 8, 9, 4, RES),
+     arrow(11, 14, 8, 14, s=2), arrow(13, 14, 16, 14, s=2))
+icon("solid-reverse-normal", plane(2, 21, 15, 7, 5, RES), arrow(11, 17, 11, 4, s=2.4),
+     P("M15 17v4", DASH), head(15, 17, 15, 22, s=2.2))
 icon("solid-cylinder", cyl(12, 6, 18, 8, 3, RES))
 icon("solid-sphere", circle(12, 12, 9, RES), ellipse(12, 12, 9, 3.2, THIN))
 icon("solid-torus", ellipse(12, 12, 10, 6, RES), ellipse(12, 11.5, 4, 1.8), P("M8 12c0 2 2 3 4 3s4-1 4-3", THIN))

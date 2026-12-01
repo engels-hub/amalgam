@@ -8,8 +8,8 @@ use crate::error::KResult;
 use crate::geom::{self, Curve3, GeomClass};
 use crate::kernel::BrepKernel;
 use crate::opts::{
-    BoolOp, BoolOpts, ChamferSpec, DraftOpts, FilletOpts, FilletSpec, HealOpts, LoftSection,
-    OffsetJoin, PipeOpts, PrismExtent, PrismOpts, SewOpts, ShellOpts, TessQuality,
+    BoolOp, BoolOpts, ChamferSpec, Continuity, DraftOpts, FilletOpts, FilletSpec, HealOpts,
+    LoftSection, OffsetJoin, PipeOpts, PrismExtent, PrismOpts, SewOpts, ShellOpts, TessQuality,
     ThruSectionsOpts, UnifyOpts,
 };
 use crate::shape::{EdgeId, FaceId, Shape, SubKind, SubShape};
@@ -434,6 +434,22 @@ pub enum KernelOp {
         /// Options.
         opts: SewOpts,
     },
+    /// `fill_patch` (R-S04-9).
+    FillPatch {
+        /// The boundary shapes, in order.
+        boundary: Vec<InputRef>,
+        /// Support faces: their shape and face index.
+        support: Vec<(InputRef, FaceId)>,
+        /// Continuity.
+        cont: Continuity,
+    },
+    /// `reverse_faces` (R-S04-9).
+    ReverseFaces {
+        /// Shape.
+        shape: InputRef,
+        /// Faces (by index).
+        faces: Vec<FaceId>,
+    },
     /// `make_solid`.
     MakeSolid {
         /// The shell(s).
@@ -519,6 +535,8 @@ impl KernelOp {
             KernelOp::Heal { .. } => "heal",
             KernelOp::UnifySameDomain { .. } => "unify_same_domain",
             KernelOp::Sew { .. } => "sew",
+            KernelOp::FillPatch { .. } => "fill_patch",
+            KernelOp::ReverseFaces { .. } => "reverse_faces",
             KernelOp::MakeSolid { .. } => "make_solid",
             KernelOp::MakeCompound { .. } => "make_compound",
             KernelOp::Interference { .. } => "interference",
@@ -547,8 +565,16 @@ impl KernelOp {
             | KernelOp::ReplaceFace { shape, .. }
             | KernelOp::OffsetFaces { shape, .. }
             | KernelOp::Heal { shape, .. }
-            | KernelOp::UnifySameDomain { shape, .. } => vec![*shape],
+            | KernelOp::UnifySameDomain { shape, .. }
+            | KernelOp::ReverseFaces { shape, .. } => vec![*shape],
             KernelOp::MakeSolid { shell } => vec![*shell],
+            KernelOp::FillPatch {
+                boundary, support, ..
+            } => boundary
+                .iter()
+                .copied()
+                .chain(support.iter().map(|(s, _)| *s))
+                .collect(),
             KernelOp::Sew { faces: shapes, .. }
             | KernelOp::MakeCompound { parts: shapes }
             | KernelOp::Pipe {
@@ -772,6 +798,18 @@ impl KernelOp {
                 shape(k.unify_same_domain(one(s)?, opts))
             }
             KernelOp::Sew { faces, opts } => shape(k.sew(&many(faces)?, opts, ctx)),
+            KernelOp::FillPatch {
+                boundary,
+                support,
+                cont,
+            } => {
+                let sup = support
+                    .iter()
+                    .map(|(s, f)| one(s).map(|s| (s.clone(), *f)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                shape(k.fill_patch(&many(boundary)?, &sup, *cont, ctx))
+            }
+            KernelOp::ReverseFaces { shape: s, faces } => shape(k.reverse_faces(one(s)?, faces)),
             KernelOp::MakeSolid { shell } => shape(k.make_solid(one(shell)?)),
             KernelOp::MakeCompound { parts } => k.make_compound(&many(parts)?).map(|c| vec![c]),
             KernelOp::Interference { a, b } => k
@@ -1059,6 +1097,15 @@ mod tests {
                     non_manifold: true,
                     make_solid: false,
                 },
+            },
+            KernelOp::FillPatch {
+                boundary: refs(0..2),
+                support: vec![(InputRef(2), FaceId(1))],
+                cont: Continuity::G1,
+            },
+            KernelOp::ReverseFaces {
+                shape: InputRef(0),
+                faces: vec![FaceId(2)],
             },
             KernelOp::MakeSolid { shell: InputRef(1) },
             KernelOp::MakeCompound { parts: refs(0..2) },

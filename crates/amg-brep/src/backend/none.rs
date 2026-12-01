@@ -305,6 +305,19 @@ impl Occ {
         match *self {}
     }
 
+    pub(crate) fn fill_patch(
+        _boundary: &[&Occ],
+        _supports: &[&Occ],
+        _continuity: u8,
+        _ctx: &JobCtx,
+    ) -> KResult<HealOutcome<(Occ, RawHistory)>> {
+        Err(KernelError::BackendUnavailable)
+    }
+
+    pub(crate) fn reverse_faces(&self, _faces: &[u32]) -> KResult<HealOutcome<(Occ, RawHistory)>> {
+        match *self {}
+    }
+
     pub(crate) fn compound(_parts: &[&Occ]) -> KResult<Occ> {
         Err(KernelError::BackendUnavailable)
     }
