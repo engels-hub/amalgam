@@ -203,7 +203,8 @@ pub trait BodyCodec: Send + Sync + Debug {
 }
 
 /// Codec for body geometry: meshes are stored with `amg_mesh::MeshBody::write_binary`
-/// (bit-exact, MESH-16); the other kinds are still stub types and store a tag per kind only.
+/// (bit-exact, MESH-16), implicit bodies with `amg_implicit::SdfGraph::write_binary` (`AMGI`,
+/// same graph hash on read, IMP-11); placeholder solids and Form bodies still store a tag.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StubBodyCodec;
 
@@ -229,7 +230,13 @@ impl BodyCodec for StubBodyCodec {
                     .map_err(|e| BodyCodecError(format!("mesh encode: {e}")))?;
                 out
             }
-            BodyGeom::Implicit(_) => b"stub:implicit".to_vec(),
+            BodyGeom::Implicit(g) => {
+                // Real geometry (IMP-11): the versioned, checksummed `AMGI` encoding.
+                let mut out = Vec::new();
+                g.write_binary(&mut out)
+                    .map_err(|e| BodyCodecError(format!("implicit encode: {e}")))?;
+                out
+            }
             BodyGeom::Form(_) => b"stub:form".to_vec(),
         })
     }
@@ -248,6 +255,12 @@ impl BodyCodec for StubBodyCodec {
                     .map_err(|e| BodyCodecError(format!("mesh decode: {e}")))?;
                 Ok(BodyGeom::Mesh(Arc::clone(body.mesh())))
             }
+            _ if bytes.starts_with(b"AMGI") => {
+                let g = SdfGraph::read_binary(bytes)
+                    .map_err(|e| BodyCodecError(format!("implicit decode: {e}")))?;
+                Ok(BodyGeom::Implicit(Arc::new(g)))
+            }
+            // Legacy tag (before IMP-11): the empty implicit solid.
             b"stub:implicit" => Ok(BodyGeom::Implicit(Arc::new(SdfGraph::default()))),
             b"stub:form" => Ok(BodyGeom::Form(Arc::new(SubdMesh::default()))),
             _ => Err(BodyCodecError("unknown stub geometry tag".to_owned())),

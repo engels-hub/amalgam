@@ -145,6 +145,7 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
             notifier: Some(repaint_notifier(&slot)),
             ..JobSystemConfig::default()
         })?);
+        amg_features::implicit::link();
         amg_features::mesh::link();
         amg_features::sketch::link();
         let registry = UiRegistry::build();

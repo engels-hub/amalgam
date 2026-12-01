@@ -384,6 +384,21 @@ pub struct ImplicitToMeshFeature  { pub body: BodyId, pub cell_size: Expr, pub s
 pub fn mesh_for_export(g: &Arc<SdfGraph>, q: ExportQuality, ctx: &JobCtx) -> Result<Arc<IndexedMesh>, ImplicitFeatureError>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum ExportQuality { Draft, Normal, Fine }
 
+// IMP-11 as built (amg_features::implicit):
+//   pub enum PrimitiveParams { Sphere { radius }, Box { size: [Expr; 3], corner_radius },
+//       Cylinder { radius, height /* full, centred */ }, Capsule { a: [Expr; 3], b: [Expr; 3], radius },
+//       Cone { base_radius, top_radius, height /* base at z = 0 */ }, Torus { major, minor } }
+//       // serde snake_case; all lengths; HalfSpace is not offered (unbounded alone)
+//   pub struct PlacementParams { pub origin: [Expr; 3], pub rotation: [Expr; 3] } // about world X, then Y, then Z
+//   impl PrimitiveParams { pub fn evaluate(&self, ctx: &RecomputeCtx) -> Result<Primitive, FeatureError>; sphere(..), cuboid(..), .. }
+//   impl PlacementParams { pub fn evaluate(&self, ctx: &RecomputeCtx) -> Result<Transform, FeatureError>; at(..), rotated(..) }
+//   pub fn primitive_graph(p: Primitive, xf: &Transform) -> Result<SdfGraph, ImplicitFeatureError>; // no Xform node for the identity
+//   pub fn input_graph(ctx: &RecomputeCtx, body: BodyId) -> Result<Arc<SdfGraph>, FeatureError>;  // implicit only; else UnsupportedInput
+//   pub fn emit(ctx, body: BodyId, mode: OutputMode, input: Option<&Arc<SdfGraph>>, graph: SdfGraph, out: &mut FeatureOutput);
+//       // same hash as `input` → the input allocation is re-emitted (no change event)
+//   pub fn emit_created(ctx, slot: u32, graph: SdfGraph, out: &mut FeatureOutput);
+//   impl From<ImplicitFeatureError> for FeatureError; impl amg_core::Diagnostic for ImplicitFeatureError
+//   amg_implicit: impl Default for SdfGraph (the empty solid; the legacy `stub:implicit` placeholder)
 #[derive(Debug, thiserror::Error)]
 pub enum ImplicitFeatureError {
     #[error(transparent)] Implicit(#[from] amg_implicit::ImplicitError),
@@ -422,7 +437,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 |---|---|---|---|---|---|
 | IMP-03 | Mesh SDF: `MeshSdf` (narrow-band closest point + fast-winding-number sign, clamped to ±band), `closest_group`, `ScalarField` impl | MESH-03 | P0 | Done | On 10 k random points within the band of corpus watertight models, the absolute signed distance equals brute-force closest distance within 1e-9 mm, and the sign equals the exact winding number's for points ≥ 1 mean edge length off the surface. A property test shows the field is 1-Lipschitz (1e-9 slack) and `may_cross` never returns false for a box where 64³ dense sampling finds a crossing. 2 M signed queries on a 1 M-tri mesh (band 2 mm) < 2 s. Results identical across 1/4/16 threads. |
 | IMP-01 | `SdfGraph`: nodes (primitives, similarity transforms, booleans + smooth booleans, offset, shell), `GraphBuilder`, bounds + Lipschitz bound, tape lowering, CPU f64 point/gradient/interval evaluators, `AMGI` binary encoding, blake3 hash, `ScalarField` impl; fidget oracle behind `fidget-bench` | FND-03, MESH-17 | P1 | Done | Primitives match their closed forms within 1e-12 on 10 k points; smooth booleans with blend 0 equal min/max exactly. Interval property test (1 000 random graphs × 100 boxes): every sampled value lies in the box's interval. Finite-difference test: no graph exceeds its Lipschitz bound. Binary round trip is bit-exact and the hash is equal across runs and thread counts. `finish` rejects unbounded graphs and non-uniform scale. With `fidget-bench`, values match fidget within 1e-5 relative on random closed-form graphs. 1 M point evaluations of R1 < 200 ms on 8+ cores. |
-| IMP-11 | Implicit bodies in the timeline: swap `amg-doc` `SdfGraph` stub, body codec arm, `amg-features::implicit` base (input lookup, emit, `ImplicitFeatureError`), `ImplicitPrimitiveFeature` (`implicit.primitive`) | IMP-01, DOC-05, MESH-16 | P1 | Todo | A primitive feature is undoable (undo/redo restores the exact graph hash), parametric (editing a value recomputes it and its dependents only), hits the cache on unchanged inputs and round-trips through serialization. An implicit body survives `.amg` save/load with an equal graph hash. `cargo nextest run -p amg-doc` still passes. |
+| IMP-11 | Implicit bodies in the timeline: swap `amg-doc` `SdfGraph` stub, body codec arm, `amg-features::implicit` base (input lookup, emit, `ImplicitFeatureError`), `ImplicitPrimitiveFeature` (`implicit.primitive`) | IMP-01, DOC-05, MESH-16 | P1 | Review | A primitive feature is undoable (undo/redo restores the exact graph hash), parametric (editing a value recomputes it and its dependents only), hits the cache on unchanged inputs and round-trips through serialization. An implicit body survives `.amg` save/load with an equal graph hash. `cargo nextest run -p amg-doc` still passes. |
 | IMP-02 | GPU evaluator: WGSL tape interpreter, tile/brick interval pruning, f16 brick output (`SdfBricks`), `sample()` with CPU fallback | IMP-01, CMP-02, FND-09 | P1 | Todo | GPU vs CPU: on 200 random graphs × 10 k points, the difference is ≤ 1e-4 mm plus f16 quantisation. Pruning is conservative: against a dense 128³ CPU reference, no cell with a sign change within the band is pruned. R1 at 512³ effective resolution (band 2 cells) samples in < 1 s on the GPU and < 10 s on the CPU fallback. A parameter-only edit creates no new pipeline (`pipelines_created` unchanged). Tests run on WARP in CI. |
 | IMP-12 | Sampled grids: `SampledGrid` (bake, `from_dense`, trilinear value + interval), `Grid` node on CPU and GPU, baked `MeshSdf` for GPU use | IMP-02, IMP-03 | P1 | Todo | A baked corpus mesh SDF at cell h differs from the exact `MeshSdf` by ≤ 0.5 h inside the band. Grid interval evaluation is conservative (property test). Baking a 1 M-tri, 100 mm part at 0.25 mm, band 1 mm < 5 s. A graph with a `Grid` node gives the same `sample()` result on GPU and CPU within the IMP-02 tolerance. |
 | IMP-04 | Dual contouring mesher `to_mesh`: one vertex per MC patch, QEF with mass-point bias clamped to cell, edge refinement on the f64 tape, MESH-02 check with MESH-17 fallback, SI relaxation + count (MESH-19), optional MESH-07 decimation | IMP-02, MESH-02, MESH-07, MESH-17, MESH-19 | P1 | Todo | Fuzz over 1 000 random CSG graphs (including surfaces through grid points and touching the bounds): output always closed, oriented and manifold; MESH-17 fallback used in ≤ 1 % of cases. Primitive corpus has 0 self-intersections. Sphere and torus: Hausdorff to analytic ≤ 0.1 cell. 20 mm box at 0.5 mm cells: edges and corners within 0.01 mm. Box via `MeshSdf` (from a tessellated cube): corners within 0.02 mm. Golden tests (volume, area, bbox, Hausdorff). Output identical across thread counts. |
@@ -701,8 +716,83 @@ Reference cases (generators and data in `amg-implicit` tests and `testdata/`):
   step 4) is not done. (3) `cargo fmt --all` fails on Windows in this worktree with "The
   filename or extension is too long" (os error 206); formatting was checked per package.
 
+### 2026-12-01 - IMP-11 Implicit bodies in the timeline (lane C)
+- **Landed:**
+  - `amg-doc` (S01 Interface changes 2026-12-01): `stub::SdfGraph` → `pub use
+    amg_implicit::SdfGraph`; `StubBodyCodec` stores implicit bodies as `AMGI` bytes
+    (`write_binary`) and decodes them with `read_binary`; `stub:implicit` still decodes (empty
+    solid). Test `crates/amg-doc/tests/implicit_body.rs`.
+  - `amg-implicit`: `impl Default for SdfGraph`, the empty solid (two disjoint unit spheres
+    intersected; field > 0 everywhere, empty bounds; built once, clones share it). Test
+    `default_graph_is_the_empty_solid` in `tests/graph.rs`.
+  - `amg-features::implicit` (new module): `ImplicitFeatureError` (S08 variants, `Diagnostic`,
+    `From` into `FeatureError`: cancelled → `Cancelled`, invalid values / non-uniform scale /
+    unbounded / unsupported input / unresolved face → `InvalidValue` naming the field, the rest
+    → `Kernel`), `input_graph`, `emit` (Replace / NewBody with `OutputMode` from `mesh`;
+    re-emits the input `Arc` when the hash is unchanged), `emit_created`, `primitive_graph`,
+    `PrimitiveParams`, `PlacementParams` and `ImplicitPrimitiveFeature`
+    (`implicit.primitive`, version 1). Tests in `src/implicit/tests.rs` (with a test-only
+    downstream feature `test.implicit_offset` standing in for IMP-08).
+- **Design as built:**
+  - `PrimitiveParams` offers the bounded primitives (sphere, box with corner radius, cylinder,
+    capsule, cone, torus); every value is a length `Expr`. Sphere, box, cylinder and torus are
+    centred on the local origin (box `size` and cylinder `height` are full extents), the cone
+    stands on z = 0, the capsule runs `a`–`b`. Values are checked before the graph is built,
+    so errors name the user's field (`radius`, `size_y`, `corner_radius`, ...).
+  - `PlacementParams { origin, rotation }`: rotation about world X, then Y, then Z, then the
+    translation; an identity placement adds no `Xform` node. Not plane-referenced like the
+    `solid.*` primitives: implicit primitives have no topology to reference, and a plane input
+    would add a dependency for little gain (a later version can add an optional plane).
+  - The primitive has no inputs, so its cache key is its evaluated expressions only; parameter
+    edits re-run it and its dependents (DOC-03 keys).
+- **Evidence** (debug-optimised test build, 16-thread dev machine):
+  - Undo/redo: sphere 10 → 12 mm; undo restores graph hash `h0` exactly, redo `h1`; undo of
+    the add removes the body and redo restores `h0`
+    (`primitive_is_undoable_and_undo_redo_restore_the_exact_graph_hash`).
+  - Parametric + cache: two chains (primitive → offset) × 2. Editing the first sphere's
+    radius parameter (`SetParamExpr` 10 → 20 mm) computes exactly `[a, xa]` and serves
+    `[b, xb]` from the cache; a placement edit does the same; undoing both computes nothing and
+    serves all 4 from the cache; the offset sees the new radius (−21 mm at the centre)
+    (`editing_a_value_recomputes_it_and_its_dependents_only_and_unchanged_inputs_hit_the_cache`).
+    A downstream result with an unchanged hash keeps the input allocation.
+  - Serialization: JSON round trip (value-equal and byte-identical re-serialisation, not
+    `UnknownFeature`) for all 6 shapes with a rotated placement; `placement` defaults when
+    absent.
+  - `.amg`: a history document saved with its cache loads and recomputes nothing (0 features
+    computed), the graph hashes are equal; saved compact it recomputes `[a, xa, b]` to equal
+    hashes. Baked (Direct mode) implicit bodies load with equal hashes, re-save byte-identical
+    archives and evaluate to the same graphs. In `amg-doc`, the codec bytes equal
+    `write_binary`, decode to the same hash and re-encode bit-exact; a flipped byte or a
+    truncated `AMGI` header is a decode error.
+  - Geometry: three placed features (translated sphere; cylinder rotated 90° about X and 30°
+    about Z; box rotated 45° about Z) against closed forms on 10 000 points each: worst
+    1.07e-14 mm. The rotation order is checked on a capsule (X then Z: local +Z → world +X).
+  - `cargo nextest run -p amg-implicit -p amg-doc -p amg-features`: 850 passed, 3 skipped
+    (pre-existing skips), including every pre-existing `amg-doc` test unchanged.
+    `cargo clippy --workspace --all-targets -- -D warnings` and
+    `cargo clippy --workspace -- -D warnings` clean.
+- **Deviations:** `SdfGraph` keeps `Default` (S01 request said it would lose it) so the
+  existing `SdfGraph::default()` callers in amg-ui and amg-features tests compile unchanged; it
+  is the empty solid, which is also what `stub:implicit` decodes to. No golden geometry test:
+  IMP-11 produces fields, not meshes (IMP-04 has the goldens); the closed-form test covers the
+  geometry. `RampParams` and the other `*Params` types are left to the WPs that use them
+  (`amg_implicit::RampCurve` has no serde yet; IMP-16). `cargo fmt --all` still fails on
+  Windows with os error 206 (IMP-01 leftover); `cargo fmt -p <pkg> --check` passes for every
+  workspace package.
+- **Leftovers:** (1) `amg_features::implicit::link()` is not yet called from `amg-app` /
+  `amg-script` next to `mesh::link()` (other lanes' crates; a one-line addition when IMP-13 /
+  the Create panel wires the primitives in). (2) No dialog / UI registration for
+  `implicit.primitive` (IMP-08/IMP-15 with UI-05). (3) `amg_doc::cache::estimate_bytes` does
+  not count implicit graphs (small without mesh payloads; IMP-08 `from_body` may add it).
+  (4) `input_graph` accepts implicit bodies only; IMP-08 adds solid/mesh inputs as `MeshSdf`.
+
 ## Interface changes
 None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01) changed no other lane's code.
+### 2026-12-01: IMP-11 (lane C; amg-doc, additive, recorded in S01 Interface changes)
+- `amg_doc::stub::SdfGraph` is `pub use amg_implicit::SdfGraph`; `StubBodyCodec` writes implicit
+  bodies as `AMGI` (`SdfGraph::write_binary`) and reads them with `read_binary`; the legacy
+  `stub:implicit` tag decodes to `SdfGraph::default()` (the empty solid). Doc comment of
+  `BodyGeom::Implicit` updated. No other `amg-doc` change.
 ### 2026-11-08: from the S14 refinement (lane F, additive; needed by GEN-07)
 - GEN-07 calls `SampledGrid::from_dense` with signed distances in mm (negative inside) on a cubic
   grid (S14 resamples and redistances the density first, `docs/notes/generative-design.md` §8.1).
@@ -710,3 +800,7 @@ None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01) changed no othe
   argument (IMP-12 picks one).
 - GEN-07 builds a graph `Grid ∪_blend MeshSdf(preserves) − (MeshSdf(obstacles) ⊕ offset)` and
   meshes it with `to_mesh` (IMP-04). No other change.
+
+- Coordinator follow-up (2026-12-01): `amg_features::implicit::link()` is now called from
+  `amg-app` (`main.rs`, next to `mesh::link()`) and `amg_script::link()`, one line each, so
+  `implicit.primitive` is registered in the app and in scripts (lane D / scripting code, additive).

@@ -86,9 +86,11 @@ macro_rules! data_stub {
     )*};
 }
 
+/// Implicit (SDF) graph (IMP-11: the real `amg-implicit` type; an implicit body is
+/// `BodyGeom::Implicit(Arc<SdfGraph>)`). `SdfGraph::default()` is the empty solid.
+pub use amg_implicit::SdfGraph;
+
 data_stub! {
-    /// Implicit (SDF) node graph. TODO(IMP-01): replace with `pub use amg_implicit::SdfGraph;`.
-    SdfGraph;
     /// Subdivision control mesh. TODO(FRM-01): replace with `pub use amg_subd::SubdMesh;`.
     SubdMesh;
 }

@@ -2239,3 +2239,17 @@ Small changes in `recompute.rs`; no change to `Dependency`, `design.json` or `EN
   with some local transforms replaced (the drag tool's overlay of the released, rest-applied
   place). No behaviour change.
 - Details: S06 Refinement log 2026-12-01 (ASM-12).
+
+### 2026-12-01 - IMP-11 landed (lane C, additive; requested by the S08 refinement 2026-11-08)
+- `amg_doc::stub::SdfGraph` is now `pub use amg_implicit::SdfGraph` (the TODO(IMP-01) stub is
+  gone; it lost `Eq` and `PartialEq`). Deviation from the 2026-11-08 request: it keeps
+  `Default`, which `amg-implicit` now implements as the empty solid (field > 0 everywhere,
+  empty bounds), so existing callers of `SdfGraph::default()` (amg-doc naming tests, amg-ui
+  and amg-features tests) compile unchanged.
+- `StubBodyCodec` encodes implicit bodies with `SdfGraph::write_binary` (`AMGI`, versioned,
+  checksummed) and decodes `AMGI` bytes with `SdfGraph::read_binary` (same graph hash, bit-exact
+  re-encode). The old `stub:implicit` tag still decodes (to the empty solid), so earlier files
+  load. `design.json` is unchanged, so `FORMAT_VERSION` is unchanged. Test:
+  `crates/amg-doc/tests/implicit_body.rs`.
+- No other change: `cache::estimate_bytes` does not count implicit graphs yet (small without
+  mesh payloads; IMP-08 `implicit.from_body` may add it).

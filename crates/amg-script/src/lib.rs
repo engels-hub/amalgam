@@ -23,6 +23,7 @@ pub fn link() -> Result<(), &'static amg_doc::RegistryError> {
     amg_features::am::link();
     amg_features::assembly::link();
     amg_features::construct::link();
+    amg_features::implicit::link();
     amg_features::io::link();
     amg_features::mesh::link();
     amg_features::sketch::link();

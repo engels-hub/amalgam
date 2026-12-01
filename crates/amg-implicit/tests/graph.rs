@@ -1065,3 +1065,24 @@ fn budget_r1_1m_points() {
         assert!(best < 0.2, "R1 1 M points took {best} s");
     }
 }
+
+/// IMP-11: `SdfGraph::default()` is the empty solid (the `stub:implicit` placeholder).
+#[test]
+fn default_graph_is_the_empty_solid() {
+    let g = SdfGraph::default();
+    assert!(g.bounds().is_empty(), "{:?}", g.bounds());
+    let mut rng = Rng(11);
+    for _ in 0..10_000 {
+        let p = Point3::new(
+            rng.range(-20.0, 20.0),
+            rng.range(-20.0, 20.0),
+            rng.range(-20.0, 20.0),
+        );
+        assert!(g.eval(p) > 0.0, "{p:?}");
+    }
+    // Shared and stable: equal hash, round trip through `AMGI`.
+    assert_eq!(g.hash(), SdfGraph::default().hash());
+    let mut bytes = Vec::new();
+    g.write_binary(&mut bytes).unwrap();
+    assert_eq!(SdfGraph::read_binary(&bytes).unwrap().hash(), g.hash());
+}

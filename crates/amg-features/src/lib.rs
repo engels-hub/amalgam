@@ -6,6 +6,7 @@ pub mod am;
 pub mod assembly;
 pub mod construct;
 pub mod dialog;
+pub mod implicit;
 pub mod inspect;
 pub mod io;
 pub mod mesh;

@@ -286,7 +286,7 @@ pub enum BodyGeom {
     Solid(Shape),
     /// Triangle mesh body (stub until MESH-02).
     Mesh(Arc<IndexedMesh>),
-    /// Implicit body (stub until IMP-01).
+    /// Implicit (SDF) body (IMP-11: `amg_implicit::SdfGraph`).
     Implicit(Arc<SdfGraph>),
     /// SubD form body (stub until FRM-01).
     Form(Arc<SubdMesh>),

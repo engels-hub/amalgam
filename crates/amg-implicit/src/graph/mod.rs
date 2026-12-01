@@ -690,6 +690,37 @@ impl SdfGraph {
     }
 }
 
+/// The empty solid: the intersection of two disjoint unit spheres (field > 0 everywhere,
+/// empty [`bounds`](SdfGraph::bounds)). The placeholder that `amg-doc` decodes the legacy
+/// `stub:implicit` body tag to (IMP-11). Built once; clones share it.
+impl Default for SdfGraph {
+    #[allow(clippy::expect_used, reason = "constant graph, covered by a test")]
+    fn default() -> Self {
+        static EMPTY: std::sync::OnceLock<SdfGraph> = std::sync::OnceLock::new();
+        EMPTY
+            .get_or_init(|| {
+                let mut b = GraphBuilder::new();
+                let build = |b: &mut GraphBuilder| -> ImplicitResult<NodeId> {
+                    let s = b.add(Node::Prim(Primitive::Sphere { r: 1.0 }))?;
+                    let t = b.add(Node::Xform {
+                        child: s,
+                        xf: Similarity::translation(Vec3::new(4.0, 0.0, 0.0)),
+                    })?;
+                    b.add(Node::Bool {
+                        op: BoolOp::Intersection,
+                        a: s,
+                        b: t,
+                        blend: 0.0,
+                    })
+                };
+                build(&mut b)
+                    .and_then(|root| b.finish(root))
+                    .expect("the empty graph is valid and bounded")
+            })
+            .clone()
+    }
+}
+
 impl ScalarField for SdfGraph {
     fn value(&self, p: Point3) -> f64 {
         self.eval(p)
