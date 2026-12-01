@@ -676,7 +676,7 @@ note §5.2 checked by at least one edit-and-resolve test per feature.
 | SOL-10 | Sweep: path (chain), guide rail (none/scale/stretch), guide surface (R-S04-7), distance, taper, twist, orientation | SOL-01, BREP-15, CON-03 | P1 | Done | 1. Circle swept along a line and along an arc within 1e-6 of the analytic volume; along a 3D spline within 0.1 % of the reference. 2. Twist 90° and taper 5° match reference volumes within 1e-4 relative. 3. Guide-rail scale vs stretch give the reference volumes; a guide-surface sweep stays normal to the surface (sampled angle < 0.1°). 4. Distance 0.5 gives half the length (volume within 1e-6). 5. A self-intersecting sweep fails with a clean error. 6. Lateral faces of a multi-edge path have the naming-note names (`Split{self, i, m}` or spine tags). |
 | SOL-11 | Loft feature + dialog (profiles, rails, centerline, end conditions, point mapping) on the S20 loft builder (`robust::loft::build`), not raw `ThruSections`; live correspondence lines from `loft::prepare`; `LoftDiagnostics` in the dialog | SOL-01, KH-08, KH-18, SK-06 | P1 | Done | 1. ≥ 98 % success on the loft corpus (KH-05) driven through `solid.loft` (matches KH-18 Done-when 1). 2. Preview uses `RetryPolicy::interactive()`; correspondence lines come from `prepare` in < 20 ms on corpus median. 3. Warnings (`HighTwist`, `CrossingCorrespondence`) appear as feature warnings. 4. TNP-X4 meets its `expect`. |
 | SOL-12 | Hole: placements (sketch points, on face with two edge distances, at point), types (simple, counterbore, countersink), tap types (simple, clearance, tapped, taper tapped), drill point, extents; ISO metric coarse + fine table (`standards`); cosmetic threads (`cosmetic_threads`) and modeled tapped threads via the BREP-11 helper | SOL-02, BREP-11 | P1 | Todo | 1. Golden cases for every hole type × {simple, clearance, tapped} × {flat, 118°}, on distance, to-object and all extents, within 1e-9 relative (analytic). 2. Holes at 3 sketch points; deleting point 1 keeps the names of the others (TNP-X5 meets its `expect`). 3. The ISO metric table covers ISO 261 M1.6–M64 coarse and fine; the test recomputes D1, D2, d3 from ISO 68-1 within 1e-3 mm and checks tap drills and ISO 273 clearances against the source table. 4. A modeled M6 tapped hole is valid and its minor diameter measures 4.917 ± 1e-3 mm. 5. `cosmetic_threads` lists a tapped hole with its size and length. 6. `clearance` = 0.2 on an M6 clearance hole and a modeled thread enlarges the hole radius / thread diameters by exactly 0.2 mm (measured); a parameter-driven `clearance` recomputes; default 0 reproduces pure ISO values (QUESTIONS #53). |
-| SOL-13 | Rib and web: open sketch curves, thickness and side, depth to next or distance, normal-to-sketch and parallel-to-sketch modes (parallel: lines only), curve ends extended to the body | SOL-18, CON-03 | P1 | Todo | 1. A straight rib between two walls of a U-channel fills to the floor (to next): analytic volume within 1e-9. 2. A curved rib in normal mode, 2 mm thick, matches the reference within 1e-6. 3. A web of 3 crossing lines gives one fused body with the expected face count. 4. Parallel mode with an arc fails with a clear `Invalid` error. |
+| SOL-13 | Rib and web: open sketch curves, thickness and side, depth to next or distance, normal-to-sketch and parallel-to-sketch modes (parallel: lines only), curve ends extended to the body | SOL-18, CON-03 | P1 | Review | 1. A straight rib between two walls of a U-channel fills to the floor (to next): analytic volume within 1e-9. 2. A curved rib in normal mode, 2 mm thick, matches the reference within 1e-6. 3. A web of 3 crossing lines gives one fused body with the expected face count. 4. Parallel mode with an arc fails with a clear `Invalid` error. |
 | SOL-14 | Boundary fill: tools (bodies, planes, faces), cell enumeration (`split` of all tools), cell selection by fingerprint (`CellRef`), `OpTarget`, remove tools | SOL-07 | P1 | Todo | 1. Three intersecting cylinders give the expected cell count; filling the common cell gives the analytic Steinmetz volume within 1e-6. 2. A cell selection survives a 10 % tool dimension edit (fingerprint match, warning only above the naming thresholds). 3. A cell that no longer exists gives a clear error. |
 | SOL-15 | Rule fillet (rule-based edge selection: all edges, between faces/features, rules for concave/convex) | SOL-05 | P2 | Todo | Refine before Phase 5: rule set, its naming (edges re-derived per recompute), and Done-when. |
 | SOL-16 | Derive / insert design as component | DOC-07, ASM-01, SOL-01 | P2 | Todo | Refine before Phase 5: external design reference, update semantics, naming via `BodyNaming::for_import`. |
@@ -2392,6 +2392,102 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
 - **Leftovers.** Emboss on spheres, tori and B-spline faces (`NotYet`); tilted sketches on
   curved faces; a "new body" option (Fusion has none); manipulator drags for the placement.
 
+### 2026-12-01 - SOL-13 rib and web (lane A)
+- **Landed** (`amg_features::solid::rib`): `solid.rib` and `solid.web` v1 with the Interfaces'
+  types (`Rib`, `Web`, `RibDepth`, `RibMode`), `register_tool!` for both, and two dialog
+  registrations (`rib/dialog.rs`, SOLID ▸ CREATE, orders 40 / 41, not pinned, icons
+  `solid-rib` / `solid-web`). Modules: `build` (geometry) and `dialog`.
+- **Behaviour.**
+  - Curves: open sketch curves of one sketch. They are joined where end points meet (1e-6 mm).
+    A node where three or more curves meet ends each chain there (a web junction), so webs may
+    branch. Closed loops and full circles are an `Invalid` error with the curves highlighted.
+    Curves that only cross stay separate chains; all walls are fused into one tool.
+  - Free ends (no other picked curve there) are extended tangentially: a line is lengthened,
+    any other curve gets a tangent line. Junction ends are not extended.
+  - Normal to sketch (rib default; the only web mode): the chain is thickened in the sketch
+    plane with SOL-18's `make_thin_face` (`ThinSide`: side 1 left, side 2 right, centre half
+    each) and swept along the sketch normal.
+  - Parallel to sketch (rib only): the wall face is the chain offset in the plane to one side,
+    swept along the normal by the thickness (side 1 along the normal, side 2 against it, centre
+    half each). Any curve that is not a line is an `Invalid` error ("takes straight lines
+    only") on field `mode`, with the curve highlighted.
+  - Depth: the walls are swept long (`2 · diagonal + depth + 10` mm, ends extended as far),
+    split by the bodies (`BrepKernel::split`), and the pieces that hold a probe point 1e-3 mm
+    inside the rib next to each curve's middle (`classify`) are kept. A kept piece must stay in
+    the box of the bodies, the thickened curves and (Distance) the swept depth, else the rib is
+    open in that direction. To next keeps the closed pieces; Distance sweeps only the depth
+    (a body met earlier still stops it).
+  - Direction: tried first towards the larger part of the bodies' box (normal mode) or to the
+    left of the chains (parallel mode); if the bodies don't close the rib there, the other way.
+    `flip` takes the other direction from the one found, and fails "doesn't end on a body in
+    the flipped direction" when that is open. Neither direction closed: "doesn't end on a body
+    in either direction".
+  - Bodies: `participants`, or every solid body of the context component when empty
+    (`context_reads = Context`; Fusion picks the body by itself). The tool is joined to them
+    (`apply_body_op`, `Join`): the touched body keeps its id.
+  - Naming: the wall faces carry SOL-18's thin-wall names through `name_sweep`
+    (`ThinInner#0` / `ThinOuter#0` from their sketch curve, `ThinEnd#0/1` from the end sketch
+    point, `StartCap#0` / `EndCap#0` from `Profile { sketch, chain curves }`). Faces the bodies
+    leave on the rib are `RibBase#0` from the first chain's cap source. An arc's tangent
+    extension names its faces from the arc.
+  - Dialogs (Fusion's Rib / Web): Curves, Rib direction (rib only: Normal to sketch / Parallel
+    to sketch), Thickness (default 2 mm), Thickness options (Symmetric / One side / Other
+    side), Depth options (To next / Distance), Depth (shown for Distance), Flip direction,
+    Bodies (optional). Preselected sketch curves fill Curves.
+- **Done-when evidence** (`crates/amg-features/tests/solid_rib.rs` + `solid_rib/occt.rs`,
+  16 tests, 10 with OCCT; 2 unit tests in `rib/build.rs`; `crates/amg-ui/tests/solid_rib.rs`,
+  2 tests; 7 goldens `tests/golden/solid/sol13_*.toml`; OCCT 8.0.1):
+  1. Met. U-channel (2400 mm³, inside 16 wide, floor top 10 below the opening), an 8 mm line
+     in the middle of the opening, 2 mm, to next: 2720 mm³ in each side mode (centre rel
+     1.7e-16, side 1 3.3e-16, side 2 1.7e-16), one body with the channel's id, BRepCheck valid.
+     Also: a wall-to-wall line (2720), Distance 4 mm (2528), Distance 25 mm stops at the floor
+     (2720), thickness 3 mm (2880), and flip fails cleanly. A thickness edit keeps the
+     `ThinInner` / `ThinOuter` references `Exact`.
+  2. Met. Arc r 30 about (10, −35) crossing both walls, normal mode, 2 mm centred:
+     2723.92407428 against the closed form 2400 + 10 · ∫(√(31² − u²) − √(29² − u²)) du over
+     |u| ≤ 8 = 2723.92406796 (rel 2.3e-9; Done-when bound 1e-6). A semicircle r 4 whose tangent
+     extensions run to one wall: 2971.32741229 against 2400 + 10 · (2 · 8 · 2 + 8π) (rel < 1e-15).
+  3. Met. Open box 40 × 40 × 12 with a 36 × 36 × 10 pocket (6240 mm³), web of two parallel
+     lines crossed by a third, 2 mm, to next: one body, 8320 mm³ (exact), **36 faces** = outer 5
+     + rim-and-web top 1 + inner walls 10 + floor cells 6 + web sides 14 (golden: 84 edges, 56
+     vertices). A T junction (bar wall to wall, stem from the junction to the far wall): the
+     analytic 7300 mm³ (exact within 1e-9).
+  4. Met. Parallel mode with an arc fails `Invalid` "a rib parallel to the sketch takes
+     straight lines only; use Normal to sketch for arcs and splines", with the arc highlighted.
+     Parallel mode with a line across an L-bracket's inside corner (mid-plane sketch, the line
+     shorter than the gusset): 7500 + 312.5 · 2 = 8125 mm³ (rel ≤ 1.2e-16) for side 1 and
+     centred, the sides checked by point classification; flip fails cleanly.
+- **Other tests.**
+  - Failures: a closed loop, a line along the channel (open ends), zero thickness and no body
+    fail with clear messages.
+  - Dialogs: labels in Fusion's order, no option label equal to a field label, Depth shown
+    only for Distance, defaults from the preselection, round trips of both kinds, field errors.
+  - Data: inputs, `context_reads`, expression dims, `validate`, serde defaults, a web refuses
+    `mode`.
+  - In the app: the Rib command shows its dialog, the preview joins the rib into the channel
+    and OK adds one `solid.rib` (undo label "Rib"). The Web command opens without the direction
+    chooser. Both kinds get their pictogram.
+- **Deviations.**
+  - The direction is found by trying (one extra split when the first direction is open), not
+    stored; `flip` is relative to the found direction, as in Fusion.
+  - Ends at a web junction are not extended (flat ends meeting at the node; a sharp Y can leave
+    a small notch at its centre).
+  - A parallel-mode rib on a polyline with sharp concave corners may fail in
+    `BRepOffsetAPI_MakeOffset` (the in-plane offset is long); single lines and convex chains work.
+  - `cargo fmt --all --check` still fails with os error 206 on this machine (as SOL-11 noted).
+    `cargo fmt -p amg-features -p amg-ui --check` and `rustfmt --check` over every workspace
+    `.rs` file are clean; the only rustfmt error is the existing `#[path]` lookup in
+    `amg-testkit/src/gpu.rs` when run file by file.
+- **Interface changes elsewhere** (additive): S11 `SOLID_RIB` / `SOLID_WEB` icons. No `amg-brep`,
+  `amg-doc` or dependency change.
+- **Leftovers.**
+  - Single sketch curves have no viewport pick target yet (whole sketches only; UI-05, as for
+    SOL-18's thin curves). In the app, curves come from the selection with the sketch as
+    stand-in target; the UI test sets the selection that way.
+  - A depth / direction manipulator (UI-06): `anchors` is empty because the direction is found
+    in compute.
+  - Junction caps for sharp web junctions; occurrence-path (`InContext`) curve picks.
+
 ## Interface changes
 
 ### 2026-11-30: UI-26 (lane D, S11) - additive change in `amg_features::dialog`
@@ -2409,3 +2505,10 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
   types are as specified; `LoftSection::of`, `Loft::through`, `Loft::correspondence`,
   `Loft::compute_classified`, `loft::{loft_policy, warning_message, CENTERLINE_PER_GAP}` and
   `loft::harness::{run_loft, correspondence, LoftRun, LoftRunError}` are new public items.
+
+### 2026-12-01: SOL-13 (lane A) - rib and web
+- New public items in `amg_features::solid` (S04-owned): `rib::{Rib, Web, RibDepth, RibMode}` as
+  in the Interfaces, re-exported from `solid`, plus `Rib::new` and `Web::new` (centred, to next,
+  normal to the sketch). Kinds `solid.rib` / `solid.web` (v1), tool and dialog registrations.
+  No other API changes; the rib reuses the crate-visible `extrude::{fuse_group, compound_of}`
+  and `extrude::sides::{name_sweep, corners, far_along}` unchanged.

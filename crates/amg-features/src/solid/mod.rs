@@ -25,6 +25,7 @@
 //! - [`loft`]: `solid.loft` (SOL-11) on S20's loft builder, and the corpus-harness entry point
 //!   [`loft::harness::run_loft`].
 //! - [`emboss`]: `solid.emboss` (SOL-26).
+//! - [`rib`]: `solid.rib` and `solid.web` (SOL-13).
 //!
 //! Without the `occt` feature every kernel call fails with "geometry kernel is not available
 //! in this build", so solid features compute to a clear `Kernel` error.
@@ -45,6 +46,7 @@ pub mod pattern;
 pub mod primitive;
 pub mod profile;
 pub mod revolve;
+pub mod rib;
 pub mod shell;
 pub mod split;
 pub mod sweep;
@@ -77,6 +79,7 @@ pub use profile::{
     profile_faces, region_source, tag_of, tag_source, to_curve2d,
 };
 pub use revolve::Revolve;
+pub use rib::{Rib, RibDepth, RibMode, Web};
 pub use shell::{BodyFaces, PlannedFace, Shell, ShellDirection, Thicken};
 pub use split::{SplitBody, SplitFace, SplitFaceTool};
 pub use sweep::{RailScaling, Sweep, SweepMode, SweepOrientation};

@@ -367,6 +367,7 @@ command_icons! {
         SOLID_PRESS_PULL = "solid-press-pull",
         SOLID_REPLACE_FACE = "solid-replace-face",
         SOLID_REVOLVE = "solid-revolve",
+        SOLID_RIB = "solid-rib",
         SOLID_SCALE = "solid-scale",
         SOLID_SHELL = "solid-shell",
         SOLID_SPHERE = "solid-sphere",
@@ -375,6 +376,7 @@ command_icons! {
         SOLID_SWEEP = "solid-sweep",
         SOLID_THICKEN = "solid-thicken",
         SOLID_TORUS = "solid-torus",
+        SOLID_WEB = "solid-web",
     }
     /// `sketch`.
     SKETCH_SET {

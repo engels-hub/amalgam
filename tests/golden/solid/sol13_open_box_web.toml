@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol13_open_box_web (S04 SOL-13). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000000001
+
+[metrics]
+volume = 8320.0
+area = 8440.0
+faces = 36
+edges = 84
+vertices = 56
+bbox_min = [0.0, 0.0, -12.0]
+bbox_max = [40.0, 40.0, 0.0]
