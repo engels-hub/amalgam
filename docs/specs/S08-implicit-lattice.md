@@ -254,6 +254,23 @@ impl GpuEvaluator {
 }
 pub fn sample(g: &SdfGraph, req: &SampleRequest, backend: Backend, gpu: Option<&GpuEvaluator>,
               ctx: &JobCtx) -> ImplicitResult<SdfBricks>;
+// IMP-02 as built (amg_implicit::eval; re-exported at the crate root: GpuEvaluator,
+// SampleRequest, SdfBricks, sample):
+// - `GpuEvaluator::new(gpu: &Arc<Gpu>)` (not `&Gpu`: dispatch contexts keep the shared handle);
+//   `GpuEvaluator::{gpu() -> &Arc<Gpu>, supports(&SdfGraph) -> bool,
+//   eval_points(&SdfGraph, &[Point3], &JobCtx) -> ImplicitResult<Vec<f32>>}` (raw f32 values,
+//   used by the GPU-vs-CPU tests and IMP-12). `GPU_SCALAR_REGS = 32`, `GPU_POINT_REGS = 16`.
+// - `SdfBricks::sample` returns mm (stored f16 `d / cell_size` times the cell size); sample
+//   `ijk` (0 ..= dims) is `origin + ijk * cell_size`, `origin` = `req.bounds.min`, dims = the
+//   request in cells rounded up to whole bricks (so `bounds()` can be a little larger than the
+//   request). Values are clamped to `±clamp()` = `±max(band / cell_size, 1)` cells.
+//   Additions: `raw(ijk) -> Option<f32>` (d / cell_size), `point(ijk)`, `origin()`,
+//   `dims() -> [i32; 3]`, `clamp()`, `grid() -> &BrickGrid<f16>` (CMP-02, index space,
+//   `BrickLayout::CORNERS`, Fill0 = outside, Fill1 = inside, canonical order),
+//   `backend()` (`Cpu` or `Gpu`: where it ran). `SdfBricks: Clone + Debug`.
+// - `Backend::Auto` with an evaluator falls back to the CPU for graphs the GPU cannot run
+//   (mesh SDF nodes; tapes over the register files) and on GPU errors other than
+//   cancellation. `Backend::Gpu` reports them (`ImplicitError::Gpu`, `TapeTooLarge(32 | 16)`).
 
 // ───────────── amg_implicit::meshing (IMP-04) ─────────────
 #[derive(Clone, Debug, PartialEq)]
@@ -438,7 +455,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 | IMP-03 | Mesh SDF: `MeshSdf` (narrow-band closest point + fast-winding-number sign, clamped to ±band), `closest_group`, `ScalarField` impl | MESH-03 | P0 | Done | On 10 k random points within the band of corpus watertight models, the absolute signed distance equals brute-force closest distance within 1e-9 mm, and the sign equals the exact winding number's for points ≥ 1 mean edge length off the surface. A property test shows the field is 1-Lipschitz (1e-9 slack) and `may_cross` never returns false for a box where 64³ dense sampling finds a crossing. 2 M signed queries on a 1 M-tri mesh (band 2 mm) < 2 s. Results identical across 1/4/16 threads. |
 | IMP-01 | `SdfGraph`: nodes (primitives, similarity transforms, booleans + smooth booleans, offset, shell), `GraphBuilder`, bounds + Lipschitz bound, tape lowering, CPU f64 point/gradient/interval evaluators, `AMGI` binary encoding, blake3 hash, `ScalarField` impl; fidget oracle behind `fidget-bench` | FND-03, MESH-17 | P1 | Done | Primitives match their closed forms within 1e-12 on 10 k points; smooth booleans with blend 0 equal min/max exactly. Interval property test (1 000 random graphs × 100 boxes): every sampled value lies in the box's interval. Finite-difference test: no graph exceeds its Lipschitz bound. Binary round trip is bit-exact and the hash is equal across runs and thread counts. `finish` rejects unbounded graphs and non-uniform scale. With `fidget-bench`, values match fidget within 1e-5 relative on random closed-form graphs. 1 M point evaluations of R1 < 200 ms on 8+ cores. |
 | IMP-11 | Implicit bodies in the timeline: swap `amg-doc` `SdfGraph` stub, body codec arm, `amg-features::implicit` base (input lookup, emit, `ImplicitFeatureError`), `ImplicitPrimitiveFeature` (`implicit.primitive`) | IMP-01, DOC-05, MESH-16 | P1 | Done | A primitive feature is undoable (undo/redo restores the exact graph hash), parametric (editing a value recomputes it and its dependents only), hits the cache on unchanged inputs and round-trips through serialization. An implicit body survives `.amg` save/load with an equal graph hash. `cargo nextest run -p amg-doc` still passes. |
-| IMP-02 | GPU evaluator: WGSL tape interpreter, tile/brick interval pruning, f16 brick output (`SdfBricks`), `sample()` with CPU fallback | IMP-01, CMP-02, FND-09 | P1 | Todo | GPU vs CPU: on 200 random graphs × 10 k points, the difference is ≤ 1e-4 mm plus f16 quantisation. Pruning is conservative: against a dense 128³ CPU reference, no cell with a sign change within the band is pruned. R1 at 512³ effective resolution (band 2 cells) samples in < 1 s on the GPU and < 10 s on the CPU fallback. A parameter-only edit creates no new pipeline (`pipelines_created` unchanged). Tests run on WARP in CI. |
+| IMP-02 | GPU evaluator: WGSL tape interpreter, tile/brick interval pruning, f16 brick output (`SdfBricks`), `sample()` with CPU fallback | IMP-01, CMP-02, FND-09 | P1 | Review | GPU vs CPU: on 200 random graphs × 10 k points, the difference is ≤ 1e-4 mm plus f16 quantisation. Pruning is conservative: against a dense 128³ CPU reference, no cell with a sign change within the band is pruned. R1 at 512³ effective resolution (band 2 cells) samples in < 1 s on the GPU and < 10 s on the CPU fallback. A parameter-only edit creates no new pipeline (`pipelines_created` unchanged). Tests run on WARP in CI. |
 | IMP-12 | Sampled grids: `SampledGrid` (bake, `from_dense`, trilinear value + interval), `Grid` node on CPU and GPU, baked `MeshSdf` for GPU use | IMP-02, IMP-03 | P1 | Todo | A baked corpus mesh SDF at cell h differs from the exact `MeshSdf` by ≤ 0.5 h inside the band. Grid interval evaluation is conservative (property test). Baking a 1 M-tri, 100 mm part at 0.25 mm, band 1 mm < 5 s. A graph with a `Grid` node gives the same `sample()` result on GPU and CPU within the IMP-02 tolerance. |
 | IMP-04 | Dual contouring mesher `to_mesh`: one vertex per MC patch, QEF with mass-point bias clamped to cell, edge refinement on the f64 tape, MESH-02 check with MESH-17 fallback, SI relaxation + count (MESH-19), optional MESH-07 decimation | IMP-02, MESH-02, MESH-07, MESH-17, MESH-19 | P1 | Todo | Fuzz over 1 000 random CSG graphs (including surfaces through grid points and touching the bounds): output always closed, oriented and manifold; MESH-17 fallback used in ≤ 1 % of cases. Primitive corpus has 0 self-intersections. Sphere and torus: Hausdorff to analytic ≤ 0.1 cell. 20 mm box at 0.5 mm cells: edges and corners within 0.01 mm. Box via `MeshSdf` (from a tessellated cube): corners within 0.02 mm. Golden tests (volume, area, bbox, Hausdorff). Output identical across thread counts. |
 | IMP-05 | Viewport ray-march preview: `RayMarcher` over `SdfBricks` (brick DDA, sphere tracing, bisection, grid normals, S10 lights), `ExternalLayer` output, coarse/fine rebuild; wiring in `amg-ui::implicit` | IMP-02, RND-03, UI-20 | P1 | Todo | R2 at 1920×1080: ray-march pass ≤ 8 ms GPU time on the reference machine. Coarse rebuild after a parameter edit < 300 ms. A WARP golden image (S10 §15 thresholds) of R2 passes. Silhouettes of the ray-march and of the IMP-04 mesh drawn by S10 differ in ≤ 0.5 % of pixels. Never blocks the UI thread (rebuilds are jobs). |
@@ -786,8 +803,94 @@ Reference cases (generators and data in `amg-implicit` tests and `testdata/`):
   not count implicit graphs (small without mesh payloads; IMP-08 `from_body` may add it).
   (4) `input_graph` accepts implicit bodies only; IMP-08 adds solid/mesh inputs as `MeshSdf`.
 
+### 2026-12-01 - IMP-02 GPU evaluator and `sample()` (lane C)
+- **Landed** in `crates/amg-implicit`: `src/eval/mod.rs` (`SampleRequest`, `SdfBricks`,
+  `sample`, the tile → brick → sample pipeline, the CPU engine and the CMP-02 assembly),
+  `src/eval/gpu.rs` (`GpuEvaluator`, the GPU tape rewrite, the GPU engine), the shader
+  `src/eval/sdf_eval.wgsl`, tests `tests/sample.rs` (plus unit tests in `eval`), bench
+  `benches/sample.rs`, test helpers `common::r1_request` and `csg::union_100`. New deps:
+  `amg-compute` (foundation layer, allowed by the layering test) and `bytemuck` (workspace,
+  already listed; its THIRD_PARTY row now names `amg-implicit`). No new third-party crate; no
+  change in another lane's crate. `graph::OpCode::kinds` became `pub(crate)`.
+- **Design as built:**
+  - One plan for both backends: `origin = bounds.min`, dims rounded up to whole 8³ bricks,
+    tiles of 64³ cells (the CMP-02 `TileBox` of `[0, dims)`). Step 1 classifies every tile
+    (cell box clipped to the grid) by interval: `lo > band` outside, `hi < −band` inside, else
+    keep (NaN keeps). Step 2 classifies the bricks of kept tiles in the CMP-02 candidate order
+    (tile root order, then local Morton order). Step 3 samples the 9³ corners of kept bricks.
+    The result is a `BrickGrid<f16>` (`CORNERS`, fills `+clamp` / `−clamp`), with
+    `set_tile_fill` / `set_fill(Fill1)` for inside tiles and bricks, then `canonicalize`.
+  - CPU engine: `SdfGraph::eval_interval` (f64, with the Lipschitz intersection) for the
+    boxes and `eval_batch` per brick (729 points), rayon, chunks of 256 bricks with
+    cancellation and progress. Values are `f16::from_f64(clamp(d / h))`; bit-identical for
+    1/4/16 threads.
+  - GPU: one WGSL module, three entry points / pipelines created in `GpuEvaluator::new`
+    (`classify`, `sample_bricks`, `eval_points`) through `amg_compute::gpu::Kernel`. A graph
+    uploads two buffers: ops as `[code, dst | a << 16, b, param]` and params as f32. The
+    interpreter keeps 32 scalar and 16 point registers in private arrays. Its interval
+    version propagates balls through transforms like the CPU, primitives give `f(c) ± r`, and
+    every op widens by `4e-6 ×` its operand magnitudes (about 32 f32 ulp); the classification
+    band gets `1e-5 · (1 + half extent) + 1e-3 · h` on top. There is no Lipschitz
+    intersection on the GPU.
+  - Rebasing (design note §3.4): coordinates are relative to the request centre. The tape is
+    rewritten in f64 before the f32 conversion: a transform that reads the query point gets
+    `t + M·c`, and a primitive that reads it reads an extra register that a prologue op fills
+    with `q + c`. Which register holds the query point is tracked op by op, because the
+    linear-scan allocator reuses point register 0 once the query point is dead.
+  - Samples: one thread per output word (two corners, `pack2x16float`, even sample in the low
+    half = CMP-02 `F16Packed`), 8 192 bricks per dispatch, up to 4 readbacks in flight. The
+    CPU builds the grid from the downloaded words, so `SdfBricks` is a CPU grid for both
+    backends (IMP-05 uploads it with `GpuBrickGrid::upload`). `GpuBrickGrid::allocate` is not
+    used.
+  - `pipelines_created()` counts the evaluator's pipelines (3). `sample` and `eval_points`
+    create none, so neither a parameter edit nor a new graph compiles a shader.
+- **Evidence** (RTX 5060 Ti on DX12 + FXC, and WARP; 16-thread CPU; optimised test build
+  unless noted):
+  - GPU vs CPU: 200 random IMP-01 property-test graphs × 10 000 points in their bounds. The
+    graphs use every GPU op (sharp and smooth booleans, constant and field-driven offsets and
+    shells, clipped half-spaces, cones, scales); empty-solid graphs are skipped. Worst |Δ| =
+    2.88e-5 mm (RTX), 3.07e-5 mm (WARP); limit 1e-4 mm. `sample()` on 20 of them plus R1 at
+    64 cells: 771 118 common samples, worst |Δ| 2.58e-3 mm, of which at most 4.1e-6 mm is
+    beyond the f16 quantisation of the two values. The GPU never prunes a sample the CPU
+    keeps, and extra GPU bricks carry the CPU's inside/outside sign. A sphere placed 2 300 mm
+    from the origin: worst 1.1e-6 mm (rebasing).
+  - Conservative pruning against a dense CPU reference at 128 cells on the longest axis
+    (band 2 cells), on R1 seeds 1 and 4, a sphere, a thin torus and 12 random graphs (10 of
+    them with a surface), CPU and GPU. Every cell whose 8 corners change sign has all 8
+    corners stored (up to 74 168 such cells per graph). Every pruned corner has the reference
+    sign and `|d| > band`. CPU samples equal `f16(clamp(d / h))` bit for bit.
+  - Budget (release; the `AMG_STRICT_TIMING=1` test and criterion
+    `budget/implicit-*-sample-512-*`): R1 seed 1 at 512³ effective (512 × 496 × 400 cells,
+    band 2 cells, 48 bricks): GPU 1.72 ms, CPU 3.40 ms. R1 seed 1 is nearly empty, so two
+    denser cases are asserted too. R1 seed 24 (the R1 seed with the most surface among seeds
+    1–39; 5 679 bricks): GPU 54.8 ms, CPU 272 ms. `union_100` (100 primitives, unions only;
+    8 675 bricks): GPU 74.8 ms, CPU 374 ms. Limits: 1 s GPU, 10 s CPU.
+  - Parameter edit: sphere r = 10 → 11 → 12.5 mm, then an R1 graph. `pipelines_created()`
+    stays 3, and the sample at `x = r` reads ≈ 0 each time (the edit took effect).
+  - Determinism: CPU grids have equal `content_hash` for 1/4/16 threads; two GPU runs give
+    equal hashes. Mesh SDF graphs: `Gpu` gives `ImplicitError::Gpu`, `Auto` runs on the CPU.
+    A cancelled context gives `Cancelled`; bad requests give `InvalidValue`.
+  - WARP: `AMG_WGPU_BACKEND=warp AMG_REQUIRE_GPU=1 cargo nextest run -p amg-implicit -E
+    'binary(sample)'`: 12/12 pass in 125 s (slowest test 35 s, under CI's 5-minute limit).
+  - `cargo nextest run -p amg-implicit`: 57 passed. `cargo clippy --workspace --all-targets
+    -- -D warnings` and `cargo clippy --workspace -- -D warnings` are clean (with
+    `AMG_VCPKG_INSTALLED` pointing at a Manifold install), and so is `-p amg-implicit
+    --features fidget-bench`. `cargo fmt -p <pkg> --check` passes for every package (`--all`
+    still hits os error 206 on Windows).
+- **Deviations:** `GpuEvaluator::new` takes `&Arc<Gpu>`. `SdfBricks::sample` returns mm.
+  The GPU caps tapes at 32 scalar / 16 point registers and, beyond that, falls back (`Auto`)
+  or errors (`Gpu`) instead of splitting passes (R1 needs 5 and 2; the random graphs fit).
+  Mesh SDF nodes are CPU only until IMP-12 bakes them. No per-tile tape shortening (design
+  note §4 step 4): the budget is met without it. No golden geometry test: IMP-02 produces
+  sampled fields; IMP-04 adds the mesh goldens.
+- **Leftovers:** (1) R1 seed 1 is almost empty (48 bricks at 512³); a denser reference seed
+  would make later budgets (IMP-04/IMP-05) more telling. (2) Buffers are allocated per call
+  (no pool); the budget does not need one. (3) Pass splitting for very large tapes, if a
+  lattice graph ever exceeds the register files (IMP-06). (4) The GPU path downloads the grid;
+  a GPU-resident `SdfBricks` for IMP-05 could skip the round trip.
+
 ## Interface changes
-None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01) changed no other lane's code.
+None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01) and IMP-02 (2026-12-01) changed no other lane's code.
 ### 2026-12-01: IMP-11 (lane C; amg-doc, additive, recorded in S01 Interface changes)
 - `amg_doc::stub::SdfGraph` is `pub use amg_implicit::SdfGraph`; `StubBodyCodec` writes implicit
   bodies as `AMGI` (`SdfGraph::write_binary`) and reads them with `read_binary`; the legacy

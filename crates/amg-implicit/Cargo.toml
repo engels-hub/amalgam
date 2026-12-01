@@ -8,10 +8,12 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+amg-compute.workspace = true
 amg-core.workspace = true
 amg-jobs.workspace = true
 amg-mesh.workspace = true
 blake3.workspace = true
+bytemuck.workspace = true
 rayon.workspace = true
 serde.workspace = true
 thiserror.workspace = true
@@ -36,6 +38,10 @@ harness = false
 
 [[bench]]
 name = "graph_eval"
+harness = false
+
+[[bench]]
+name = "sample"
 harness = false
 
 [lints]

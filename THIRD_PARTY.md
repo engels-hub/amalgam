@@ -74,7 +74,7 @@ Agents update the row to **In use** (with version) when they add the dependency.
 | serde_path_to_error | `.amg` load diagnostics, `amg-doc` (S01) | MIT / Apache-2.0 | no | no | In use (0.1.20) |
 | crossbeam-channel | job results, `amg-jobs` (S00) | MIT / Apache-2.0 | no | no | In use (0.5.17) |
 | parking_lot | locks, `amg-jobs` (S00) | MIT / Apache-2.0 | no | no | In use (0.12.5) |
-| bytemuck | GPU buffer casts, `amg-jobs::gpu` (S00), `amg-compute` (S15); bulk FFI buffer casts, `amg-brep` (S02) | Zlib / MIT / Apache-2.0 | no | no | In use (1.25.2; `amg-jobs::gpu`, feature `gpu`; `amg-compute`) |
+| bytemuck | GPU buffer casts, `amg-jobs::gpu` (S00), `amg-compute` (S15), `amg-implicit` GPU uniforms (S08, IMP-02); bulk FFI buffer casts, `amg-brep` (S02) | Zlib / MIT / Apache-2.0 | no | no | In use (1.25.2; `amg-jobs::gpu`, feature `gpu`; `amg-compute`) |
 | half | f16 samples in GPU grids, `amg-compute` (S15, CMP-07) | MIT / Apache-2.0 | no | no | In use (2.7.1, feature `bytemuck`) |
 | pollster | `Gpu::new_blocking`, `amg-jobs::gpu` (S00) | MIT / Apache-2.0 | no | no | In use (1.0.1; `Gpu::new_blocking` in `amg-jobs::gpu` and the `amg-testkit` GPU probe) |
 | tracing-appender | rolling log files, `amg-jobs::diag` (S00) | MIT | no | no | In use (0.2.5) |

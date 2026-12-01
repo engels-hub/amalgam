@@ -368,11 +368,13 @@ dependencies = [
 name = "amg-implicit"
 version = "0.1.0"
 dependencies = [
+ "amg-compute",
  "amg-core",
  "amg-jobs",
  "amg-mesh",
  "amg-testkit",
  "blake3",
+ "bytemuck",
  "criterion 0.8.2",
  "fidget",
  "proptest",

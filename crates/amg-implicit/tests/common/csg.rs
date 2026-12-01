@@ -286,3 +286,44 @@ pub fn r1(seed: u64) -> SdfGraph {
         },
     )
 }
+
+/// IMP-02 stress case next to R1: 100 primitives in a 100 mm box joined by unions only (half
+/// of them smooth), so the surface is far larger than R1's (whose differences and
+/// intersections leave little solid).
+#[allow(
+    clippy::expect_used,
+    reason = "generated graphs are bounded by construction"
+)]
+pub fn union_100(seed: u64) -> SdfGraph {
+    let o = CsgOpts {
+        prims: 100,
+        extent: 100.0,
+        smooth: true,
+        modifiers: false,
+        fields: false,
+        all_prims: true,
+        half_spaces: false,
+        scale: false,
+    };
+    let mut rng = Rng(seed);
+    let mut b = GraphBuilder::new();
+    let mut acc = leaf(&mut b, &mut rng, &o);
+    for _ in 1..o.prims {
+        let n = leaf(&mut b, &mut rng, &o);
+        let blend = if rng.f() < 0.5 {
+            rng.range(0.4, 4.0)
+        } else {
+            0.0
+        };
+        acc = add(
+            &mut b,
+            Node::Bool {
+                op: BoolOp::Union,
+                a: acc,
+                b: n,
+                blend,
+            },
+        );
+    }
+    b.finish(acc).expect("bounded generated graph")
+}

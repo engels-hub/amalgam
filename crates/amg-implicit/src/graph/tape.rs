@@ -469,7 +469,7 @@ struct VInst {
 
 impl OpCode {
     /// (dst is a point, a is a point, uses b).
-    fn kinds(self) -> (bool, bool, bool) {
+    pub(crate) fn kinds(self) -> (bool, bool, bool) {
         use OpCode::*;
         match self {
             Xform => (true, true, false),

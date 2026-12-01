@@ -10,6 +10,9 @@
 //!   [`amg_mesh::iso::ScalarField`].
 //! - [`sdf::MeshSdf`] (IMP-03): exact narrow-band signed distance to a triangle mesh, an
 //!   [`amg_mesh::iso::ScalarField`].
+//! - [`eval`] (IMP-02): [`sample`] of a graph into sparse f16 bricks ([`SdfBricks`], CMP-02
+//!   storage) with tile/brick interval pruning, on the GPU ([`GpuEvaluator`], one WGSL tape
+//!   interpreter) or the CPU.
 //!
 //! With the `fidget-bench` feature, `tests/fidget_oracle.rs` and `benches/graph_eval.rs`
 //! compare the evaluator with [fidget](https://github.com/mkeeter/fidget) (dev only).
@@ -17,12 +20,14 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(missing_docs)]
 
+pub mod eval;
 pub mod graph;
 pub mod interval;
 pub mod sdf;
 
 use amg_core::{Diagnostic, Severity};
 
+pub use eval::{GpuEvaluator, SampleRequest, SdfBricks, sample};
 pub use graph::{
     GraphBuilder, GraphHash, Node, NodeId, Primitive, Ramp, RampCurve, Scalar, SdfGraph, Similarity,
 };

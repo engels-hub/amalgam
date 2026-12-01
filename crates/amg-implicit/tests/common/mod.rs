@@ -8,7 +8,8 @@ pub mod fidget_tree;
 
 use std::sync::Arc;
 
-use amg_core::{Aabb3, Point3};
+use amg_core::{Aabb3, Point3, Vec3};
+use amg_implicit::{SampleRequest, SdfGraph};
 use amg_jobs::JobCtx;
 use amg_mesh::corpus::bench::{BenchSize, benchmark_sphere};
 use amg_mesh::{BvhOpts, FaceId, IndexedMesh, MeshSpatial};
@@ -102,4 +103,18 @@ pub fn mean_edge(m: &IndexedMesh) -> f64 {
         }
     }
     sum / (3.0 * m.face_count().max(1) as f64)
+}
+
+/// The IMP-02 request for `g` at `res` cells along the longest side of its bounds (grown by
+/// 2 %), band 2 cells: "R1 at 512³ effective resolution" is `r1_request(&r1(1), 512)`.
+pub fn r1_request(g: &SdfGraph, res: u32) -> SampleRequest {
+    let b = g.bounds();
+    let pad = b.size().max_element() * 0.01;
+    let bounds = Aabb3::new(b.min - Vec3::splat(pad), b.max + Vec3::splat(pad));
+    let h = bounds.size().max_element() / f64::from(res);
+    SampleRequest {
+        bounds,
+        cell_size: h,
+        band: 2.0 * h,
+    }
 }
