@@ -939,7 +939,7 @@ All lane D. Phases are proposals (roadmap not edited here; see the Refinement lo
 | UI-16 | Sketch modify tools: trim, extend, break, fillet, chamfer, offset, mirror, rect/circ pattern, move/copy/rotate/scale; **sketch tutorial acceptance script** | UI-13, UI-14, SK-07, SK-16, SK-17, SK-18 | P0 | Done (by-hand tutorial check pending owner) | 1. One kittest per tool matching the S03 edit op's fixture outcome. 2. The scripted "Fusion sketch basics" scenario passes: a bracket profile with outer rectangle, filleted corners, two concentric hole pairs, a slot, mirror about a centreline and dimensions driven by 3 user parameters reaches **DOF 0**, with all entities `Full`, 6 profiles (plate with holes, 4 hole discs, slot; SK-06 makes each inner loop its own profile) and the expected areas within 1e-9 relative. Changing a parameter keeps DOF 0. ≤ 60 scripted UI actions; script in `crates/amg-ui/tests/sketch_tutorial.rs`. |
 | UI-17 | Project / include / intersect tool: pick edges, faces or bodies → `ProjectionLink`s, locked projected entities in the "locked" colour, refresh on upstream edits | UI-09, SK-09 | P0 | Done | 1. Kittest: project the edges of an extruded box face into a sketch, dimension to them, edit the extrude → the projected edges and dependent geometry move. 2. Projected entities cannot be dragged. |
 | UI-11 | Preferences: `prefs.toml` (versioned, unknown keys kept), pages (general, navigation presets SolidWorks/Blender/custom, shortcuts editor with conflicts, graphics), module pages | UI-02, UI-03 | P1 | Todo | 1. Every preference round-trips through `prefs.toml`, and an unknown module key survives a save. 2. Switching to the Blender preset makes middle-drag orbit and Shift+middle pan (kittest on camera deltas). 3. Assigning an in-use shortcut shows the conflict and keeps the old binding until confirmed. |
-| UI-18 | Advanced sketch tools: spline (fit/control), conic, text, insert DXF/SVG, canvas image, intersection curve, project to surface | UI-13, SK-08, SK-10, SK-11 | P1 | Todo | 1. One kittest per tool on the S03 fixtures. 2. A text block "AgB" creates 3 outer + 4 hole profiles. 3. DXF insert of a sample file shows the expected entity count. |
+| UI-18 | Advanced sketch tools: spline (fit/control), conic, text, insert DXF/SVG, canvas image, intersection curve, project to surface | UI-13, SK-08, SK-10, SK-11 | P1 | Review (Canvas waits for IO-10, Project to Surface for S03; visual check pending owner) | 1. One kittest per tool on the S03 fixtures. 2. A text block "AgB" creates 3 outer + 4 hole profiles. 3. DXF insert of a sample file shows the expected entity count. |
 | UI-24 | Descriptive command icons (owner 2026-11-29): replace the generic and repeated icons with custom ones, one per command, that show what the button does (Fusion-style pictograms: the operation's result on a small sample shape), same style, both themes; register through UI-23's `Registrar::icon` | UI-23 | P1 | Done | 1. No two commands in any toolbar, menu or context menu share an icon; a test over the registry fails on duplicates and on commands without their own icon. 2. Each icon reads at 16, 24 and 32 px in both themes (owner visual check). 3. Hover text keeps the command name. |
 | UI-25 | Hit-target size (a11y, owner 2026-11-29): every clickable target (buttons, toggles, combo boxes, tree rows, eye icons, tabs) is at least 24 px tall at 100 % scale (WCAG 2.2 target size, minimum), through the shared theme (`spacing.interact_size`, button padding) rather than per-call fixes | UI-02 | P1 | Done | 1. A UI test walks every panel, toolbar, dialog and the browser at 100 % scale and finds no clickable widget smaller than 24 × 24 px. 2. Layouts do not clip at 1280 × 720. |
 | UI-26 | Drag-to-change number fields (owner 2026-11-29): every numeric and expression input can be scrubbed by dragging on it (value changes with horizontal drag; Shift fine, Ctrl coarse; units and limits respected), while clicking still edits the text and expressions stay editable | UI-05 | P1 | Done | 1. Every numeric field in the dialog framework (UI-05) and the hand-built dialogs supports drag; a test drags each kind (length, angle, count, ratio) and checks the value, step and clamping. 2. A field holding an expression (`d1 * 2`) asks before a drag replaces it with a number. 3. Undo records one step per drag. |
@@ -2890,6 +2890,41 @@ profile). Done-when 2 now says so; the UI-16 tutorial test already checks all 6 
 
 *Gates:* `cargo fmt --check` for every crate (`--all` hits os error 206); `cargo clippy --workspace --all-targets -- -D warnings` (with `AMG_VCPKG_INSTALLED`) and `-p amg-ui`; `cargo nextest run -p amg-ui`: 503 passed, 2 skipped.
 
+### 2026-12-01 - UI-18 advanced sketch tools (lane D; status Review)
+
+*Landed in `amg-ui::sketch`: new modules `sketch/{curves,text,insert}.rs`, small changes in `sketch.rs`, `sketch/project.rs`, `design.rs` (the SKETCH tab's Insert group) and `icons.rs`, 9 new command pictograms (`gen_cmd_icons.py`), and `tests/sketch_advanced.rs`. No change in `amg-sketch`, `amg-features`, `amg-io` or `amg-doc`; no new dependency.*
+- **Fit Point Spline / Control Point Spline / Conic Curve** (`CurveKind`, one `CurveTool`; SKETCH ▸ Create dropdown, S-key search). Splines: each click adds a fit point / pole, Enter finishes, Backspace drops the last pick, clicking the first point again closes the spline (its ends get a `Coincident`). Control Point Spline has Fusion's Degree 3 / 5 choice in the tool dialog (fewer poles lower the degree to `poles - 1`) and draws its control polygon dashed. Conic: start, end, apex; Rho (default 0.5) in the tool dialog; the tangent lines to the apex are drawn dashed. Every pick is inferred like UI-13 (snaps, alignments, grid; Ctrl suppresses), and a snapped pick's constraint goes through the SK-04 check. The preview is the committed curve with the cursor as the next point. One undo entry per curve, the tool stays active.
+- **Text** (`TextTool`, SK-10). Click where the first baseline starts, or with *Along path* click the curve; the dialog (`DialogFrame`, OK / Cancel) has the text (multi-line), font family, height and angle (expressions), Bold / Italic and Flip for path text; the outline is previewed live; OK or Enter commits one undo entry "Text" and closes the tool. Fonts: the platform font folders are scanned in a job by file name (`name-Bold`, `nameBd`, `nameZ`, ... are styles of `name`; Arial is the default when present), and the chosen family is read and parsed in a job; `text::set_font_dirs` replaces the folders.
+- **Insert DXF / Insert SVG** (`InsertKind`, one `InsertTool`; new SKETCH ▸ Insert group). The tool opens the file dialog; a job reads the file and imports it into a scratch sketch for the summary ("N curves · W × H mm · where the units came from") and the preview. Units (from the file, or mm / cm / m / in / ft) and Scale re-run the scratch import; a click in the view moves the file origin. OK (or Enter) imports into the sketch: one undo entry "Insert DXF" / "Insert SVG", SK-11 defaults (endpoint merge with `Coincident`, hidden DXF layers as construction).
+- **Intersection Curve** (`ProjectKind::IntersectionCurve`, Create dropdown): like UI-17's Intersect, but it picks only faces and whole bodies and always adds an SK-09 `IntersectionCurve` link (locked, refreshed at recompute, one undo entry per pick).
+- **Canvas** (SKETCH ▸ Insert) and **Project to Surface** (Create) are registered (toolbar, S-key search, own icons) and **disabled** with the reason as tooltip: Canvas needs S12 IO-10's `io.canvas` record (IO-10 is Todo), Project to Surface needs curves on surfaces in sketches, which S03 does not have (SK-09 has no such mode, `SketchFeature` no 3D curves).
+- **Icons:** `sketch-spline-fit`, `sketch-spline-control`, `sketch-conic`, `sketch-text`, `sketch-insert-dxf`, `sketch-insert-svg`, `sketch-canvas`, `sketch-intersection-curve`, `sketch-project-to-surface` (generator run; every other generated icon came out byte-identical; the hand-made `mesh-wall-thickness.svg`, which the generator does not know, was restored).
+
+*Evidence (`tests/sketch_advanced.rs`, 13 default-build tests + 1 `occt` test; unit tests in `sketch::{curves,insert,project,text}`):*
+1. One kittest per tool on the S03 fixtures:
+   - `fit_point_spline_matches_the_sketch_output`, `control_point_spline_matches_the_sketch_output` (degree 3 on 4 poles and degree 5 on 6), `conic_matches_the_sketch_output` (rho 0.5 and 0.3 from the dialog): entities, parameters (1e-3 mm, f32 screen rays), constraints equal `Sketch::{add_spline_fit, add_spline, add_conic}` on the sketch as it was; one undo entry labelled with the tool. `fit_point_spline_closes_on_its_first_point` (closing `Coincident`, 1 profile), `spline_end_snaps_to_existing_geometry`, `esc_mid_curve_leaves_the_sketch_unchanged` (all three tools: same sketch JSON and undo depth).
+   - Text: `text_agb_gives_three_outer_profiles_with_four_holes` (fonts: `amg-sketch/tests/fixtures/fonts`, Noto Sans subsets): the committed sketch equals `TextBlock::create` with the same spec and anchor, anchor and direction locked, outline `Imported`; `text_along_a_circle_and_cancel` (path text on a circle, Cancel leaves the sketch unchanged).
+   - Insert: `insert_dxf_shows_and_inserts_the_expected_entity_count`, `insert_svg_in_inches_and_with_a_unit_override` (`rounded_rect_inch.svg`: 8 curves, 50.8 × 30.48 mm, mm override with scale 2 rescales the preview, 1 profile), `insert_cancelled_in_the_file_dialog_or_the_tool_dialog_changes_nothing`.
+   - Intersection Curve: `occt::intersection_curve_of_the_top_face_with_the_sketch_plane` (`--features occt`): a 40 × 20 × 30 box centred on the XZ sketch plane; a click on its top face picks the body (the filter takes faces and bodies; the body wins) and adds its section: 4 locked lines, the 40 × 30 rectangle (perimeter 140.000000000 mm), with an `IntersectionCurve` link, one undo entry "Intersection Curve".
+   - Canvas / Project to Surface: `canvas_and_project_to_surface_are_disabled_with_the_reason` (running them changes nothing; the menu item is disabled; the tooltip shows the reason). `every_tool_is_in_the_toolbar_and_the_s_key_search`.
+2. "AgB" at 10 mm: 7 profiles, 3 of them outer with 4 holes in total (A 1, g 1, B 2), and the 4 counters; `TextBlock::regions` gives 3 solid / 4 counters; DOF stays 0. Measured: 74 curves, 119 points, net solid area 97.654143357 mm² (the SK-10 value).
+3. `rect_hole_r12.dxf`: the dialog shows "8 curves · 220.00 × 60.00 mm" before OK; OK inserts 8 `Imported` curves (5 PART, 3 TRI; 7 ends merged), moved by the clicked origin (bbox min at (10, 20) + offset within 1e-9; measured (15.0000086, 17.0000005) for a click at (5, -3)), 3 profiles.
+
+*Gates:* `cargo fmt -p <crate> --check` for every crate (`--all` hits os error 206 here); `cargo clippy --workspace --all-targets -- -D warnings` and `cargo clippy --workspace -- -D warnings` (with `AMG_VCPKG_INSTALLED`), `cargo clippy -p amg-ui --all-targets --features testing[,occt] -- -D warnings`: clean. `cargo nextest run -p amg-ui --features testing`: 547 passed, 2 skipped. With `--features testing,occt`: 568 passed, 1 failed, 2 skipped; the failure is `mesh_thickness::wall_thickness_overlay_with_legend_reaches_the_scene` (lane C, untouched), which passes when its binary runs alone (4/4), so it is load-timing, not UI-18. Existing tests and the shell snapshots are unchanged.
+
+*Deviations:*
+- **Text is stored as its outline.** `SketchFeature` has no text-block record (SK-10 leaves it to the document layer), so the block cannot be edited after OK; its anchor and direction points are locked as well, so the text adds no DOF and cannot drift from its outline. Request to S03 under Interface changes.
+- **Canvas and Project to Surface are disabled placeholders** (see above); nothing is stored for them.
+- The Insert commit parses the in-memory file a second time on the UI thread inside the session edit (milliseconds for sketch-sized files); reading the file and the preview import run in a job.
+- Font families are grouped by file name, not by the fonts' name tables (reading every system font to group them would read hundreds of MB); the loaded family's faces are parsed properly.
+- Insert DXF / SVG sit in a new SKETCH ▸ Insert group (Fusion has them under INSERT, which in sketch mode acts on the open sketch).
+
+*Leftovers:*
+- Owner check in `cargo app` (tested headless only): draw both splines and a conic, add text (system fonts, Bold / Italic, along a path), insert a DXF and an SVG, Intersection Curve on a body; check previews, dialogs and the 9 icons.
+- Text editing after creation, text alignment / kerning (SK-10 leftovers), a real font picker with family names.
+- Spline tangent handles and Fusion's fit-spline curvature handles; rho and weight dimensions (S03 leftover).
+- Canvas (with IO-10), Project to Surface (with S03 support).
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -3546,3 +3581,26 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
   `solid-boundary-fill` entry in `assets/icons/gen_cmd_icons.py` (run into a temporary
   directory; every other generated icon came out byte-identical, so only the new file was
   copied).
+
+### 2026-12-01: UI-18 (lane D)
+- No change outside `amg-ui`; no new third-party dependency. S03 is used through its public API
+  only: `Sketch::{add_spline_fit, add_spline, add_conic}`, `amg_sketch::text::{TextBlock, TextSpec,
+  Placement, FontSet, Font}`, `amg_sketch::import::{import_dxf, import_svg, ImportOptions,
+  ImportReport}`; SK-09 (`amg-features::sketch`) through `ProjectionMode::IntersectionCurve`.
+- Framework (lane D, additive): the SKETCH tab gains the toolbar group `design.sketch.insert`
+  ("Insert", between Constraints and Finish Sketch).
+- Additive `amg-ui` API: `sketch::{curves, text, insert}` (`CurveKind`, `CurveOptions`,
+  `CurveTool`, `TextTool`, `TextForm`, `TextAt`, `text::{set_font_dirs, font_dirs,
+  discover_fonts, load_family, FontFamily, TEXT_DEF}`, `InsertKind`, `InsertTool`,
+  `InsertSummary`, `insert::{CANVAS_DEF, CANVAS_PENDING, import_bytes}`),
+  `ProjectKind::IntersectionCurve`, `project::{PROJECT_TO_SURFACE_DEF,
+  PROJECT_TO_SURFACE_PENDING}`, 9 `icons::cmd::SKETCH_*` pictograms (`gen_cmd_icons.py`).
+- Requests (not implemented):
+  - **S03 / SK-19:** a text-block record in `SketchFeature` (the `Vec<TextBlock>` and the font
+    name SK-10 leaves to the document layer, with `TextBlock::update` after each solve), so text
+    can be edited, moved and dimensioned after creation. Until then the UI stores the outline
+    with locked anchor and direction points.
+  - **S03:** curves on surfaces (or 3D sketch curves in a 2D sketch) and a projection mode for
+    them, for Project to Surface.
+  - **S12 / IO-10:** the `io.canvas` record and its insert / calibrate UI; when it lands, connect
+    `sketch.canvas` (now disabled with `CANVAS_PENDING`) to it.

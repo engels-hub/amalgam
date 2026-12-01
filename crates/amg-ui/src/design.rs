@@ -87,6 +87,7 @@ pub fn register(r: &mut Registrar<'_>) {
                 ("design.sketch.create", "Create"),
                 ("design.sketch.modify", "Modify"),
                 ("design.sketch.constraints", "Constraints"),
+                ("design.sketch.insert", "Insert"),
                 ("design.sketch.finish", "Finish Sketch"),
             ],
         ),

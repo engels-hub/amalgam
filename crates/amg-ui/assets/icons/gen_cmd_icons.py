@@ -454,6 +454,26 @@ icon("sketch-constraint-perpendicular", line(4, 20, 21, 20), line(4, 20, 4, 3), 
 icon("sketch-constraint-symmetric", line(12, 2, 12, 22, 'stroke-dasharray="4 2 1 2"'), dot(5, 9, 2), dot(19, 9, 2),
      line(5, 9, 19, 9, DASH), poly([(3, 18), (8, 15), (8, 21)], RES), poly([(21, 18), (16, 15), (16, 21)], RES))
 icon("sketch-constraint-tangent", circle(10, 13, 7), line(2, 6, 22, 6), dot(10, 6, 1.8))
+# UI-18 advanced sketch tools.
+icon("sketch-spline-fit", P("M3 18C6 6 10 6 12 12S18 18 21 6"), dot(3, 18, 1.8), dot(8.5, 8.6, 1.8), dot(12, 12, 1.8),
+     dot(15.5, 15.4, 1.8), dot(21, 6, 1.8))
+icon("sketch-spline-control", poly([(3, 19), (7, 5), (16, 19), (21, 5)], DASH, close=False),
+     P("M3 19C5.5 10 9 9 11.5 12S18 14 21 5"),
+     *[poly([(x - 1.4, y - 1.4), (x + 1.4, y - 1.4), (x + 1.4, y + 1.4), (x - 1.4, y + 1.4)], RES)
+       for x, y in [(3, 19), (7, 5), (16, 19), (21, 5)]])
+icon("sketch-conic", line(3, 20, 12, 4, DASH), line(12, 4, 21, 20, DASH), P("M3 20Q12 4 21 20", 'stroke-width="2"'),
+     dot(3, 20, 1.8), dot(21, 20, 1.8), dot(12, 4, 1.6))
+icon("sketch-text", P("M4 20L9.5 5h1L16 20M6.2 14.5h7.6"), P("M15 9h6M18 9v11", THIN), line(2, 21.5, 22, 21.5, DASH),
+     dot(4, 20, 1.6))
+icon("sketch-insert-dxf", page(3, 2, 13, 18), line(6, 15, 12, 9), circle(11, 15, 2.2), arrow(21, 12, 21, 22, s=2),
+     line(17, 22, 22, 22))
+icon("sketch-insert-svg", page(3, 2, 13, 18), P("M6 16C6 9 13 15 13 8"), line(13, 8, 13, 5.5, THIN), dot(13, 5.5, 1.1),
+     arrow(21, 12, 21, 22, s=2), line(17, 22, 22, 22))
+icon("sketch-canvas", poly([(3, 4), (21, 4), (21, 20), (3, 20)]), P("M3 17l5-6 4 4 3-3 6 6", RES), circle(16, 8.5, 1.8))
+icon("sketch-intersection-curve", circle(12, 10, 7.5), plane(2, 18, 16, 5, 5, RES),
+     P("M4.6 12a7.5 2.4 0 0 0 14.8 0", 'stroke-width="2.5"'))
+icon("sketch-project-to-surface", P("M2 18c6-5 14-5 20 0", RES), P("M7 15.6c3-1.5 7-1.5 10 0", 'stroke-width="2.5"'),
+     P("M7 4h10", DASH), arrow(7, 4, 7, 13, s=1.8), arrow(17, 4, 17, 13, s=1.8))
 
 os.makedirs(OUT, exist_ok=True)
 for old in os.listdir(OUT):

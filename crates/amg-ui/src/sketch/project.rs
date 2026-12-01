@@ -8,6 +8,12 @@
 //! | Project (`P`) | B-rep edges, faces (all their edges) and vertices, construction points | `Project` |
 //! | Include | the same, lying in the sketch plane | `Include` |
 //! | Intersect | edges, vertices and construction axes → points; faces and bodies → their section curves | `Intersect` / `IntersectionCurve` |
+//! | Intersection Curve (UI-18) | faces and bodies only → their section curves with the sketch plane | `IntersectionCurve` |
+//!
+//! **Project to Surface** (UI-18, [`PROJECT_TO_SURFACE_DEF`]) wraps sketch curves onto a model
+//! face. Its result is a curve on a surface, which the planar S03 sketch cannot hold (SK-09 has
+//! no such mode and `SketchFeature` no 3D curves), so the command is registered and disabled
+//! with that reason until S03 provides it.
 //!
 //! A pick (or a model selection made before the tool started) is resolved to its persistent
 //! reference (`SelItem`), then `amg_features::sketch::project_reference` computes its geometry in
@@ -53,7 +59,24 @@ pub enum ProjectKind {
     Include,
     /// Intersect edges, faces and bodies with the sketch plane.
     Intersect,
+    /// Section curves of faces and bodies with the sketch plane (UI-18).
+    IntersectionCurve,
 }
+
+/// Project to Surface (UI-18): registered, disabled until S03 can hold curves on surfaces.
+pub const PROJECT_TO_SURFACE_DEF: &ToolDef = &ToolDef {
+    id: CmdId("sketch.project_to_surface"),
+    label: "Project to Surface",
+    tooltip: "Wrap or project sketch curves onto model faces",
+    icon: crate::icons::cmd::SKETCH_PROJECT_TO_SURFACE,
+    keywords: &["sketch", "project", "surface", "wrap", "face", "curve"],
+    shortcut: None,
+    pinned: false,
+};
+
+/// Why Project to Surface is disabled.
+pub const PROJECT_TO_SURFACE_PENDING: &str =
+    "Project to Surface needs curves on surfaces in sketches (S03), not built yet";
 
 /// The Project icon (vendored by the UI-23 set).
 const PROJECT_ICON: IconId = IconId("arrow-bar-to-down");
@@ -64,10 +87,11 @@ const INTERSECT_ICON: IconId = IconId("section");
 
 impl ProjectKind {
     /// Every tool, in toolbar order (Fusion's Create ▸ Project / Include menu).
-    pub const ALL: [ProjectKind; 3] = [
+    pub const ALL: [ProjectKind; 4] = [
         ProjectKind::Project,
         ProjectKind::Include,
         ProjectKind::Intersect,
+        ProjectKind::IntersectionCurve,
     ];
 
     /// The command data. Project has Fusion's `P`.
@@ -110,6 +134,22 @@ impl ProjectKind {
                 shortcut: None,
                 pinned: false,
             },
+            ProjectKind::IntersectionCurve => &ToolDef {
+                id: CmdId("sketch.intersection_curve"),
+                label: "Intersection Curve",
+                tooltip: "Create the curves where faces or bodies cut the sketch plane, as                           locked geometry that follows its source",
+                icon: crate::icons::cmd::SKETCH_INTERSECTION_CURVE,
+                keywords: &[
+                    "sketch",
+                    "intersection",
+                    "curve",
+                    "section",
+                    "face",
+                    "surface",
+                ],
+                shortcut: None,
+                pinned: false,
+            },
         }
     }
 
@@ -127,6 +167,7 @@ impl ProjectKind {
         match self {
             ProjectKind::Project | ProjectKind::Include => base,
             ProjectKind::Intersect => base.union(EntityFilter::BODY),
+            ProjectKind::IntersectionCurve => EntityFilter::FACE.union(EntityFilter::BODY),
         }
     }
 
@@ -158,6 +199,13 @@ impl ProjectKind {
                 None if !construction => ProjectionMode::IntersectionCurve,
                 _ => ProjectionMode::Intersect,
             }),
+            ProjectKind::IntersectionCurve => match sub {
+                Some((TopoKind::Face | TopoKind::FaceGroup, _)) => {
+                    Ok(ProjectionMode::IntersectionCurve)
+                }
+                None if !construction => Ok(ProjectionMode::IntersectionCurve),
+                _ => Err("pick a face or a body to intersect with the sketch plane"),
+            },
         }
     }
 }
@@ -448,6 +496,7 @@ impl ProjectTool {
             ProjectKind::Project => "click edges, faces or vertices to project",
             ProjectKind::Include => "click edges, faces or vertices in the sketch plane",
             ProjectKind::Intersect => "click edges, faces or bodies to intersect",
+            ProjectKind::IntersectionCurve => "click faces or bodies to cut with the sketch plane",
         }
     }
 }
@@ -601,6 +650,12 @@ mod tests {
             p.mode_for(&PickTarget::Sketch(amg_doc::SketchId(FeatureId(1))))
                 .is_err()
         );
+        let c = ProjectKind::IntersectionCurve;
+        assert_eq!(c.mode_for(&face), Ok(M::IntersectionCurve));
+        assert_eq!(c.mode_for(&whole), Ok(M::IntersectionCurve));
+        assert!(c.mode_for(&edge).is_err());
+        assert!(c.mode_for(&vertex).is_err());
+        assert!(c.mode_for(&cons).is_err());
     }
 
     #[test]
@@ -610,5 +665,8 @@ mod tests {
         assert!(!ProjectKind::Project.filter().contains(EntityFilter::BODY));
         assert!(ProjectKind::Intersect.filter().contains(EntityFilter::BODY));
         assert!(!ProjectKind::Include.filter().contains(EntityFilter::SKETCH));
+        let c = ProjectKind::IntersectionCurve.filter();
+        assert!(c.contains(EntityFilter::FACE) && c.contains(EntityFilter::BODY));
+        assert!(!c.contains(EntityFilter::EDGE) && !c.contains(EntityFilter::VERTEX));
     }
 }

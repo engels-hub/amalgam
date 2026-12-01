@@ -436,6 +436,15 @@ command_icons! {
         SKETCH_SLOT_CENTER_POINT = "sketch-slot-center-point",
         SKETCH_SLOT_OVERALL = "sketch-slot-overall",
         SKETCH_TRIM = "sketch-trim",
+        SKETCH_SPLINE_FIT = "sketch-spline-fit",
+        SKETCH_SPLINE_CONTROL = "sketch-spline-control",
+        SKETCH_CONIC = "sketch-conic",
+        SKETCH_TEXT = "sketch-text",
+        SKETCH_INSERT_DXF = "sketch-insert-dxf",
+        SKETCH_INSERT_SVG = "sketch-insert-svg",
+        SKETCH_CANVAS = "sketch-canvas",
+        SKETCH_INTERSECTION_CURVE = "sketch-intersection-curve",
+        SKETCH_PROJECT_TO_SURFACE = "sketch-project-to-surface",
     }
 }
 

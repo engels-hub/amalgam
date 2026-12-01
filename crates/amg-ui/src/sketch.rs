@@ -28,20 +28,28 @@
 //!   edges, faces, vertices, bodies and construction geometry into SK-09 projection links
 //!   (locked entities in the locked colour that cannot be dragged); the session copies the
 //!   refreshed projections of every recompute into its working copy.
+//! - [`curves`], [`text`] and [`insert`] (UI-18): Fit Point / Control Point Spline and Conic
+//!   Curve ([`CurveKind`], SK-08), Text ([`TextTool`], SK-10 outlines), Insert DXF / Insert SVG
+//!   ([`InsertKind`], SK-11; SKETCH ▸ Insert), Intersection Curve (a [`ProjectKind`], SK-09).
+//!   Canvas (S12 IO-10) and Project to Surface (no S03 support yet) are registered and disabled
+//!   with the reason.
 //! - [`FINISH_SKETCH_CMD`], Esc with no sketch tool running and the palette's Finish button
 //!   leave the session.
 
 pub mod constrain;
 pub mod create;
+pub mod curves;
 pub mod dimension;
 pub mod glyphs;
 pub mod infer;
+pub mod insert;
 pub mod modify;
 pub mod palette;
 pub mod project;
 pub mod session;
 pub mod shapes;
 pub mod solver;
+pub mod text;
 pub mod tools;
 pub mod view;
 
@@ -54,8 +62,10 @@ use crate::{app::AppCx, app::CmdEnv, timeline};
 
 pub use constrain::{ConstrainTool, ConstraintTool};
 pub use create::CreateTool;
+pub use curves::{CurveKind, CurveOptions, CurveTool};
 pub use dimension::{DIMENSION_DEF, DimensionEditDialog, DimensionTool, DrivenPromptDialog};
 pub use infer::{Anchor, Inference};
+pub use insert::{InsertKind, InsertSummary, InsertTool};
 pub use modify::{ModifyKind, ModifyOp, ModifyOptions, ModifyTool};
 pub use project::{ProjectKind, ProjectOutcome, ProjectTool};
 pub use session::{
@@ -63,6 +73,7 @@ pub use session::{
     SketchLayer, SketchSession,
 };
 pub use shapes::{CreateKind, PolygonOptions};
+pub use text::{TextForm, TextTool};
 pub use tools::{CreateSketchTool, HeadsUp, LineTool, SketchSelectTool};
 
 inventory::submit! { UiModule { id: "sketch", register } }
@@ -185,7 +196,58 @@ fn start_project(kind: ProjectKind) -> fn(&ToolInit<'_>) -> Box<dyn Tool> {
         ProjectKind::Project => |init| Box::new(ProjectTool::new(ProjectKind::Project, init)),
         ProjectKind::Include => |init| Box::new(ProjectTool::new(ProjectKind::Include, init)),
         ProjectKind::Intersect => |init| Box::new(ProjectTool::new(ProjectKind::Intersect, init)),
+        ProjectKind::IntersectionCurve => {
+            |init| Box::new(ProjectTool::new(ProjectKind::IntersectionCurve, init))
+        }
     }
+}
+
+/// The tool factory of a curve tool.
+fn start_curve(kind: CurveKind) -> fn(&ToolInit<'_>) -> Box<dyn Tool> {
+    match kind {
+        CurveKind::FitSpline => |init| Box::new(CurveTool::new(CurveKind::FitSpline, init)),
+        CurveKind::ControlSpline => |init| Box::new(CurveTool::new(CurveKind::ControlSpline, init)),
+        CurveKind::Conic => |init| Box::new(CurveTool::new(CurveKind::Conic, init)),
+    }
+}
+
+/// The tool factory of an insert tool.
+fn start_insert(kind: InsertKind) -> fn(&ToolInit<'_>) -> Box<dyn Tool> {
+    match kind {
+        InsertKind::Dxf => |init| Box::new(InsertTool::new(InsertKind::Dxf, init)),
+        InsertKind::Svg => |init| Box::new(InsertTool::new(InsertKind::Svg, init)),
+    }
+}
+
+fn start_text(init: &ToolInit<'_>) -> Box<dyn Tool> {
+    Box::new(TextTool::new(init))
+}
+
+fn canvas_pending(_env: &CmdEnv<'_>) -> Enablement {
+    Enablement::Disabled(insert::CANVAS_PENDING.into())
+}
+
+fn project_to_surface_pending(_env: &CmdEnv<'_>) -> Enablement {
+    Enablement::Disabled(project::PROJECT_TO_SURFACE_PENDING.into())
+}
+
+/// A command for a [`shapes::ToolDef`].
+fn tool_command(
+    def: &'static shapes::ToolDef,
+    action: CmdAction,
+    enabler: fn(&CmdEnv<'_>) -> Enablement,
+    placement: Placement,
+) -> CommandDef {
+    let mut cmd = CommandDef::new(def.id.0, def.label, action)
+        .with_icon(own_icon(def.id.0, def.icon))
+        .with_tooltip(def.tooltip)
+        .with_keywords(def.keywords)
+        .with_enabler(Enabler::When(enabler))
+        .placed(placement);
+    if let Some(shortcut) = def.shortcut {
+        cmd = cmd.with_shortcut(shortcut);
+    }
+    cmd
 }
 
 fn start_dimension(init: &ToolInit<'_>) -> Box<dyn Tool> {
@@ -319,6 +381,46 @@ pub fn register(r: &mut Registrar<'_>) {
         }
         r.command(cmd);
     }
+    // UI-18: splines, conic and text in Create (dropdown), the file and image inserts in Insert.
+    for (i, kind) in (0..).zip(CurveKind::ALL) {
+        r.command(tool_command(
+            kind.def(),
+            CmdAction::StartTool(start_curve(kind)),
+            in_sketch,
+            create_group(false, 200 + i * 10),
+        ));
+    }
+    r.command(tool_command(
+        text::TEXT_DEF,
+        CmdAction::StartTool(start_text),
+        in_sketch,
+        create_group(false, 300),
+    ));
+    r.command(tool_command(
+        project::PROJECT_TO_SURFACE_DEF,
+        CmdAction::Run(|_| {}),
+        project_to_surface_pending,
+        create_group(false, 960),
+    ));
+    let insert_group = |order| Placement::Toolbar {
+        group: GroupId("design.sketch.insert"),
+        pinned: false,
+        order,
+    };
+    for (i, kind) in (1..).zip(InsertKind::ALL) {
+        r.command(tool_command(
+            kind.def(),
+            CmdAction::StartTool(start_insert(kind)),
+            in_sketch,
+            insert_group(i * 10),
+        ));
+    }
+    r.command(tool_command(
+        insert::CANVAS_DEF,
+        CmdAction::Run(|_| {}),
+        canvas_pending,
+        insert_group(100),
+    ));
     {
         let def = DIMENSION_DEF;
         let mut cmd = CommandDef::new(def.id.0, def.label, CmdAction::StartTool(start_dimension))
