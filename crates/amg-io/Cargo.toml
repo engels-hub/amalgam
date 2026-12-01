@@ -27,6 +27,8 @@ serde_json.workspace = true
 dxf = "0.6.2"
 # 3MF thumbnails (IO-11): PNG encode; same version as amg-render.
 png = "0.18.1"
+# Canvas images (IO-10): PNG/JPEG decode, minimal features (workspace entry).
+image.workspace = true
 
 [features]
 default = []

@@ -59,6 +59,10 @@ pub struct LayerOut<'a> {
     /// The evaluated state of the active tool's preview, while one is shown (additive,
     /// CON-04: previews of things that are not bodies).
     pub preview: Option<&'a amg_doc::Evaluated>,
+    /// Pictures on world quads (additive, S12 IO-10: canvases). The view draws them after the
+    /// background and before `overlays` (RND-07 `image_plane`, depth tested); see
+    /// [`SceneAdapter::set_image_planes`](crate::scene::SceneAdapter::set_image_planes).
+    pub image_planes: &'a mut Vec<crate::scene::ImagePlane>,
 }
 
 /// The section planes of the view (RND-06) and which bodies they clip.

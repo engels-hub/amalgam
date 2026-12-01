@@ -19,15 +19,26 @@
 //!   `mesh.repair` features, then exports) and "Export anyway", progress and Cancel.
 //! - **Remembered choices** per format in `io-prefs.json` ([`prefs`]).
 //!
-//! The dialogs are [`crate::dialog::AppDialog`]s; no file is read or written on the UI thread.
+//! - **Canvas** (IO-10, [`canvas`], [`canvas_tool`]): Insert ▸ Canvas… places a PNG or JPEG
+//!   picture on a plane (opacity, position, rotation, flip), Calibrate scales it from two
+//!   picture points and their real distance; canvases are `io.canvas` extension records listed
+//!   in the browser's "Canvases" folder.
+//!
+//! The dialogs are [`crate::dialog::AppDialog`]s (import, export) and tools (canvas); no file
+//! is read or written on the UI thread.
 
+pub mod canvas;
+pub mod canvas_tool;
 pub mod export;
 pub mod import;
 pub mod prefs;
 
 use crate::command::{CmdAction, CmdId, CommandDef, Enablement, Enabler, Placement};
-use crate::module::{Registrar, UiModule};
+use crate::module::{GroupId, Registrar, UiModule};
+use crate::tool::{Tool, ToolInit};
 
+pub use canvas::{CALIBRATE_CMD, CANVAS_CMD, CanvasLayer, PictureState, Preview, ShownCanvas};
+pub use canvas_tool::{CalibrateTool, CanvasTool, PlaneChoice};
 pub use export::{ExportDialog, Outcome, export_formats};
 pub use import::{
     BACKGROUND_THRESHOLD, ImportDialog, IoJobError, Loaded, UnitSel, bed_fit, fmt_size,
@@ -49,6 +60,17 @@ fn has_body(env: &crate::app::CmdEnv<'_>) -> Enablement {
         Enablement::disabled("The design has no body to export")
     }
 }
+
+fn start_canvas(init: &ToolInit<'_>) -> Box<dyn Tool> {
+    Box::new(CanvasTool::new(init))
+}
+
+fn start_calibrate(init: &ToolInit<'_>) -> Box<dyn Tool> {
+    Box::new(CalibrateTool::new(init))
+}
+
+/// The SOLID tab's INSERT group (Fusion: Insert ▸ Canvas).
+const INSERT_GROUP: GroupId = GroupId("design.solid.insert");
 
 /// Registers the module's commands and the file-drop handler.
 pub fn register(r: &mut Registrar<'_>) {
@@ -91,4 +113,54 @@ pub fn register(r: &mut Registrar<'_>) {
         .in_menu("File/Export", 0),
     );
     r.file_drop(import::on_drop);
+    r.command(
+        CommandDef::new(CANVAS_CMD.0, "Canvas…", CmdAction::StartTool(start_canvas))
+            .with_icon(crate::icons::cmd::IO_CANVAS)
+            .with_tooltip(
+                "Place a PNG or JPEG picture on a plane as a reference (opacity, position, \
+                 calibration from two points)",
+            )
+            .with_keywords(&[
+                "insert",
+                "image",
+                "picture",
+                "photo",
+                "png",
+                "jpeg",
+                "jpg",
+                "reference",
+                "trace",
+                "canvas",
+            ])
+            .in_menu("File/Import", 10)
+            .placed(Placement::Toolbar {
+                group: INSERT_GROUP,
+                pinned: false,
+                order: 10,
+            }),
+    );
+    r.command(
+        CommandDef::new(
+            CALIBRATE_CMD.0,
+            "Calibrate Canvas",
+            CmdAction::StartTool(start_calibrate),
+        )
+        .with_icon(crate::icons::cmd::IO_CANVAS_CALIBRATE)
+        .with_tooltip("Scale a canvas: click two points on its picture and enter their distance")
+        .with_keywords(&[
+            "canvas",
+            "calibrate",
+            "scale",
+            "image",
+            "picture",
+            "distance",
+        ])
+        .with_enabler(Enabler::When(canvas::has_canvas))
+        .placed(Placement::Toolbar {
+            group: INSERT_GROUP,
+            pinned: false,
+            order: 11,
+        }),
+    );
+    canvas::register(r);
 }

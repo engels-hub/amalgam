@@ -18,9 +18,13 @@
 //!   [`BrepImportPlan::apply`]; [`brep_scene_from_document`] maps the component tree back for
 //!   `amg_io::brep::export_step`.
 //!
+//! - Canvases (IO-10): [`canvas::Canvas`], the `io.canvas` extension record of a calibrated
+//!   reference picture on a plane.
+//!
 //! Call [`link`] from a binary or test so the feature registration is linked in.
 
 mod brep;
+pub mod canvas;
 mod export;
 mod feature;
 mod import;

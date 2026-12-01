@@ -79,6 +79,25 @@ pub struct DocTab {
     pub(crate) view_flags: std::collections::BTreeSet<&'static str>,
     /// The scene's occurrence-path table (INS-10).
     pub(crate) instance_paths: Vec<amg_doc::OccPath>,
+    /// Payloads of extension-record blobs (additive, S12 IO-10: canvas pictures): filled on
+    /// open and by [`AppCx::add_blob`], written by every save. Never shrinks while the tab is
+    /// open, so undo can bring back a record whose blob a later edit dropped.
+    pub(crate) blobs: amg_doc::io::BlobStore,
+}
+
+impl DocTab {
+    /// The payload of an extension-record blob of this document (additive, S12 IO-10).
+    pub fn blob(&self, blob: &amg_doc::BlobRef) -> Option<&Arc<[u8]>> {
+        self.blobs.get(blob)
+    }
+
+    /// Stores the payload of an extension-record blob and hands it to the recovery session.
+    pub(crate) fn add_blob(&mut self, blob: amg_doc::BlobRef, data: Arc<[u8]>) {
+        if let Some(r) = &self.recovery {
+            r.add_blob(blob.clone(), Arc::clone(&data));
+        }
+        self.blobs.insert(blob, data);
+    }
 }
 
 /// A group of document commands applied as one undo entry at the end of the frame.
@@ -456,6 +475,18 @@ impl AppCx<'_> {
     /// The document tab (read-only).
     pub fn doc_tab(&self) -> &DocTab {
         self.doc
+    }
+
+    /// Stores the payload of an extension-record blob in the document (additive, S12 IO-10):
+    /// saves and crash-recovery snapshots write it while a record lists `blob`. Call it before
+    /// committing the record. Cheap: the bytes are shared.
+    pub fn add_blob(&mut self, blob: amg_doc::BlobRef, data: Arc<[u8]>) {
+        self.doc.add_blob(blob, data);
+    }
+
+    /// The payload of an extension-record blob of the document (additive, S12 IO-10).
+    pub fn blob(&self, blob: &amg_doc::BlobRef) -> Option<Arc<[u8]>> {
+        self.doc.blob(blob).cloned()
     }
 
     /// Shows a toast.
@@ -1116,6 +1147,7 @@ impl AmalgamApp {
             layers: crate::layer::DocLayers::default(),
             view_flags: std::collections::BTreeSet::new(),
             instance_paths: Vec::new(),
+            blobs: amg_doc::io::BlobStore::new(),
         });
         self.active = self.docs.len() - 1;
         self.start_recovery_session(id);

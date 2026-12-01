@@ -37,9 +37,9 @@ use amg_jobs::{JobError, JobHandle, JobSystem, SpawnOptions};
 use amg_render::{EdgeData, Layer, Material, RenderError};
 
 pub use backend::{
-    CpuSceneBackend, FieldSlot, GpuSceneBackend, HighlightItem, HighlightLayer, InstanceDesc,
-    InstanceSlot, MeshSlot, MeshUploader, Range32, RenderSubKind, SceneAccess, SceneBackend,
-    SceneOp, UploadedField, UploadedMesh,
+    CpuSceneBackend, FieldSlot, GpuSceneBackend, HighlightItem, HighlightLayer, ImageSlot,
+    InstanceDesc, InstanceSlot, MeshSlot, MeshUploader, Range32, RenderSubKind, SceneAccess,
+    SceneBackend, SceneOp, UploadedField, UploadedImage, UploadedMesh,
 };
 pub use solid::SolidTessellator;
 pub use tess::{
@@ -116,6 +116,80 @@ impl PartialEq for FieldUpload {
     fn eq(&self, other: &FieldUpload) -> bool {
         self.id == other.id
     }
+}
+
+/// A finished image upload ([`MeshUploader::upload_image`]) for overlay image planes (additive,
+/// S12 IO-10: canvas pictures). It enters the scene once, the first time a layer draws it, and
+/// stays there while anyone holds the `Arc` (a document that is not active keeps its pictures);
+/// the scene removes it once the last holder dropped it. Equality is identity.
+#[derive(Debug)]
+pub struct ImageUpload {
+    id: u64,
+    size: [u32; 2],
+    image: std::sync::Mutex<Option<UploadedImage>>,
+}
+
+impl ImageUpload {
+    /// Wraps an upload (job threads).
+    pub fn new(image: UploadedImage) -> ImageUpload {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        ImageUpload {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            size: image.size(),
+            image: std::sync::Mutex::new(Some(image)),
+        }
+    }
+
+    /// Unique id of this upload.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Width and height of the uploaded pixels.
+    pub fn size(&self) -> [u32; 2] {
+        self.size
+    }
+
+    fn take(&self) -> Option<UploadedImage> {
+        match self.image.lock() {
+            Ok(mut g) => g.take(),
+            Err(p) => p.into_inner().take(),
+        }
+    }
+}
+
+impl PartialEq for ImageUpload {
+    fn eq(&self, other: &ImageUpload) -> bool {
+        self.id == other.id
+    }
+}
+
+/// An image on a world quad, drawn this frame (additive, S12 IO-10; RND-07 `image_plane`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImagePlane {
+    /// The pixels.
+    pub upload: Arc<ImageUpload>,
+    /// Top-left, top-right, bottom-right, bottom-left (row 0 runs from the first to the second).
+    pub corners: [Point3; 4],
+    /// 0 … 1.
+    pub opacity: f32,
+}
+
+/// An image plane as the scene drew it in the last frame (tests, diagnostics).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawnImage {
+    /// [`ImageUpload::id`].
+    pub upload: u64,
+    /// Its slot in the backend.
+    pub slot: ImageSlot,
+    /// Uploaded pixel size.
+    pub size: [u32; 2],
+    /// The quad.
+    pub corners: [Point3; 4],
+    /// Opacity.
+    pub opacity: f32,
+    /// Whether it went into the overlay list (a GPU backend; the CPU backend has no image keys).
+    pub on_gpu: bool,
 }
 
 /// An RND-08 scalar-field overlay of one body (additive, MESH-11: wall thickness).
@@ -575,6 +649,11 @@ struct Core {
     /// Fields in the backend, by upload id.
     live_fields: BTreeMap<u64, FieldSlot>,
     next_field: u64,
+    /// Images in the backend, by upload id (S12 IO-10).
+    live_images: BTreeMap<u64, (std::sync::Weak<ImageUpload>, ImageSlot)>,
+    next_image: u64,
+    /// The image planes of the last frame.
+    drawn_images: Vec<DrawnImage>,
 }
 
 /// The view of the document an update reads.
@@ -961,6 +1040,9 @@ impl SceneAdapter {
                 fields: None,
                 live_fields: BTreeMap::new(),
                 next_field: 0,
+                live_images: BTreeMap::new(),
+                next_image: 0,
+                drawn_images: Vec::new(),
             },
             bodies: BTreeMap::new(),
             preview: BTreeMap::new(),
@@ -1350,6 +1432,62 @@ impl SceneAdapter {
     /// The per-body field overlays in force (MESH-11).
     pub fn body_fields(&self) -> Option<&Arc<BodyFields>> {
         self.core.fields.as_ref()
+    }
+
+    /// Draws this frame's image planes (additive, S12 IO-10): uploads seen for the first time
+    /// enter the backend, images whose last holder dropped them are removed, and each plane
+    /// whose image has a `RenderScene` key is added to `out` (RND-07 `image_plane`).
+    pub fn set_image_planes(&mut self, planes: &[ImagePlane], out: &mut amg_render::OverlayList) {
+        for p in planes {
+            let id = p.upload.id;
+            if self.core.live_images.contains_key(&id) {
+                continue;
+            }
+            if let Some(image) = p.upload.take() {
+                self.core.next_image += 1;
+                let slot = ImageSlot(self.core.next_image);
+                self.core.ops.push(SceneOp::InsertImage { slot, image });
+                self.core
+                    .live_images
+                    .insert(id, (Arc::downgrade(&p.upload), slot));
+            }
+        }
+        let dead: Vec<u64> = self
+            .core
+            .live_images
+            .iter()
+            .filter(|(_, (w, _))| w.strong_count() == 0)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in dead {
+            if let Some((_, slot)) = self.core.live_images.remove(&id) {
+                self.core.ops.push(SceneOp::RemoveImage(slot));
+            }
+        }
+        self.flush();
+        self.core.drawn_images.clear();
+        for p in planes {
+            let Some((_, slot)) = self.core.live_images.get(&p.upload.id) else {
+                continue;
+            };
+            let key = self.core.backend.image_key(*slot);
+            if let Some(k) = key {
+                out.image_plane(k, p.corners, p.opacity);
+            }
+            self.core.drawn_images.push(DrawnImage {
+                upload: p.upload.id,
+                slot: *slot,
+                size: p.upload.size,
+                corners: p.corners,
+                opacity: p.opacity,
+                on_gpu: key.is_some(),
+            });
+        }
+    }
+
+    /// The image planes drawn in the last frame (additive, S12 IO-10).
+    pub fn drawn_images(&self) -> &[DrawnImage] {
+        &self.core.drawn_images
     }
 
     /// The uploader of the backend, for jobs that upload overlay data such as fields

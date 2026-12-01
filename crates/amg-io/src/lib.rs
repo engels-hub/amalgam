@@ -1,4 +1,5 @@
-//! File formats: STEP/IGES (via brep), STL, 3MF, OBJ, PLY, DXF, SVG.
+//! File formats: STEP/IGES (via brep), STL, 3MF, OBJ, PLY, DXF, SVG; PNG/JPEG canvas images
+//! ([`raster`], IO-10).
 //!
 //! Spec: S12. Lane: G.
 //!
@@ -20,6 +21,7 @@ pub mod obj;
 mod options;
 pub mod paint;
 pub mod ply;
+pub mod raster;
 mod scene;
 pub mod stl;
 pub mod threemf;

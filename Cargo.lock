@@ -398,6 +398,7 @@ dependencies = [
  "crossbeam-channel",
  "dhat",
  "dxf",
+ "image",
  "memchr",
  "ply-rs-bw",
  "png 0.18.1",
@@ -625,6 +626,7 @@ dependencies = [
  "egui_dock",
  "egui_extras",
  "egui_kittest",
+ "image",
  "inventory",
  "raw-window-handle",
  "rfd",
@@ -3440,6 +3442,8 @@ dependencies = [
  "num-traits 0.2.19",
  "png 0.18.1",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
