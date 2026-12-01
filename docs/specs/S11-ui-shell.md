@@ -945,6 +945,7 @@ All lane D. Phases are proposals (roadmap not edited here; see the Refinement lo
 | UI-26 | Drag-to-change number fields (owner 2026-11-29): every numeric and expression input can be scrubbed by dragging on it (value changes with horizontal drag; Shift fine, Ctrl coarse; units and limits respected), while clicking still edits the text and expressions stay editable | UI-05 | P1 | Done | 1. Every numeric field in the dialog framework (UI-05) and the hand-built dialogs supports drag; a test drags each kind (length, angle, count, ratio) and checks the value, step and clamping. 2. A field holding an expression (`d1 * 2`) asks before a drag replaces it with a number. 3. Undo records one step per drag. |
 | UI-27 | Browser visibility icons (owner 2026-11-29): the eye (show/hide) and other row icons in the browser are at least 16 px icons inside a 24 px target, with a hover state | UI-07, UI-25 | P1 | Done | 1. The browser's eye and lock icons render at ≥ 16 px with ≥ 24 px hit targets at 100 % scale. 2. Clicking them toggles visibility without selecting the row. |
 | UI-28 | Demo mesh off by default (owner 2026-11-29): the RND-01 demo icosphere is shown only with a new `--demo` flag; without it an empty design shows the grid only. `--no-demo` stays accepted (no-op) | UI-20 | P0 | Done (empty design shows the grid once RND-17 lands) | 1. `amg-app` without flags shows no demo mesh; `--demo` shows it. 2. A test of the argument parser covers both flags. |
+| UI-29 | Busy feedback everywhere (owner 2026-12-01: operations that take time show a spinner or a loading bar so the user knows the program is not stuck): status-bar activity indicator (spinner while any job or recompute runs, determinate bar when progress is known, label of the newest job; click opens the job panel), spinner/progress in feature dialogs while a preview or OK commit is computing, progress ring on the timeline node being recomputed, busy cursor over the viewport while a blocking-for-the-user operation runs; audit of commands and dialogs that compute on the UI thread for > 100 ms, moving them to `amg-jobs` with progress | UI-10, UI-08 | P0 | Todo | 1. Kittest: a fake job that runs 2 s shows the status-bar spinner within one frame of starting (after a 150 ms grace so instant work does not flicker) and hides it within one frame of finishing; with `progress` reported the bar shows the value (within 1 %). 2. A feature dialog whose preview takes 500 ms (test feature with a sleep) shows a spinner in the dialog and the OK button reads "Computing…" until it is done; the UI frame stays < 16 ms throughout. 3. The timeline node being recomputed shows the progress ring (S11 §3) while a slow test feature recomputes. 4. The audit is recorded in the Refinement log: every command/dialog measured on the corpus, any UI-thread work > 100 ms moved to a job (or listed as a follow-up WP); the M6×20 thread (BREP-11, ~0.5 s) is the reference case. |
 
 **Dependency changes from the Draft:**
 - UI-03: + UI-02.
@@ -3634,3 +3635,11 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
   `assets/icons/gen_cmd_icons.py` (only the two new SVGs were copied from a generator run, so
   `cmd/mesh-wall-thickness.svg` is untouched). No other framework change: both dialogs are
   hand-built tools in `amg-ui::assembly::as_built`.
+
+
+### 2026-12-01 - UI-29 added (owner request)
+- Owner: "For operations that take time, it is best to show a spinner or a loading bar so user knows
+  the program is not stuck." UI-10 has the job panel and a text-only `Jobs: N` / `Recomputing N %`
+  status bar; UI-29 adds a visible activity indicator, dialog and timeline feedback, and an audit of
+  UI-thread work. From now on every WP that adds an operation which can take > 100 ms runs it as a
+  job with progress and shows a spinner or bar in its dialog or the status bar.
