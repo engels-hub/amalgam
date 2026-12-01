@@ -8,7 +8,11 @@
 //!   the residual rows of note §5.2 ([`residuals`]), the relative pose of given values
 //!   ([`joint_transform`]) and the closed-form placement of a tree joint
 //!   ([`snap_placement`], note §5.3).
-//! - ASM-04 adds the solver, the assembly stage and the drag.
+//! - ASM-04: the solver ([`solve_assembly`], note §6: contexts bottom-up, rigid clusters,
+//!   connected components, damped minimum-norm LM over SE(3) increments on
+//!   `amg_sketch::solve::EquationSystem`, limits by active set, DOF, [`AsmDiagnostic`]s), the
+//!   assembly stage of recompute ([`assembly_stage`], note §7) and the joint-aware drag
+//!   ([`AsmDrag`], note §6.4).
 //!
 //! **Conventions** (note §5.2). A joint relates frame `A` (the "to" side) and frame `B` (the
 //! "from" side, which moves in the joint dialog). Both are turned so that the joint's motion
@@ -18,6 +22,20 @@
 
 use amg_core::{Mat3, Transform, Vec3};
 use serde::{Deserialize, Serialize};
+
+mod drag;
+mod linalg;
+mod rows;
+mod solve;
+mod stage;
+
+pub use drag::{AsmDrag, ContactCheck, DragFrame, DragTarget, Stop, items_in_order};
+pub use solve::{AsmDiagnostic, AsmIssue, AsmSolution, AsmStats, SolveOptions, solve_assembly};
+pub(crate) use stage::run_stage;
+pub use stage::{StageOutput, assembly_stage};
+
+#[cfg(test)]
+mod tests;
 
 use crate::assembly::{OccPath, Placements};
 use crate::command::Command;
@@ -469,11 +487,27 @@ pub fn capture_command(design: &Design, eval: &Evaluated, name: Option<String>) 
         .into_iter()
         .filter_map(|o| placements.local(o).map(|t| (o, t)))
         .collect();
-    let joint_states: Vec<_> = design
+    // Pending joint states, overridden by the solved (unwrapped) states of the joints that
+    // touch a captured occurrence (ASM-04), so the capture holds what is displayed.
+    let mut states: std::collections::BTreeMap<FeatureId, JointState> = design
         .pending_positions()
         .joint_states()
         .map(|(f, s)| (f, s.clone()))
         .collect();
+    let captured: std::collections::BTreeSet<OccurrenceId> =
+        moves.iter().map(|(o, _)| *o).collect();
+    for (f, _, item) in eval.asm_items() {
+        if let AsmItem::Joint(j) = item
+            && [&j.a_path, &j.b_path]
+                .iter()
+                .any(|p| p.first().is_some_and(|o| captured.contains(o)))
+            && let Some(s) = eval.joint_state(f)
+            && !s.values.is_empty()
+        {
+            states.insert(f, s.clone());
+        }
+    }
+    let joint_states: Vec<_> = states.into_iter().collect();
     if moves.is_empty() && joint_states.is_empty() {
         return None;
     }

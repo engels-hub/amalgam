@@ -14,6 +14,7 @@
 //! [`Design::seed_transform`].
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use amg_core::Transform;
 use serde::{Deserialize, Serialize};
@@ -305,8 +306,14 @@ impl Design {
         Some(self.pending.get(o).or_else(|| table.get(o)).unwrap_or(base))
     }
 
+    /// The base layer of a joint's state (ASM-04), written by `PlaceOccurrences` when no
+    /// capture node before the marker lists the joint.
+    pub fn base_joint_state(&self, joint: FeatureId) -> Option<&JointState> {
+        self.joint_states.get(&joint).map(|s| &**s)
+    }
+
     /// Effective joint state at the marker: pending, else the latest applying capture node
-    /// before the marker that lists it. (The base layer comes with the solver, ASM-04.)
+    /// before the marker that lists it, else the base layer (ASM-04).
     pub fn joint_state(&self, joint: FeatureId) -> Option<&JointState> {
         if let Some(s) = self.pending.joint_state(joint) {
             return Some(s);
@@ -325,7 +332,7 @@ impl Design {
                 found = Some(s);
             }
         }
-        found
+        found.or_else(|| self.base_joint_state(joint))
     }
 
     // ---- low-level edits behind the commands --------------------------------------------
@@ -455,6 +462,59 @@ impl Design {
         Ok(())
     }
 
+    /// Writes joint states to the layer effective at the marker (ASM-04, with
+    /// `PlaceOccurrences`): the latest applying capture node before the marker that lists the
+    /// joint (its data is replaced), else the base layer. Pending states of these joints are
+    /// dropped. All or none.
+    pub fn place_joint_states(
+        &mut self,
+        states: &[(FeatureId, JointState)],
+    ) -> Result<(), ModelError> {
+        self.check_position_joints(states)?;
+        let marker = self.timeline().marker();
+        let mut nodes: BTreeMap<FeatureId, CapturePositionFeature> = BTreeMap::new();
+        let mut base = Vec::new();
+        for (f, st) in states {
+            let mut owner = None;
+            for node in self.timeline().nodes().take(marker) {
+                if !node.suppressed
+                    && let Some(c) = node.feature.downcast_ref::<CapturePositionFeature>()
+                    && c.joint_state(*f).is_some()
+                {
+                    owner = Some((node.id, c));
+                }
+            }
+            match owner {
+                Some((id, c)) => {
+                    let n = nodes.entry(id).or_insert_with(|| c.clone());
+                    if let Ok(i) = n.joint_states.binary_search_by_key(f, |(id, _)| *id) {
+                        n.joint_states[i].1 = st.clone();
+                    }
+                }
+                None => base.push((*f, st.clone())),
+            }
+        }
+        let mut changed = false;
+        for (f, st) in base {
+            if self.joint_states.get(&f).map(|s| &**s) != Some(&st) {
+                self.joint_states.insert(f, Arc::new(st));
+                changed = true;
+            }
+        }
+        for (id, c) in nodes {
+            self.replace_feature(id, crate::feature::FeatureBox::new(c))?;
+        }
+        for (f, _) in states {
+            if self.pending.joint_states.remove(f).is_some() {
+                changed = true;
+            }
+        }
+        if changed {
+            self.bump();
+        }
+        Ok(())
+    }
+
     /// Drops every pending move and joint state.
     pub fn clear_pending_positions(&mut self) {
         if !self.pending.is_empty() {
@@ -511,6 +571,14 @@ impl Design {
 
     /// Checks the pending layer against the rest of the design (load-time invariants).
     pub(crate) fn validate_pending(&self) -> Result<(), String> {
+        for (f, s) in &self.joint_states {
+            if !self.timeline().contains(*f) {
+                return Err(format!("joint state of missing {f}"));
+            }
+            if !s.is_finite() {
+                return Err(format!("joint state of {f} is not finite"));
+            }
+        }
         if self.pending.is_empty() {
             return Ok(());
         }

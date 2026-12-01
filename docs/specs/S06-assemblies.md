@@ -549,7 +549,7 @@ pub fn link() {}
 | ASM-10 | Assembly UI module `amg-ui::assembly`: browser activate radio and active styling, grounded icon, context menus (New Component, Activate, Ground/Unground, Create Components from Bodies, Copy/Paste occurrence, Delete, Move to Component), pending marker on moved occurrences, "positions out of date" badge whose action is Capture Position | ASM-01, ASM-09, ASM-13, UI-07, UI-21 | P0 | Done (app check pending owner; out_of_date badge real once ASM-04 lands) | 1. Kittest: activate a sub-component, run a generic-dialog feature → its node has that context. 2. Copy/paste an occurrence → 2 render instances share 1 uploaded mesh (upload counter). 3. Ground toggle sends `SetOccurrenceGrounded`, undo restores it. 4. Delete of a component with features is one undo entry. 5. Every menu entry is reachable by label (kittest) and appears only for the right selection. 6. An occurrence with a pending move shows the pending marker; the badge appears when `out_of_date` is non-empty and its action sends one `CapturePositions`. |
 | ASM-02 | Ground, move/rotate occurrences: Move/Copy tool for occurrences (triad free move, point to point, numeric fields) ending in one `SetPendingPositions` (Direct mode: `SetOccurrenceTransforms`); Position panel (Capture Position, Revert); Capture / Revert / Cancel prompt registered as the S11 position guard and used by Joint Origin | ASM-10, ASM-13, UI-06 | P0 | Done | 1. Scripted triad drag of 12.5 mm along X and 90° about Z gives the exact pending transform (1e-12) in one undo entry. 2. A grounded occurrence cannot be moved (tool shows why). 3. Point to point puts a vertex on a vertex within 1e-9 mm. 4. Moving recomputes no feature in the moved component (counter). 5. With 100 occurrences on screen, UI frame time during the drag stays < 16 ms (tracing span). 6. Kittest: after a move the Position panel shows; Capture Position adds one timeline node and hides the panel; Revert puts the occurrence back (1e-12) and hides it. 7. Kittest: dragging the timeline marker or starting Joint Origin with a pending move shows the prompt; Cancel leaves design and pending unchanged, Revert and Capture do what their buttons say. |
 | ASM-03 | Joint origins, joint types and limits: `amg-doc::joints` data (`JointKind`, `JointEval`, `AsmItem`, `JointState`, `joint_values`, `snap_placement`), `FeatureOutput::assembly`, `ConstructionGeom::Frame`; `amg-features::assembly` `JointOrigin` + `origin_frame(_in)` + `keypoints` (snaps, x rule, align), features `assembly.joint` and `assembly.joint_origin` | ASM-01, DOC-06, CON-03 | P1 | Done | 1. On a box-with-hole + pin fixture, every `OriginAt` variant gives the expected frame within 1e-9 (table test, ≥ 14 cases incl. the x-rule fallback and flip/angle/offset). 2. For all 7 joint types, `joint_values` recovers the values of a constructed relative pose within 1e-12 and the note §5.2 rows are zero on it. 3. `snap_placement` puts the pin in the hole: axes coincide within 1e-9 mm. 4. Editing the hole position upstream moves the joint frame with it (DOC-06 naming); deleting the hole face gives the joint an `Error` naming the ref. 5. Moving an occurrence does not re-run joint features (counter). 6. Joint offsets are model parameters: editing one changes the frame. |
-| ASM-04 | Joint solver (3D), assembly stage of recompute and drag: residuals per note §5.2 with analytic Jacobians, LM with SE(3) retraction on `amg_sketch::solve::system`, decomposition (contexts, rigid clusters, connected components), limits active set, DOF, `AsmDiagnostic` → health, `Design::joint_states` (layered per ASM-13), seed from `Design::seed_transform`, `AsmDrag`, `test.joint` feature, golden mechanisms `tests/golden/asm/` | ASM-03, ASM-13, SK-03 | P1 | Todo | 1. 4-bar linkage drags correctly: scripted crank drag through 360° in 1° steps keeps the rocker within 1e-9 rad of the closed-form solution at every step with no branch flip; drag frame p95 < 2 ms. 2. Golden mechanisms 1–6 of note §10 pass. 3. Every residual's Jacobian matches finite differences (relative error < 1e-6) on 100 random poses. 4. 100 runs give bit-identical placements. 5. Budgets of note §9 (assembly stage rows) met in criterion. 6. An over-constrained loop reports `Overconstrained` on the later joint and leaves the earlier result in place. 7. With a pending move on a jointed occurrence, editing a joint offset re-solves from the pending seed (same branch) and keeps the move pending; Revert re-solves from the captured seed. |
+| ASM-04 | Joint solver (3D), assembly stage of recompute and drag: residuals per note §5.2 with analytic Jacobians, LM with SE(3) retraction on `amg_sketch::solve::system`, decomposition (contexts, rigid clusters, connected components), limits active set, DOF, `AsmDiagnostic` → health, `Design::joint_states` (layered per ASM-13), seed from `Design::seed_transform`, `AsmDrag`, `test.joint` feature, golden mechanisms `tests/golden/asm/` | ASM-03, ASM-13, SK-03 | P1 | Review | 1. 4-bar linkage drags correctly: scripted crank drag through 360° in 1° steps keeps the rocker within 1e-9 rad of the closed-form solution at every step with no branch flip; drag frame p95 < 2 ms. 2. Golden mechanisms 1–6 of note §10 pass. 3. Every residual's Jacobian matches finite differences (relative error < 1e-6) on 100 random poses. 4. 100 runs give bit-identical placements. 5. Budgets of note §9 (assembly stage rows) met in criterion. 6. An over-constrained loop reports `Overconstrained` on the later joint and leaves the earlier result in place. 7. With a pending move on a jointed occurrence, editing a joint offset re-solves from the pending seed (same branch) and keeps the move pending; Revert re-solves from the captured seed. |
 | ASM-11 | Joint tools UI: Joint dialog (type, two origin picks with keypoint hover snapping, align fields, limits tab, animate preview), Joint Origin dialog, edit joint, joint glyph overlay (RND-07) | ASM-03, ASM-02, UI-05, UI-06, RND-07 | P1 | Todo | 1. Kittest: pick the pin's circular edge, then the hole's → preview snaps; OK gives `AddFeature` + `SetOccurrenceTransforms` in one undo entry and leaves nothing pending. 2. Hover keypoints update within one frame. 3. Each joint shows one glyph at its origin with the type icon (overlay count test). 4. Editing a joint's type from revolute to slider keeps its origins. |
 | ASM-12 | Joint-aware drag in the viewport: drag tool on `AsmDrag`, rest value on release, limit/stop feedback, DOF arrows on glyphs, scene placement overlay during drag; release gives a pending move | ASM-04, ASM-11 | P1 | Todo | 1. Kittest on the 4-bar: dragging the coupler moves crank and rocker consistently (positions vs ASM-04 golden within 1e-9) and commits one `SetPendingPositions` undo entry holding every occurrence that moved and the joint states; Capture Position then stores the same values (1e-12); Revert restores the pre-drag placements. 2. A revolute with limits 0..90° stops at 90° and the status bar says why. 3. A joint with `rest` returns to it on release. 4. No recompute runs during the drag (counter); UI frame < 16 ms. |
 | ASM-05 | As-built joints, rigid groups: features `assembly.as_built_joint` (captured frame) and `assembly.rigid_group`, rigid-cluster substitution, dialogs | ASM-04, ASM-11 | P1 | Todo | 1. An as-built revolute between two occurrences changes no placement on creation (1e-12), then a drag rotates about the picked axis only. 2. A rigid group of 3 occurrences moves as one (relative transforms unchanged within 1e-12); `AsmStats::clusters` shows the substitution. 3. A rigid group that contradicts a rigid joint reports `Overconstrained`. |
@@ -1020,6 +1020,103 @@ blocks > 16 ms):
   `-p amg-ui`: 529 passed, 2 skipped. `cargo clippy --workspace --all-targets -- -D warnings` and
   `cargo clippy -p amg-features --features occt --all-targets -- -D warnings` clean.
 
+### 2026-12-01 - ASM-04 (joint solver, assembly stage, drag in `amg-doc::joints`, lane E; status Review)
+- **Landed** (`crates/amg-doc/src/joints/{solve, rows, linalg, drag, stage, tests}.rs`, plus
+  `joints.rs`, `eval.rs`, `recompute.rs`, `cache.rs`, `assembly.rs`, `model.rs`, `positions.rs`,
+  `command.rs`, `timeline.rs`, `testing.rs`):
+  - **Rows** (`rows.rs`): the note §5.2 rows, joint values (θ, slides, ball ZYX) and motion-link rows
+    as `amg_sketch::solve::Residual` blocks over pose increments `ξ = (δ, ω)` per rigid cluster
+    (`P ← T(c+δ)·Exp(ω)·T(−c)·P`, rotation about the cluster origin `c`, note §6.1). Analytic
+    Jacobians, exact for any `ξ` (SO(3) left Jacobian), so the FD check runs away from 0.
+  - **Solver** (`solve.rs`, `solve_assembly`): contexts bottom-up (deepest component first, then id;
+    a component placed twice is solved once); per context, nodes = first occurrences of the item
+    paths, node 0 = the context (fixed); grounded nodes join the fixed cluster at their seed; rigid
+    joints and rigid groups by union-find with relative transforms (an inconsistent rigid loop gives
+    `Overconstrained` on the later item, nothing moves); non-rigid joints and motion links connect
+    clusters, and connected components of moving clusters are independent systems
+    (`EquationSystem` per iteration, dense `jacobian_dense`). LM: damped minimum-norm step
+    `Δ = Jᵀ(JJᵀ+λI)⁻¹(−F)` with ω columns scaled by `1/L` (L = extent of the frame origins, ≥ 1 mm),
+    step acceptance on ‖F‖², retraction after every step, tol 1e-9 mm, 50 iterations, plus one
+    polishing step after convergence (a satisfied seed is never touched, bit for bit). Limits by
+    active set (bound rows, ≤ 8 rounds, else `LimitViolated`). Leave-one-out (latest first) when
+    the largest row stays above 1e-6 mm: `Overconstrained` on that item, the rest solved without
+    it; otherwise `NotConverged` on the items whose rows miss. `Flipped` (z axes opposed after the
+    solve), `Redundant` (rows dependent on earlier rows; informational, no warning), DOF =
+    unknowns − `numeric_rank` per system, summed per context. Deterministic (ordered maps, no
+    parallel reductions).
+  - **Stage** (`stage.rs`, recompute): items of the healthy nodes before the marker in timeline
+    order; key = blake3 over items, seeds (`Placements::seeded`: pending over captured over base),
+    grounded flags, effective joint states and options; the last 4 solutions are kept in
+    `GeomCache` (unchanged key: reused); placements and `Evaluated::{asm_diagnostics, joint_state,
+    asm_dof, asm_stats}` stored; every diagnostic except `Redundant` becomes a `Health::Warning`
+    on its node. Without assembly items the stage is the old seed copy (no cost, no change).
+  - **Drag** (`drag.rs`, `AsmDrag`): the system of the deepest occurrence on the grabbed path that
+    moves with joints in its parent (else the top-level occurrence moves freely); per frame
+    prioritised LM: Newton min-norm step on the joints, target (point: 3 rows; pose: 3 + 3
+    rotation rows) in their null space, kept only if the merit (target² + 100·joints²) drops,
+    step ≤ 0.2·L per iteration (no branch jumps), final Newton projection; limits clamp by active
+    set and report `Stop::Limit`; joint angles unwrap frame to frame. `drive` (ASM-06) holds a
+    value; `set_contact` (ASM-07) reverts a penetrating frame. `finish` applies rest values and
+    returns `SetPendingPositions` (history) / `PlaceOccurrences` (direct) with every moved
+    occurrence and the unwrapped joint states. Helpers `items_in_order`, `dof`, `moving`.
+  - **Joint states** (note §5.5): base layer `Design::joint_states` (saved, omitted while empty, no
+    format bump; dropped with the joint; checked on load), `Design::{base_joint_state,
+    place_joint_states}`, `Design::joint_state` = pending, else capture node, else base. New
+    command `PlaceOccurrences { moves, joint_states }` writes both to the layer effective at the
+    marker. `capture_command` now also captures the solved states of joints touching a captured
+    occurrence.
+  - `test.joint` (`amg_doc::testing::{TestJoint, TestAsm, TestLimit}`, `test-features` only): emits
+    an `AsmItem` directly, so solver tests and goldens need no OCCT.
+- **Deviations:**
+  - `SetOccurrenceTransforms` keeps only `moves` (adding `joint_states` would break existing tests
+    and callers); the placement with joint states is the new `PlaceOccurrences` (same layer rule).
+    ASM-11 can use either.
+  - **Seed alignment:** the rows are also satisfied by opposed z axes, so a joint added without
+    the dialog's snap (the `assembly.joint` "from" frame is stored face to face) would stay
+    flipped. Before solving, a joint whose turned z axes are opposed at the seed turns its moving
+    side 180° about that side's frame x axis ("from" side first). `Flipped` remains for what is
+    still opposed after the solve.
+  - **Phase 1, the "from" side moves (Fusion):** clusters that are never the "from" side of a joint
+    in the system are first held at their seeds; only if the rest cannot satisfy the joints are
+    all clusters solved by plain minimum norm. Without this, an unsnapped joint between two free
+    parts moved both halfway (an ASM-03 test that snaps after a recompute failed).
+  - Under-constrained systems move by minimum norm in `(δ, L·ω)`; `AsmSolution::dof` counts only
+    jointed systems (free parts without joints are not included).
+  - No `nalgebra`: the dense algebra is a small Cholesky / min-norm helper (`linalg.rs`);
+    `numeric_rank` comes from `amg_sketch::solve`. No change in `amg-sketch` (S03 untouched).
+  - `AsmStats::clusters` counts clusters of two or more nodes, the fixed cluster included.
+- **Leftovers:** the drag runs synchronously for every size (no job above 2 000 unknowns yet;
+  systems are per connected component, so typical mechanisms are small); a drag inside a
+  sub-assembly context does not re-solve the parent context's joints until the commit's
+  recompute; contact bisection is ASM-07 (a penetrating frame is reverted); motion-link features
+  come with ASM-06 (the solver already handles `MotionLinkEval`).
+- **Tests** (`crates/amg-doc/tests/joint_solver.rs`, 14; unit tests in `joints::{tests, rows,
+  linalg}`): 1 `four_bar_crank_drag_through_360_degrees_follows_the_closed_form` (crank-rocker
+  20/60/50/70, pose target in 1° steps: worst rocker error 6.0e-15 rad, no branch flip, frame p95
+  0.12 ms; the commit is one `SetPendingPositions` with the crank state 2π); 2 `golden_1..6`
+  (`tests/golden/asm/*.json`): 4-bar both branches × 36 angles 8.9e-16 rad; slider-crank × 36
+  9.4e-13 mm; gear pair 2:1 by motion link driven 5 turns: angle error 1.8e-15 rad, phase error
+  0; pin-slot with limits: 53 limit stops, values within bounds (excess ≤ 6.2e-13); RSSR × 36:
+  output vs a Newton reference 1.3e-15 rad, closure 7.1e-15 mm; rigid loop 1 mm off:
+  `Overconstrained` on the closing joint only, the others exact (1e-12); 3
+  `every_residual_jacobian_matches_finite_differences_on_random_poses` (100 poses × all kinds,
+  values and links = 2 200 blocks, random non-zero increments, worst relative error 2.7e-8); 4
+  `hundred_runs_give_bit_identical_placements` (50-occurrence assembly, perturbed, 12 systems, 36
+  iterations); 6 `an_over_constrained_loop_reports_the_later_joint_and_keeps_the_earlier_result`
+  (a 5th revolute 3 mm off on a 4-bar); 7
+  `editing_a_joint_with_a_pending_move_keeps_its_branch_and_revert_uses_the_captured_seed`. Also:
+  satisfied seeds kept bit for bit and the unchanged key reused, `PlaceOccurrences` + base states
+  (save / load, undo, delete), `BadPath` after a reparent, grounded / free / revolute drags.
+  5: bench `benches/joints.rs` (`cargo bench --profile dev`, `AMG_STRICT_TIMING=1`): stage 50 occ /
+  60 joints with a loop 0.80 ms (satisfied seeds) and 1.55 ms (perturbed, 36 iterations), budget
+  5 ms; 500 occ mostly grounded / rigid 1.17 ms (budget 20 ms); unchanged key 54 µs (budget
+  0.2 ms); drag frame 4-bar p95 0.15 ms, in the 50-occurrence assembly p95 0.35 ms (budget 2 ms).
+  `cargo nextest run -p amg-doc`: 306 passed, 2 skipped; `-p amg-features`: 491 passed, 1 skipped;
+  `-p amg-features --features occt --test assembly_joints --test assembly_bodies`: 24 passed;
+  `-p amg-ui --test assembly --test assembly_move`: 21 passed. `cargo clippy --workspace
+  --all-targets -- -D warnings` and `cargo clippy -p amg-doc -p amg-features --features
+  amg-doc/occt,amg-features/occt --all-targets -- -D warnings` clean.
+
 ## Interface changes
 Changes this spec needs in S01 (lane E; the ASM-13 ones are copied to S01, 2026-11-10; to be copied into S01's Interface changes by the
 owning agent; all additive except where marked):
@@ -1062,6 +1159,21 @@ owning agent; all additive except where marked):
     `display_extent` shows a point marker at its origin), `construct::dialog` (`Accepts::fits`:
     a frame fits plane inputs), `sketch::project` (projects its origin point).
   - Lane D code (S11): `browser::framework` lists a frame construction as "Joint Origin".
+- **2026-12-01, ASM-04** (all additive; recorded in S01 Interface changes the same day; no change
+  in `amg-sketch`, so nothing for S03):
+  - `amg_doc::joints`: `AsmDiagnostic`, `AsmIssue` (+ `message`, `is_warning`), `SolveOptions`,
+    `AsmSolution`, `AsmStats`, `solve_assembly` (Interfaces shapes); `assembly_stage`,
+    `StageOutput`, `items_in_order`; `AsmDrag` (`start`, `update`, `drive`, `set_contact`,
+    `finish`, plus `dof`, `moving`), `DragTarget`, `DragFrame`, `Stop`, `ContactCheck`.
+  - `Command::PlaceOccurrences { moves, joint_states }` (instead of a `joint_states` field on
+    `SetOccurrenceTransforms`, which stays as it is).
+  - `Design::joint_states` base layer (serde-defaulted, omitted while empty),
+    `Design::{base_joint_state, place_joint_states}`; `Design::joint_state` falls back to it.
+  - `Evaluated::{asm_diagnostics, joint_state, asm_dof, asm_stats, set_asm_solution}`; the
+    assembly stage writes solved placements and turns findings into node warnings.
+  - `GeomCache` keeps the last 4 assembly-stage solutions (cleared with the cache).
+  - `joints::capture_command` also captures solved joint states.
+  - `amg_doc::testing::{TestJoint, TestAsm, TestLimit}` (`test.joint`, test features only).
 Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs".
 
 ### 2026-11-30 - UI-24 command icons (S11, lane D)

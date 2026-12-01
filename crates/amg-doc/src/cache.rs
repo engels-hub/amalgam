@@ -116,7 +116,12 @@ pub struct GeomCache {
     hits: AtomicU64,
     misses: AtomicU64,
     backing: Mutex<Option<Arc<dyn CacheBacking>>>,
+    /// The last few assembly-stage solutions by stage key (S06 ASM-04, note §7), newest last.
+    asm: Mutex<Vec<(CacheKey, Arc<crate::joints::AsmSolution>)>>,
 }
+
+/// Assembly-stage solutions kept (undo/redo toggles between a few states).
+const ASM_KEEP: usize = 4;
 
 impl std::fmt::Debug for GeomCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -140,7 +145,24 @@ impl GeomCache {
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
             backing: Mutex::new(None),
+            asm: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The assembly-stage solution kept for `key` (ASM-04).
+    pub(crate) fn asm_get(&self, key: &CacheKey) -> Option<Arc<crate::joints::AsmSolution>> {
+        let g = self.asm.lock().unwrap_or_else(PoisonError::into_inner);
+        g.iter().find(|(k, _)| k == key).map(|(_, s)| Arc::clone(s))
+    }
+
+    /// Keeps an assembly-stage solution (the oldest of more than a few is dropped).
+    pub(crate) fn asm_put(&self, key: CacheKey, solution: Arc<crate::joints::AsmSolution>) {
+        let mut g = self.asm.lock().unwrap_or_else(PoisonError::into_inner);
+        g.retain(|(k, _)| *k != key);
+        g.push((key, solution));
+        if g.len() > ASM_KEEP {
+            g.remove(0);
+        }
     }
 
     /// Sets (or clears) the store asked on a miss. A value it returns is inserted like any
@@ -271,6 +293,11 @@ impl GeomCache {
         g.map.clear();
         g.order.clear();
         g.used = 0;
+        drop(g);
+        self.asm
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     /// Counters and sizes.

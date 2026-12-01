@@ -403,6 +403,7 @@ impl Design {
         }
         tl.drop_group_if_empty(node.group);
         self.pending.joint_states.remove(&id);
+        self.joint_states.remove(&id);
         let range = crate::model::origin_range(id);
         let props: Vec<_> = self
             .body_props

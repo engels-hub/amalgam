@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::ConfigTable;
 use crate::eval::BodyGeom;
 use crate::id::{BodyId, ComponentId, ExtKey, FeatureId, GroupId, JointId, OccurrenceId, Revision};
+use crate::joints::JointState;
 use crate::param::ParamTable;
 use crate::pcoll::{PMap, entries};
 use crate::positions::PendingPositions;
@@ -66,6 +67,14 @@ pub struct Design {
     /// `design.json` while empty, so files without pending moves are unchanged.
     #[serde(default, skip_serializing_if = "PendingPositions::is_empty")]
     pub(crate) pending: PendingPositions,
+    /// Base layer of the joint states (S06 ASM-04, note §5.5): unwrapped joint values written by
+    /// `PlaceOccurrences`. Omitted from `design.json` while empty.
+    #[serde(
+        default,
+        skip_serializing_if = "PMap::is_empty",
+        serialize_with = "entries::serialize"
+    )]
+    pub(crate) joint_states: PMap<FeatureId, Arc<JointState>>,
     /// Physical material copies used by bodies (S17 MAT-06, see [`crate::materials`]). An
     /// array of materials in id order; omitted while empty, so files without materials are
     /// unchanged.
@@ -369,6 +378,7 @@ impl Design {
             params: ParamTable::default(),
             configs: ConfigTable::default(),
             pending: PendingPositions::default(),
+            joint_states: PMap::default(),
             materials: PMap::new(),
             appearances: PMap::new(),
             revision: Revision(0),
@@ -1015,6 +1025,9 @@ struct DesignRepr {
     /// Added by ASM-13 (defaulted: no format bump).
     #[serde(default)]
     pending: PendingPositions,
+    /// Added by ASM-04 (defaulted: no format bump).
+    #[serde(default, deserialize_with = "entries::deserialize")]
+    joint_states: PMap<FeatureId, Arc<JointState>>,
     /// Added by MAT-06 (defaulted: no format bump).
     #[serde(default, deserialize_with = "crate::materials::table::deserialize")]
     materials: PMap<MaterialId, Arc<Material>>,
@@ -1039,6 +1052,7 @@ impl TryFrom<DesignRepr> for Design {
             params,
             configs: r.configs,
             pending: r.pending,
+            joint_states: r.joint_states,
             materials: r.materials,
             appearances: r.appearances,
             revision: Revision(0),

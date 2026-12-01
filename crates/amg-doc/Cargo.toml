@@ -85,5 +85,9 @@ harness = false
 name = "naming"
 harness = false
 
+[[bench]]
+name = "joints"
+harness = false
+
 [lints]
 workspace = true

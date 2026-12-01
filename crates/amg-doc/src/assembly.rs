@@ -3,8 +3,8 @@
 //! - Low-level `Design` edits behind the assembly commands (`AddOccurrence`,
 //!   `DeleteOccurrences` with its cascade, `MoveOccurrence`, grounding, naming, batch
 //!   placement), plus the path queries other lanes use.
-//! - [`Placements`]: the position of every occurrence in evaluated state. Until the joint
-//!   solver (ASM-04) they equal the authored transforms; later they are the solved positions.
+//! - [`Placements`]: the position of every occurrence in evaluated state: the seeds (pending
+//!   over captured over base) solved by the joint solver (ASM-04, `joints::solve_assembly`).
 //!   World transforms of occurrence paths and body instances are answered from them.
 
 use std::collections::BTreeSet;
@@ -468,6 +468,22 @@ impl Placements {
             }
         }
         out
+    }
+
+    /// Replaces the local transform of an existing occurrence (assembly stage, drag frames).
+    pub(crate) fn set_local(&mut self, o: OccurrenceId, t: Transform) {
+        if let Ok(i) = self.slots.binary_search_by_key(&o, |(id, _)| *id) {
+            self.slots[i].1.local = t;
+        }
+    }
+
+    /// Every occurrence with its parent, component and local transform, by id.
+    pub(crate) fn entries(
+        &self,
+    ) -> impl Iterator<Item = (OccurrenceId, ComponentId, ComponentId, Transform)> + '_ {
+        self.slots
+            .iter()
+            .map(|(o, s)| (*o, s.parent, s.component, s.local))
     }
 
     /// Occurrences whose placement differs between `old` and `self` (present in both).

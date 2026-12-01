@@ -16,7 +16,7 @@ use crate::assembly::{BodyInstance, OccPath, Placements};
 use crate::id::{
     BodyId, ComponentId, ConstructionId, FeatureId, OccurrenceId, ParamId, Revision, SketchId,
 };
-use crate::joints::AsmItem;
+use crate::joints::{AsmDiagnostic, AsmItem, AsmSolution, AsmStats, JointState};
 use crate::naming::{
     BodyNaming, EntityRef, NamingView, ResolutionRecord, ResolveError, Resolved, TopoRef,
 };
@@ -34,6 +34,8 @@ pub struct Evaluated {
     asm_items: BTreeMap<FeatureId, (ComponentId, AsmItem)>,
     nodes: BTreeMap<FeatureId, NodeEval>,
     placements: Arc<Placements>,
+    /// The assembly stage's solve (S06 ASM-04); `None` without assembly items.
+    asm: Option<Arc<AsmSolution>>,
     /// Body lineage (note §6.1): body → bodies it was consumed into or split into.
     successors: BTreeMap<BodyId, Vec<BodyId>>,
     /// Split piece → the body it was split off from.
@@ -89,6 +91,30 @@ impl Evaluated {
     /// input of the assembly stage, ASM-04).
     pub fn asm_items(&self) -> impl Iterator<Item = (FeatureId, ComponentId, &AsmItem)> + '_ {
         self.asm_items.iter().map(|(f, (c, item))| (*f, *c, item))
+    }
+
+    /// Solver findings of the assembly stage (ASM-04), in timeline order of the features.
+    pub fn asm_diagnostics(&self) -> &[AsmDiagnostic] {
+        self.asm.as_ref().map_or(&[], |a| a.diagnostics.as_slice())
+    }
+
+    /// The solved, unwrapped values of joint `feature` (ASM-04).
+    pub fn joint_state(&self, feature: FeatureId) -> Option<&JointState> {
+        let a = self.asm.as_ref()?;
+        a.states
+            .binary_search_by_key(&feature, |(f, _)| *f)
+            .ok()
+            .map(|i| &a.states[i].1)
+    }
+
+    /// Remaining DOF of the jointed occurrences per context component (ASM-04).
+    pub fn asm_dof(&self) -> &[(ComponentId, u32)] {
+        self.asm.as_ref().map_or(&[], |a| a.dof.as_slice())
+    }
+
+    /// Counters of the assembly stage's solve (zero without assembly items).
+    pub fn asm_stats(&self) -> AsmStats {
+        self.asm.as_ref().map(|a| a.stats).unwrap_or_default()
     }
 
     /// Health and cache key of a timeline node.
@@ -169,6 +195,23 @@ impl Evaluated {
     /// Stores the placements (assembly stage).
     pub fn set_placements(&mut self, placements: Arc<Placements>) {
         self.placements = placements;
+    }
+
+    /// Stores the assembly stage's solve (ASM-04; its placements go through
+    /// [`set_placements`](Self::set_placements)).
+    pub fn set_asm_solution(&mut self, solution: Option<Arc<AsmSolution>>) {
+        self.asm = solution;
+    }
+
+    /// Adds a warning to a node's health (`Ok` becomes `Warning`; other states are kept).
+    pub(crate) fn add_node_warning(&mut self, id: FeatureId, d: Diagnostic) {
+        if let Some(n) = self.nodes.get_mut(&id) {
+            match &mut n.health {
+                Health::Ok => n.health = Health::Warning(vec![d]),
+                Health::Warning(v) => v.push(d),
+                _ => {}
+            }
+        }
     }
 
     /// Records a node's evaluation.
