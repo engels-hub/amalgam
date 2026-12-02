@@ -503,6 +503,14 @@ impl AmalgamApp {
         self.save_recent();
     }
 
+    /// Sets the snapshot interval of documents opened from now on (UI-11 autosave
+    /// preference); nothing happens while recovery is off.
+    pub(crate) fn set_recovery_interval(&mut self, interval: std::time::Duration) {
+        if let Some(cfg) = &mut self.files.recovery {
+            cfg.snapshot_interval = interval;
+        }
+    }
+
     /// Enables crash recovery: every open (and later opened) document gets a
     /// `RecoverySession` in `cfg.dir`, and the FND-07 panic hook flushes their journals.
     /// `None` stops new sessions (running ones continue).

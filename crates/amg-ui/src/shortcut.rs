@@ -303,6 +303,26 @@ impl ShortcutOverrides {
         out
     }
 
+    /// The overrides, command id → binding text (`""` unbinds), in id order (additive, UI-11).
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
+        self.entries.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+
+    /// The override of one command (additive, UI-11).
+    pub fn get(&self, id: &str) -> Option<&str> {
+        self.entries.get(id).map(String::as_str)
+    }
+
+    /// These overrides with `top` laid over them; `top` wins for a command in both (additive,
+    /// UI-11: `prefs.toml` over `shortcuts.toml`).
+    #[must_use]
+    pub fn overlaid<'a>(&self, top: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        let mut out = self.clone();
+        out.entries
+            .extend(top.into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())));
+        out
+    }
+
     /// Number of overrides.
     pub fn len(&self) -> usize {
         self.entries.len()

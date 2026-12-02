@@ -28,6 +28,25 @@ pub fn register(r: &mut Registrar<'_>) {
         .with_shortcut("S")
         .with_keywords(&["find", "command palette", "action"]),
     );
+    // UI-11: the Preferences dialog (File menu, Ctrl+,).
+    r.command(
+        CommandDef::new(
+            "app.preferences",
+            "Preferences…",
+            CmdAction::Run(|cx| cx.open_preferences()),
+        )
+        .with_icon(crate::icons::cmd::APP_PREFERENCES)
+        .with_tooltip("Theme, units, navigation, shortcuts, graphics and module settings")
+        .with_shortcut("Ctrl+Comma")
+        .with_keywords(&[
+            "settings",
+            "options",
+            "preferences",
+            "shortcuts",
+            "navigation",
+        ])
+        .in_menu("File", 90),
+    );
     r.command(
         CommandDef::new("edit.undo", "Undo", CmdAction::Run(|cx| cx.undo()))
             .with_icon(crate::icons::cmd::EDIT_UNDO)

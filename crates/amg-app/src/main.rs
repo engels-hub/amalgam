@@ -14,6 +14,10 @@
 //!         [--recovery-dir DIR | --no-recovery] [FILE.amg]
 //! ```
 //!
+//! Preferences (S11 UI-11) come from `%APPDATA%\Amalgam\prefs.toml`: theme (`--theme` wins for
+//! the session), navigation, shortcuts, display quality, the recovery snapshot interval, and the
+//! graphics backend and MSAA, which are read here before the GPU opens (`AMG_WGPU_BACKEND` wins).
+//!
 //! The RND-01 demo icosphere is shown only with `--demo` (S11 UI-28, owner 2026-11-29); `--tris`
 //! sets its size. `--no-demo` is still accepted and does nothing.
 
@@ -25,7 +29,7 @@ use std::time::{Duration, Instant};
 use amg_core::{Aabb3, Dir3, Transform, Vec3};
 use amg_doc::RecoveryConfig;
 use amg_jobs::diag::{self, DiagConfig};
-use amg_jobs::gpu::{Gpu, GpuConfig};
+use amg_jobs::gpu::{BackendSelection, Gpu, GpuConfig, WGPU_BACKEND_ENV};
 use amg_jobs::{JobHandle, JobSystem, JobSystemConfig, SpawnOptions};
 use amg_render::egui_glue;
 use amg_render::{Camera, GpuMesh, Instance, Projection, RenderError, RendererConfig};
@@ -45,7 +49,8 @@ const DEFAULT_DEMO_TRIS: usize = 1_000_000;
 struct Args {
     tris: usize,
     demo: bool,
-    theme: Theme,
+    /// `--theme`: overrides the preference for this session.
+    theme: Option<Theme>,
     exit_after_first_frame: bool,
     /// `None`: crash recovery off.
     recovery_dir: Option<std::path::PathBuf>,
@@ -61,7 +66,7 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> anyhow::Result<Arg
     let mut out = Args {
         tris: DEFAULT_DEMO_TRIS,
         demo: false,
-        theme: Theme::System,
+        theme: None,
         exit_after_first_frame: false,
         recovery_dir: amg_ui::file::default_recovery_dir(),
         open: None,
@@ -81,9 +86,9 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> anyhow::Result<Arg
             "--no-demo" => out.demo = false,
             "--theme" => {
                 out.theme = match it.next().as_deref() {
-                    Some("light") => Theme::Light,
-                    Some("dark") => Theme::Dark,
-                    Some("system") => Theme::System,
+                    Some("light") => Some(Theme::Light),
+                    Some("dark") => Some(Theme::Dark),
+                    Some("system") => Some(Theme::System),
                     other => bail!("--theme light|dark|system, got {other:?}"),
                 };
             }
@@ -132,8 +137,21 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
     let log_dir = diag_guard.log_dir().to_path_buf();
 
     let startup = tracing::info_span!("startup");
+    // UI-11: read before the GPU opens (backend and MSAA apply at start-up only).
+    let prefs_path = amg_ui::prefs::default_prefs_path();
+    let prefs = startup.in_scope(|| {
+        prefs_path
+            .as_deref()
+            .map(amg_ui::prefs::Prefs::load_or_default)
+            .unwrap_or_default()
+    });
     let (gpu, jobs, slot, registry) = startup.in_scope(|| -> anyhow::Result<_> {
         let mut cfg = GpuConfig::from_env();
+        if std::env::var_os(WGPU_BACKEND_ENV).is_none()
+            && let Some(v) = prefs.graphics.backend.env_value()
+        {
+            cfg = cfg.with_backend(BackendSelection::parse(Some(v))?);
+        }
         cfg.optional_features |= amg_render::OPTIONAL_FEATURES;
         // Allowed before the event loop (spec §2 step 2).
         let gpu = Gpu::new_blocking(&cfg).context("open the GPU device")?;
@@ -188,28 +206,42 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
             if !egui_glue::shares_device(&rs, &gpu) {
                 return Err(anyhow!("egui does not draw with the shared Gpu device").into());
             }
-            egui_glue::install(&rs, Arc::clone(&gpu), &RendererConfig::default(), 1)?;
+            let renderer = RendererConfig {
+                msaa_samples: prefs.graphics.msaa_samples(),
+                ..RendererConfig::default()
+            };
+            egui_glue::install(&rs, Arc::clone(&gpu), &renderer, 1)?;
             let view = egui_glue::with_renderer(&rs, |r| r.create_view([1, 1]))
                 .context("renderer installed")?;
-            let mut app = AmalgamApp::new(AppConfig {
-                jobs: Arc::clone(&app_jobs),
-                repaint: slot,
-                // RND-17: view settings (the ground grid) are remembered per user.
-                viewport: Box::new(
-                    RenderViewport::new(rs.clone(), view)
-                        .with_prefs_path(amg_ui::view_prefs::default_view_prefs_path()),
-                ),
-                registry,
-                theme: args.theme,
-                layout_path: default_layout_path(),
-            });
+            let mut app = AmalgamApp::with_prefs(
+                AppConfig {
+                    jobs: Arc::clone(&app_jobs),
+                    repaint: slot,
+                    // RND-17: view settings (the ground grid) are remembered per user.
+                    viewport: Box::new(
+                        RenderViewport::new(rs.clone(), view)
+                            .with_prefs_path(amg_ui::view_prefs::default_view_prefs_path()),
+                    ),
+                    registry,
+                    theme: args.theme.unwrap_or(prefs.general.theme),
+                    layout_path: default_layout_path(),
+                },
+                prefs.clone(),
+            );
+            app.set_prefs_path(prefs_path.clone());
+            if let Some(t) = args.theme {
+                app.set_theme(t);
+            }
             app.set_log_dir(log_dir);
             // UI-19: native dialogs modal to this window, Open Recent, crash recovery. The
             // recovery check runs before the first frame; recovering happens on jobs.
             app.set_file_dialog_backend(Arc::new(RfdDialogs::with_parent(cc)));
             app.set_recent_path(default_recent_path());
             if let Some(dir) = &args.recovery_dir {
-                app.set_recovery(Some(RecoveryConfig::new(dir)));
+                app.set_recovery(Some(RecoveryConfig {
+                    snapshot_interval: prefs.general.autosave_interval(),
+                    ..RecoveryConfig::new(dir)
+                }));
                 let n = app.check_recovery();
                 tracing::info!(candidates = n, dir = %dir.display(), "recovery check");
             }
@@ -364,6 +396,14 @@ mod tests {
         assert!(a.demo);
         assert_eq!(a.tris, 5000);
         assert_eq!(a.open.as_deref(), Some(std::path::Path::new("part.amg")));
+    }
+
+    /// UI-11: without `--theme` the preference decides; with it, the flag wins.
+    #[test]
+    fn the_theme_flag_is_optional() {
+        assert_eq!(parse(&[]).theme, None);
+        assert_eq!(parse(&["--theme", "light"]).theme, Some(Theme::Light));
+        assert!(parse_args_from(["--theme".to_owned(), "pink".to_owned()]).is_err());
     }
 
     #[test]

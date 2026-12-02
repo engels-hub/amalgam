@@ -22,6 +22,7 @@ use amg_render::MeshData;
 use crate::module::{Registrar, UiModule};
 use crate::scene::{BodyTessellator, DisplayMesh, DisplayQuality, TessellateError};
 
+pub mod prefs;
 pub mod preview;
 
 inventory::submit! { UiModule { id: "implicit", register } }
@@ -29,6 +30,8 @@ inventory::submit! { UiModule { id: "implicit", register } }
 /// Registers the implicit body tessellator and the ray-march preview layer (IMP-05).
 pub fn register(r: &mut Registrar<'_>) {
     r.tessellator(ImplicitTessellator);
+    // UI-11: the display quality of implicit bodies is a preference.
+    r.prefs_page(prefs::PAGE);
     r.doc_layer(crate::layer::DocLayerDef {
         id: "implicit.raymarch",
         create: || Box::new(preview::RayMarchLayer::default()),
@@ -76,6 +79,10 @@ impl BodyTessellator for ImplicitTessellator {
 
     fn depends_on_quality(&self) -> bool {
         true
+    }
+
+    fn quality_key(&self) -> Option<&'static str> {
+        Some(prefs::QUALITY_KEY)
     }
 
     fn tessellate(

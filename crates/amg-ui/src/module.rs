@@ -233,6 +233,13 @@ impl Registrar<'_> {
         self.reg.add_drop_handler(self.module, h);
     }
 
+    /// Adds a preferences page (UI-11): a page of the Preferences dialog after the framework
+    /// pages, over the module's own `prefs.toml` table (see [`crate::prefs::PrefsPageDef`]).
+    /// A duplicate id, or a framework table name, is a registration conflict.
+    pub fn prefs_page(&mut self, def: crate::prefs::PrefsPageDef) {
+        self.reg.add_prefs_page(self.module, def);
+    }
+
     /// Adds a body tessellator (UI-20). The most recently registered one that handles a
     /// `BodyGeom` variant is used.
     pub fn tessellator(&mut self, t: impl crate::scene::BodyTessellator) {

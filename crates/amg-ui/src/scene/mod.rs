@@ -627,6 +627,8 @@ struct Core {
     uploader: Arc<dyn MeshUploader>,
     tessellators: Vec<Arc<dyn BodyTessellator>>,
     quality: DisplayQuality,
+    /// Per-kind quality overrides by [`BodyTessellator::quality_key`] (UI-11).
+    quality_overrides: BTreeMap<&'static str, DisplayQuality>,
     next_key: u32,
     next_mesh: u64,
     next_inst: u64,
@@ -678,6 +680,13 @@ impl Core {
         i
     }
 
+    /// The quality of committed bodies of `t`: its kind's override, else the scene's.
+    fn model_quality(&self, t: &dyn BodyTessellator) -> DisplayQuality {
+        t.quality_key()
+            .and_then(|k| self.quality_overrides.get(k).copied())
+            .unwrap_or(self.quality)
+    }
+
     fn spawn(&mut self, set: Set, id: BodyId, e: &mut Entry, jobs: &JobSystem) {
         if let Some(old) = e.pending.take() {
             old.cancel();
@@ -702,7 +711,7 @@ impl Core {
         let uploader = Arc::clone(&self.uploader);
         // Previews follow a dialog's values: coarse and fast.
         let quality = match set {
-            Set::Model => self.quality,
+            Set::Model => self.model_quality(t.as_ref()),
             Set::Preview => DisplayQuality::Preview,
         };
         let label = match set {
@@ -1025,6 +1034,7 @@ impl SceneAdapter {
                 uploader,
                 tessellators,
                 quality: DisplayQuality::Normal,
+                quality_overrides: BTreeMap::new(),
                 next_key: 0,
                 next_mesh: 0,
                 next_inst: 0,
@@ -1614,11 +1624,64 @@ impl SceneAdapter {
         if self.core.quality == q {
             return;
         }
-        self.core.quality = q;
-        for (id, e) in &mut self.bodies {
-            if tess::find(&self.core.tessellators, &e.geom).is_some_and(|t| t.depends_on_quality())
-            {
-                self.core.spawn(Set::Model, *id, e, jobs);
+        self.retessellate_if(jobs, |core| core.quality = q);
+    }
+
+    /// The display quality of committed bodies without an override.
+    pub fn quality(&self) -> DisplayQuality {
+        self.core.quality
+    }
+
+    /// Sets (`Some`) or removes (`None`) the quality of committed bodies whose tessellator
+    /// reports `key` as its [`BodyTessellator::quality_key`] (additive, UI-11: module
+    /// preference pages, e.g. the implicit display quality). Bodies whose quality changes are
+    /// tessellated again, latest-wins like [`Self::change_quality`].
+    pub fn set_quality_override(
+        &mut self,
+        key: &'static str,
+        q: Option<DisplayQuality>,
+        jobs: &JobSystem,
+    ) {
+        if self.core.quality_overrides.get(key).copied() == q {
+            return;
+        }
+        self.retessellate_if(jobs, |core| match q {
+            Some(q) => {
+                core.quality_overrides.insert(key, q);
+            }
+            None => {
+                core.quality_overrides.remove(key);
+            }
+        });
+    }
+
+    /// The per-kind quality overrides (UI-11).
+    pub fn quality_overrides(&self) -> &BTreeMap<&'static str, DisplayQuality> {
+        &self.core.quality_overrides
+    }
+
+    /// Applies `change` to the quality settings, then tessellates again every committed body
+    /// whose output depends on the quality and whose effective quality changed.
+    fn retessellate_if(&mut self, jobs: &JobSystem, change: impl FnOnce(&mut Core)) {
+        let before: Vec<(BodyId, DisplayQuality)> = self
+            .bodies
+            .iter()
+            .filter_map(|(id, e)| {
+                let t = tess::find(&self.core.tessellators, &e.geom)?;
+                t.depends_on_quality()
+                    .then(|| (*id, self.core.model_quality(t.as_ref())))
+            })
+            .collect();
+        change(&mut self.core);
+        for (id, old) in before {
+            let Some(e) = self.bodies.get_mut(&id) else {
+                continue;
+            };
+            let Some(t) = tess::find(&self.core.tessellators, &e.geom) else {
+                continue;
+            };
+            if self.core.model_quality(t.as_ref()) != old {
+                self.core.spawn(Set::Model, id, e, jobs);
             }
         }
     }

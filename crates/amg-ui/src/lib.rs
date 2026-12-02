@@ -60,6 +60,10 @@
 //! ASM-10 adds [`assembly`] (lane E): the active component, grounding, pending positions and the
 //! assembly menus in the browser.
 //!
+//! UI-11 adds [`prefs`]: `prefs.toml` (versioned, unknown keys kept), the Preferences dialog
+//! (General, Navigation presets, the shortcut editor with conflicts, Graphics) and module pages
+//! (`Registrar::prefs_page`).
+//!
 //! egui is 0.36.2 (QUESTIONS #23); its `Panel` and the eframe `logic`/`ui` split already exist
 //! there, so the spec's 0.37 names apply unchanged.
 
@@ -88,6 +92,7 @@ pub mod notify;
 pub mod panel;
 pub mod params;
 pub mod pick;
+pub mod prefs;
 pub mod preview;
 pub mod registry;
 pub mod scene;

@@ -55,6 +55,8 @@ pub struct UiRegistry {
     position_guard: Option<(&'static str, crate::guard::PositionGuard)>,
     /// Viewport grab handlers in registration order (additive, ASM-12).
     grab_handlers: Vec<(&'static str, crate::tool::GrabHandler)>,
+    /// Module preference pages by id (UI-11).
+    prefs_pages: BTreeMap<&'static str, (&'static str, crate::prefs::PrefsPageDef)>,
 }
 
 impl fmt::Debug for UiRegistry {
@@ -295,6 +297,25 @@ impl UiRegistry {
             return;
         }
         self.position_guard = Some((module, guard));
+    }
+
+    pub(crate) fn add_prefs_page(&mut self, module: &'static str, def: crate::prefs::PrefsPageDef) {
+        if crate::prefs::RESERVED_TABLES.contains(&def.id) {
+            conflict("preferences page", def.id, "app", module);
+            return;
+        }
+        if let Some((first, _)) = self.prefs_pages.get(def.id) {
+            conflict("preferences page", def.id, first, module);
+            return;
+        }
+        self.prefs_pages.insert(def.id, (module, def));
+    }
+
+    /// The module preference pages, by order then id (UI-11).
+    pub fn prefs_pages(&self) -> Vec<crate::prefs::PrefsPageDef> {
+        let mut v: Vec<_> = self.prefs_pages.values().map(|(_, d)| *d).collect();
+        v.sort_by_key(|d| (d.order, d.id));
+        v
     }
 
     /// The registered position guard (additive, ASM-02; see [`crate::guard`]).

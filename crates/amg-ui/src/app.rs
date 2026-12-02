@@ -167,6 +167,8 @@ pub(crate) enum ShellRequest {
     ),
     /// Set or clear the scene's transient placements (additive, ASM-02).
     PlacementOverlay(DocTabId, Option<Arc<amg_doc::Placements>>),
+    /// Open the Preferences dialog (UI-11).
+    OpenPreferences,
 }
 
 /// Read-only view for enablement, providers and panels.
@@ -346,6 +348,11 @@ impl AppCx<'_> {
     /// Opens the S-key command search at the cursor.
     pub fn open_search(&mut self) {
         self.requests.push(ShellRequest::OpenSearch);
+    }
+
+    /// Opens the Preferences dialog at the end of the frame (UI-11).
+    pub fn open_preferences(&mut self) {
+        self.requests.push(ShellRequest::OpenPreferences);
     }
 
     /// Queues restoring the selection set `name` of this document (end of frame, when it is
@@ -649,6 +656,15 @@ pub struct AmalgamApp {
     pub(crate) picks: Box<dyn PickService>,
     /// Open module dialogs with the document they belong to (additive, IO-15).
     pub(crate) dialogs: Vec<(DocTabId, Box<dyn crate::dialog::AppDialog>)>,
+    /// The applied preferences (UI-11).
+    pub(crate) prefs: crate::prefs::Prefs,
+    /// Where Apply / OK write `prefs.toml` (`None`: not persisted, e.g. tests).
+    pub(crate) prefs_path: Option<PathBuf>,
+    /// The open Preferences dialog (UI-11).
+    pub(crate) prefs_dialog: Option<crate::prefs::PrefsDialog>,
+    /// The overrides of `shortcuts.toml` (or [`Self::set_shortcut_overrides`]); the
+    /// preferences' shortcuts are laid over them.
+    pub(crate) file_shortcuts: ShortcutOverrides,
 }
 
 impl std::fmt::Debug for AmalgamApp {
@@ -675,6 +691,12 @@ const NO_WORKSPACE: WorkspaceId = WorkspaceId("design");
 impl AmalgamApp {
     /// An app with one empty document in the first workspace.
     pub fn new(cfg: AppConfig) -> AmalgamApp {
+        AmalgamApp::with_prefs(cfg, crate::prefs::Prefs::default())
+    }
+
+    /// Like [`Self::new`] with the user's preferences applied from the start (UI-11), so the
+    /// first document already has the preferred unit and navigation.
+    pub fn with_prefs(cfg: AppConfig, prefs: crate::prefs::Prefs) -> AmalgamApp {
         let workspace = cfg.registry.default_workspace().unwrap_or(NO_WORKSPACE);
         let mut viewport = cfg.viewport;
         let picks = viewport
@@ -721,15 +743,24 @@ impl AmalgamApp {
             files: crate::file::FileState::default(),
             picks,
             dialogs: Vec::new(),
+            prefs: crate::prefs::Prefs::default(),
+            prefs_path: None,
+            prefs_dialog: None,
+            file_shortcuts: ShortcutOverrides::none(),
         };
         app.scene = SceneAdapter::new(
             Box::new(CpuSceneBackend::new()),
             app.registry.tessellators(),
         );
         app.shortcuts = ShortcutMap::build(&app.registry, &app.shortcut_overrides);
+        let custom = prefs != crate::prefs::Prefs::default();
+        app.prefs = prefs;
         app.load_layouts();
         app.new_document();
         app.ensure_dock(workspace);
+        if custom {
+            app.set_prefs(app.prefs.clone());
+        }
         app
     }
 
@@ -904,6 +935,7 @@ impl AmalgamApp {
                     }
                 }
                 ShellRequest::OpenDialog(doc, d) => self.dialogs.push((doc, d.0)),
+                ShellRequest::OpenPreferences => self.open_preferences(),
                 ShellRequest::PickFile(req, tx) => self.pick_file_for(req, tx),
                 ShellRequest::OpenSearch => {
                     let at = self
@@ -1056,9 +1088,20 @@ impl AmalgamApp {
         &self.shortcuts
     }
 
-    /// Replaces the user's shortcut overrides and rebuilds the map.
+    /// Replaces the user's shortcut overrides (the `shortcuts.toml` layer; the preferences'
+    /// shortcuts stay laid over them) and rebuilds the map.
     pub fn set_shortcut_overrides(&mut self, overrides: ShortcutOverrides) {
-        self.shortcut_overrides = overrides;
+        self.file_shortcuts = overrides;
+        self.rebuild_shortcuts();
+    }
+
+    /// The `shortcuts.toml` overrides under the preferences' ones (UI-11).
+    pub fn file_shortcut_overrides(&self) -> &ShortcutOverrides {
+        &self.file_shortcuts
+    }
+
+    pub(crate) fn rebuild_shortcuts(&mut self) {
+        self.shortcut_overrides = self.prefs.shortcut_overrides(&self.file_shortcuts);
         self.shortcuts = ShortcutMap::build(&self.registry, &self.shortcut_overrides);
         self.repaint();
     }
@@ -1109,7 +1152,14 @@ impl AmalgamApp {
     /// `CpuSceneBackend`). The scene is rebuilt from the active document on the next frame.
     pub fn set_scene_backend(&mut self, backend: Box<dyn SceneBackend>) {
         self.scene.clear();
+        let quality = self.scene.quality();
+        let overrides = self.scene.quality_overrides().clone();
         self.scene = SceneAdapter::new(backend, self.registry.tessellators());
+        // The display-quality preferences stay (UI-11).
+        self.scene.set_quality(quality);
+        for (key, q) in overrides {
+            self.scene.set_quality_override(key, Some(q), &self.jobs);
+        }
         self.scene_doc = None;
         self.repaint();
     }
@@ -1131,6 +1181,18 @@ impl AmalgamApp {
         self.untitled += 1;
         let name = format!("Untitled {}", self.untitled);
         let mut document = Document::new(&name);
+        // The preferred unit of new documents (UI-11); not an undo step.
+        let unit = self.prefs.general.default_length_unit;
+        if unit != document.design().meta().default_units.length {
+            let cmd = DocCommand::SetDesignMeta {
+                name: None,
+                default_units: Some(amg_doc::UnitPrefs { length: unit }),
+            };
+            if let Err(e) = document.apply(cmd) {
+                tracing::warn!("new document: cannot set the default unit: {e}");
+            }
+            document.history_mut().clear_history();
+        }
         // Nothing to save yet: an untouched new document closes without a prompt (UI-19).
         document.history_mut().mark_saved();
         self.add_document(name, document)
@@ -1149,7 +1211,7 @@ impl AmalgamApp {
             recovery: None,
             camera: crate::nav::home_camera(),
             selection: Selection::default(),
-            nav: Navigator::default(),
+            nav: Navigator::new(self.prefs.navigation.bindings()),
             tools: ToolState::default(),
             view: None,
             bounds: amg_core::Aabb3::EMPTY,
@@ -1162,6 +1224,11 @@ impl AmalgamApp {
             blobs: amg_doc::io::BlobStore::new(),
         });
         self.active = self.docs.len() - 1;
+        self.docs[self.active]
+            .tools
+            .frame
+            .preview
+            .set_debounce(self.prefs.general.preview_debounce());
         self.start_recovery_session(id);
         self.repaint();
         id
@@ -1263,10 +1330,13 @@ impl AmalgamApp {
         &self.docs[self.active].nav
     }
 
-    /// Sets the navigation preset of every open document (UI-11 persists it).
+    /// Sets the navigation preset of every open document and of new ones (the other
+    /// navigation preferences stay; UI-11 persists it through [`Self::set_prefs`]).
     pub fn set_nav_preset(&mut self, preset: crate::nav::NavPreset) {
+        self.prefs.navigation.preset = preset;
+        let b = self.prefs.navigation.bindings();
         for d in &mut self.docs {
-            d.nav.set_bindings(preset.bindings());
+            d.nav.set_bindings(b.clone());
         }
     }
 
