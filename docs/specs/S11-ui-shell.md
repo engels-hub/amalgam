@@ -3802,3 +3802,13 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
   calls in `am::{browser, settings}`, `inspect::{measure, props, section, section_tool}`,
   `io::canvas_tool` and `mesh::{analysis, combine, convert, thickness, tool}` now call
   `crate::busy::spinner(ui)` (AccessKit label "Working").
+
+### 2026-12-02: from IMP-13 (lane C; `amg-ui` framework, one line, additive)
+- `amg-ui/src/lib.rs` declares the new domain module `pub mod implicit;` (lane C, S08), which
+  registers `ImplicitTessellator` for `BodyGeom::Implicit` with `Registrar::tessellator`. No other
+  framework change: the scene adapter's existing job / latest-wins / quality path and the status
+  bar activity indicator ("Display body") are used as they are. The `implicit.primitive` generic
+  dialog (UI-05) adds the command `feature.implicit.primitive` to Design > Solid > Create
+  (dropdown, not pinned). Its UI-24 pictogram is one additive entry in `icons::cmd::FEATURE_SET`
+  (`IMPLICIT_PRIMITIVE = "implicit-primitive"`, asset `assets/icons/cmd/implicit-primitive.svg`:
+  a filled ball with two dashed iso-contours), so `command_icons` keeps passing.

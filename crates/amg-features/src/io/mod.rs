@@ -68,8 +68,8 @@ pub enum ImportPrepError {
     /// A solid body has no face to tessellate.
     #[error("solid body {0:?} has no faces to export")]
     NoFaces(BodyId),
-    /// An implicit or form body is selected.
-    #[error("body {0:?} is an implicit/form body; convert it to a mesh first")]
+    /// A form body is selected (implicit bodies are meshed for export since IMP-13).
+    #[error("body {0:?} is a form body; convert it to a mesh first")]
     UnsupportedBody(BodyId),
     /// The selection has no exportable body.
     #[error("nothing selected to export")]

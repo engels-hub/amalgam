@@ -1564,3 +1564,13 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
 - **Requests (not implemented):**
   - **S10:** `OverlayList::image_plane_with(img, corners, opacity, depth: DepthMode)` (or a depth field) so a canvas with *Display through* draws over bodies (x-ray / always on top); optional image-plane handles in the GPU pick pass so a canvas can be clicked in the view.
   - **S11 / UI-18 (lane D):** connect `sketch.canvas` to `io.canvas` and update `canvas_and_project_to_surface_are_disabled_with_the_reason`.
+
+### 2026-12-02: from IMP-13 (lane C; `amg-features::io::export`, additive, flagged)
+- `scene_from_document` exports implicit bodies: `BodyGeom::Implicit` is meshed with
+  `amg_features::implicit::mesh_for_export` (cached by graph hash and cell size), at the
+  `ExportQuality` matching the body's refinement (`ExportQuality::from_surface_deviation`: Low →
+  Draft 0.4 mm, Medium → Normal 0.2 mm, High → Fine 0.1 mm cells; Medium when no refinement is
+  set, so a selection of implicit bodies needs no refinement). A meshing failure is
+  `ImportPrepError::Feature`. `ImportPrepError::UnsupportedBody` now means form bodies only (doc
+  and message updated). No `ExportPrep` field added. Test:
+  `crates/amg-features/tests/implicit_export.rs`.

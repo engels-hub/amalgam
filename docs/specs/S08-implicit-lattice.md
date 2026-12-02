@@ -411,6 +411,13 @@ pub struct ImplicitToMeshFeature  { pub body: BodyId, pub cell_size: Expr, pub s
 /// Cached by (graph hash, cell size); `ExportQuality` maps to a cell size (Draft 0.4, Normal 0.2, Fine 0.1 mm).
 pub fn mesh_for_export(g: &Arc<SdfGraph>, q: ExportQuality, ctx: &JobCtx) -> Result<Arc<IndexedMesh>, ImplicitFeatureError>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum ExportQuality { Draft, Normal, Fine }
+// IMP-13 as built (additive): ExportQuality also derives Hash + Default (Normal);
+//   impl ExportQuality { pub const fn cell_size(self) -> f64; pub fn from_surface_deviation(mm: f64) -> Self }
+//   pub enum MeshPurpose { Export /* MeshOpts::new */, Display /* no decimation */ }
+//   pub fn cached_mesh(g: &Arc<SdfGraph>, cell: f64, p: MeshPurpose, ctx: &JobCtx) -> Result<Arc<IndexedMesh>, ImplicitFeatureError>;
+//   pub struct MeshCache; impl MeshCache { pub fn shared() -> &'static MeshCache; pub fn new(budget: usize) -> Self;
+//       pub fn get(..) -> Option<Arc<IndexedMesh>>; pub fn get_or_mesh(..); pub fn stats(&self) -> MeshCacheStats; pub fn clear(&self) }
+//   amg_ui::implicit::{ImplicitTessellator, display_cell_size(bounds: Aabb3, q: DisplayQuality) -> f64}
 
 // IMP-11 as built (amg_features::implicit):
 //   pub enum PrimitiveParams { Sphere { radius }, Box { size: [Expr; 3], corner_radius },
@@ -472,7 +479,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 | IMP-05 | Viewport ray-march preview: `RayMarcher` over `SdfBricks` (brick DDA, sphere tracing, bisection, grid normals, S10 lights), `ExternalLayer` output, coarse/fine rebuild; wiring in `amg-ui::implicit` | IMP-02, RND-03, UI-20 | P1 | Todo | R2 at 1920×1080: ray-march pass ≤ 8 ms GPU time on the reference machine. Coarse rebuild after a parameter edit < 300 ms. A WARP golden image (S10 §15 thresholds) of R2 passes. Silhouettes of the ray-march and of the IMP-04 mesh drawn by S10 differ in ≤ 0.5 % of pixels. Never blocks the UI thread (rebuilds are jobs). |
 | IMP-06 | Lattices: TPMS (5 kinds × sheet/network), periodic struts (6 built-in cells + custom `UnitCell`), round-cone beams, `BeamGraph` + `from_periodic` clipping, `InBody` node (lattice ∩ body + skin + solid regions, open faces) | IMP-02, IMP-04 | P1 | Todo | Network mode at `c = 0` for gyroid, Schwarz P and diamond gives volume fraction 0.5 ± 0.005 (1e6 Monte Carlo samples). Sheet wall thickness measured on the mesh (MESH-11) within ±5 % of target or ±1 cell. Strut lattice volume matches Monte Carlo of the explicit capsule union within 1 %. `from_periodic` on a cell-aligned box gives the analytic beam count, and every kept beam end lies in the region within 1e-4 mm. R2 full pipeline (sample + mesh at 0.2 mm) < 30 s; output watertight and manifold. Golden tests for each cell type. |
 | IMP-16 | Fields and grading: `FieldNode` (distance, `FieldExpr`, projected image, grid), `Ramp`, field-driven `Scalar` in offset/shell/lattice thickness, Lipschitz bounds for fields | IMP-06, IMP-12 | P1 | Todo | A gyroid with thickness ramped linearly in z (0.5 → 1.5 mm over 40 mm): measured wall thickness per 5 mm slab within ±5 % of the ramp. Graded strut radii equal the ramp at the beam end nodes exactly. `FieldExpr` table tests (≥ 60 cases, including errors with spans). Image field equals pixel values at pixel centres. Finite-difference test: no field-driven graph exceeds its Lipschitz bound. |
-| IMP-13 | Implicit display and export plumbing: `BodyTessellator` for `BodyGeom::Implicit` in `amg-ui::implicit`, `mesh_for_export` with a (graph hash, cell size) cache | IMP-04, IMP-11, UI-20 | P1 | Todo | Implicit bodies show in the viewport at Preview/Normal/Fine quality without blocking the UI (latest-wins). A second `mesh_for_export` call for the same graph and quality returns the cached `Arc` in < 1 ms. An implicit body exported through IO-11 gives a watertight 3MF that the IO-02 reader loads back with the same triangle count. |
+| IMP-13 | Implicit display and export plumbing: `BodyTessellator` for `BodyGeom::Implicit` in `amg-ui::implicit`, `mesh_for_export` with a (graph hash, cell size) cache | IMP-04, IMP-11, UI-20 | P1 | Review | Implicit bodies show in the viewport at Preview/Normal/Fine quality without blocking the UI (latest-wins). A second `mesh_for_export` call for the same graph and quality returns the cached `Arc` in < 1 ms. An implicit body exported through IO-11 gives a watertight 3MF that the IO-02 reader loads back with the same triangle count. |
 | IMP-08 | Implicit modeling features: `implicit.from_body`, `implicit.combine` (smooth booleans), `implicit.shell` (variable thickness), `implicit.offset`, `implicit.to_mesh`; their generic dialogs | IMP-11, IMP-12, IMP-13, IMP-16, UI-05 | P1 | Todo | Each is a registered feature: undoable, parametric, serialises round-trip, reports health. Smooth union of two r = 10 mm spheres (blend 2 mm) matches a Monte Carlo volume of the analytic field within 0.5 %. A field-driven shell has measured thickness within ±1 cell of the field. `implicit.to_mesh` gives a watertight `BodyGeom::Mesh`. Golden tests for each. Cross-type inputs (QUESTIONS #63, decided): a solid or mesh combined with an implicit body gives an implicit result (the other operand enters as a `MeshSdf`); test: lattice minus a solid cylinder stays `BodyGeom::Implicit`, no mesh is built until `implicit.to_mesh` or export, and the result volume matches a Monte Carlo reference within 1 %. |
 | IMP-15 | Volumetric Lattice feature (`implicit.lattice`) on solid/mesh/implicit bodies: cell library, cell size, rotation, uniform/graded thickness, skin with open faces, solid regions, min-feature warning; Lattice dialog in `amg-ui::implicit` with ray-march preview | IMP-06, IMP-16, IMP-08, IMP-05, BREP-08, UI-05 | P1 | Todo | Lattice on a corpus STEP bracket (via BREP-08) and on a corpus mesh: undoable, parametric (cell-size edit recomputes only the lattice and dependents), serialises round-trip. No skin within 1 cell of an open face; solid within `distance` of a solid-region face. A thickness below `min_feature` gives a warning. R3 completes (bake + lattice + mesh) < 45 s, watertight. Golden tests `lattice_*`. |
 | IMP-07 | FEA-driven variation: `FieldParam::StudyResult` (von Mises, displacement, safety factor) via `SampledGrid::from_dense`, out-of-date when the study changes | IMP-16, IMP-15, FEM-06 | P2 | Todo | On the S13 plate-with-hole study, strut radius follows the von Mises ramp: in the top-decile stress region the mean measured radius is ≥ 90 % of the ramp maximum, in the bottom decile ≤ 110 % of the ramp minimum. Re-solving the study marks the lattice out of date, and recompute picks up the new field. |
@@ -1011,8 +1018,76 @@ Reference cases (generators and data in `amg-implicit` tests and `testdata/`):
   meshes (above); for R2 the MESH-10 chunked parallel decimation pattern (or a cheaper first
   tolerance) is the obvious lever.
 
+### 2026-12-02 - IMP-13 Implicit display and export plumbing (lane C)
+- **Landed:**
+  - `amg-features::implicit` (`src/implicit/export.rs`): `ExportQuality { Draft, Normal, Fine }`
+    (`cell_size()` 0.4 / 0.2 / 0.1 mm, `from_surface_deviation`), `mesh_for_export` (S08
+    signature), plus `cached_mesh(g, cell, MeshPurpose, ctx)`, `MeshPurpose { Export, Display }`,
+    `MeshCache` (`shared()`, `new(budget)`, `get`, `get_or_mesh`, `stats`, `clear`),
+    `MeshCacheStats`, `SHARED_BUDGET` (512 MiB). Key = (graph hash, cell size bits, purpose); LRU
+    by bytes; a cancelled or failed run stores nothing; the empty solid gives an empty mesh.
+  - `amg-features::implicit` (`src/implicit/dialog.rs`): the `implicit.primitive` generic dialog
+    (UI-05; shape chooser, per-shape values, Placement group), command
+    `feature.implicit.primitive` in Design > Solid > Create (dropdown), so implicit bodies can
+    be made in the app (IMP-11 leftover 2, for the primitive only).
+  - `amg-ui::implicit` (new module, registered as UI module `implicit`): `ImplicitTessellator`
+    (`depends_on_quality() = true`, no edges, closed) and `display_cell_size`.
+  - `amg-features::io::export` (IO lane, additive, S12 Interface changes 2026-12-02): implicit
+    bodies export through `mesh_for_export` instead of `UnsupportedBody`.
+  - `amg-ui/src/lib.rs`: `pub mod implicit;`; `icons::cmd::FEATURE_SET` gains
+    `IMPLICIT_PRIMITIVE` (`assets/icons/cmd/implicit-primitive.svg`) (S11 Interface changes
+    2026-12-02).
+  - Tests: `crates/amg-features/tests/implicit_export.rs` (5), dialog unit tests (2),
+    `crates/amg-ui/tests/implicit_display.rs` (4, one kittest), `implicit::tests` (1).
+- **Design as built:**
+  - Export meshes use `MeshOpts::new(cell)` (sharp features, decimated to half a cell, IMP-04
+    acceptance ladder). Display meshes skip the decimation (it is ~10x the extraction): raw DC,
+    flat shaded (smooth vertex normals would round the sharp edges the QEF keeps), CPU sampling.
+  - Display cell: the export cell of the matching quality (Preview 0.4, Normal 0.2, Fine 0.1 mm)
+    clamped to 32..96 / 64..192 / 128..384 cells on the longest side of the graph bounds, so
+    tiny bodies keep a shape and big ones stay interactive.
+  - Non-blocking / latest-wins / busy feedback come from the scene adapter as it is: the
+    tessellator runs in its "Display body" job (the status-bar activity indicator shows it after
+    the grace), a new geometry cancels the pending job, and quality changes re-run only
+    quality-dependent bodies. Dialog previews show at Preview quality.
+  - Export quality of an implicit body follows its `ExportRefinement` (Low → Draft, Medium →
+    Normal, High → Fine; Medium when none is set). No `ExportPrep` field was added.
+- **Evidence** (debug-optimised test build, 16-thread dev machine, shared with another worker):
+  - DW1: torus 15/4 through `SceneAdapter` + `UiRegistry::build()` tessellators: Preview 0.4 mm
+    41 648 triangles, Normal 0.2 mm 169 024, Fine 0.1 mm 680 704; all closed, bounds within one
+    cell of the analytic box, worst |d| at vertices 9.7e-3 / 2.5e-3 / 6.5e-4 mm. `change_quality`
+    takes 52 / 17 µs on the UI thread, the jobs 158 / 370 ms. Latest-wins: three graphs pushed at
+    Fine, slowest `handle_events` 80 µs, 2 jobs superseded, the last graph shown (z within a
+    cell). Kittest: the Implicit Primitive dialog (Shape, Radius, Origin X, Rotation Z shown)
+    commits a torus 40/12; at Fine it is displayed after 1.25 s (744 624 triangles), slowest UI
+    frame 2.3 ms, the status bar showed "Display body".
+  - DW2: torus 10/3 at Normal: first `mesh_for_export` 459 ms (1 592 triangles after
+    decimation), worst of 1 000 repeated calls 1.1 µs (same `Arc`), a separately built equal
+    graph 0.2 µs (same `Arc`); Draft and the display mesh are separate entries.
+  - DW3: sphere r 10 + torus 12/3 (rotated, moved) via `scene_from_document` → IO-11 3MF with
+    `ValidityPolicy::Require` → strict IO-02 import: Draft 268 + 986 and Normal 1 080 + 1 744
+    triangles written and read back with equal counts, both watertight (MESH-02) before and
+    after; `check_export` valid; the scene holds the cached `Arc`s.
+  - Gates: `cargo nextest run -p amg-implicit -p amg-features -p amg-ui --features
+    amg-ui/testing`: 1 234 tests, all pass (3 pre-existing skips) after the pictogram was added
+    (the first run failed only `command_icons`, which wants a UI-24 pictogram for every
+    command); amg-ui alone 594 passed. `cargo clippy --workspace --all-targets -- -D warnings`
+    and `cargo clippy --workspace -- -D warnings` clean (with `AMG_VCPKG_INSTALLED` pointing at
+    a Manifold install). `cargo fmt -p <pkg> --check` passes (`--all` still hits os error 206).
+- **Deviations:** `mesh_for_export` / `ExportQuality` live in `amg_features::implicit` as the
+  Interfaces say; the extra `cached_mesh` / `MeshCache` / `MeshPurpose` are additive. The
+  `implicit.primitive` dialog was not in the WP title; it was needed so implicit bodies can be
+  created and seen in `cargo app`. Display runs on the CPU (no `Gpu` reaches a tessellator job).
+- **Leftovers:** (1) The app always displays at Normal (the framework has no quality setting
+  yet; Fine is reachable through `SceneAdapter::change_quality`). (2) GPU sampling for display
+  (a `GpuEvaluator` in the tessellator) and the IMP-05 ray-march layer as the editing display.
+  (3) Concurrent requests for the same uncached key both mesh (the second insert wins); a
+  per-key in-flight table would avoid the double work. (4) `scene_from_document` meshes an
+  implicit body before checking that it has a placement in the selection (wasted work only for
+  component selections without it). (5) A very large body at Fine export (0.1 mm) is not capped.
+
 ## Interface changes
-None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code.
+None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code. IMP-13 (2026-12-02) changed `amg-features::io::export` (recorded in S12) and the `amg-ui` framework (module line, one pictogram; recorded in S11).
 ### 2026-12-01: IMP-11 (lane C; amg-doc, additive, recorded in S01 Interface changes)
 - `amg_doc::stub::SdfGraph` is `pub use amg_implicit::SdfGraph`; `StubBodyCodec` writes implicit
   bodies as `AMGI` (`SdfGraph::write_binary`) and reads them with `read_binary`; the legacy
