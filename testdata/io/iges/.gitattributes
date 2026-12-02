@@ -1,0 +1,5 @@
+# IO-07 IGES samples: byte-exact (CRLF as published, so the SHA-256 in README.md holds) and in
+# git-LFS like the other model files (the root .gitattributes has no IGES pattern; the
+# BREP-13 fixtures in testdata/brep/iges/ stay plain).
+*.igs filter=lfs diff=lfs merge=lfs -text
+*.iges filter=lfs diff=lfs merge=lfs -text

@@ -48,12 +48,15 @@ use crate::module::{GroupId, Registrar, UiModule};
 use crate::tool::{Tool, ToolInit};
 
 pub use brep_import::{
-    BREP_IMPORT_TITLE, BrepImportDialog, BrepLoaded, BrepSummary, ImportPicker, brep_format,
-    import_filters,
+    BREP_IMPORT_TITLE, BrepImportDialog, BrepLoaded, BrepSummary, IGES_IMPORT_TITLE, ImportPicker,
+    brep_format, brep_import_title, import_filters,
 };
 pub use canvas::{CALIBRATE_CMD, CANVAS_CMD, CanvasLayer, PictureState, Preview, ShownCanvas};
 pub use canvas_tool::{CalibrateTool, CanvasTool, PlaneChoice};
-pub use export::{ExportDialog, Outcome, dialog_formats, export_formats, step_available};
+pub use export::{
+    ExportDialog, Outcome, brep_available, dialog_formats, export_formats, is_brep_format,
+    step_available,
+};
 pub use import::{
     BACKGROUND_THRESHOLD, ImportDialog, IoJobError, Loaded, UnitSel, bed_fit, fmt_size,
     up_axis_extents,

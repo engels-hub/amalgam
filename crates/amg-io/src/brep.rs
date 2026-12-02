@@ -1,7 +1,7 @@
-//! STEP exchange (S12 §8, IO-06; cargo feature `brep`).
+//! STEP and IGES exchange (S12 §8, IO-06 and IO-07; cargo feature `brep`).
 //!
-//! S02 BREP-13 reads and writes STEP through XCAF into a plain-data [`ForeignModel`]. This
-//! module maps it to and from a [`BrepScene`]:
+//! S02 BREP-13 reads and writes STEP and IGES through XCAF into a plain-data [`ForeignModel`].
+//! This module maps it to and from a [`BrepScene`]:
 //!
 //! - one [`BrepObject`] per shared part (`ForeignModel::prototypes`), so instances of one part
 //!   stay one object (`instance_of`);
@@ -10,10 +10,15 @@
 //! - units: the geometry is already mm; the file's declared unit goes into
 //!   [`ImportReport::declared_unit`]. Exports are always written in mm.
 //!
-//! [`import_step_with`] heals every part itself (instead of BREP-13's built-in pass) so that it
-//! can tell, per part, how many fixes healing applied and whether the result passes
-//! `BRepCheck`: that is the [`HealthReport`]. Face colours follow the healing history.
+//! [`import_step_with`] and [`import_iges_with`] heal every part themselves (instead of
+//! BREP-13's built-in pass) so that they can tell, per part, how many fixes healing applied and
+//! whether the result passes `BRepCheck`: that is the [`HealthReport`]. Face colours follow the
+//! healing history.
+//!
+//! IGES (IO-07) takes the same path: it has no assemblies, so every root is a part (bodies
+//! only), and [`export_iges`] flattens assemblies into placed parts (IGES 5.3 MSBO solids, mm).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -110,6 +115,38 @@ impl BrepScene {
             walk(r, Transform::IDENTITY, &mut out);
         }
         out
+    }
+
+    /// The scene without assemblies (IO-07, IGES): one root per part instance, placed by its
+    /// transform from the scene root, named by its node and coloured by its own or its nearest
+    /// assembly's colour. Objects (and their sharing) are unchanged.
+    pub fn flattened(&self) -> BrepScene {
+        fn walk(node: &BrepNode, parent: Transform, color: Option<Rgba8>, out: &mut Vec<BrepNode>) {
+            let world = parent * node.transform;
+            let color = node.color.or(color);
+            match &node.content {
+                BrepContent::Shape(o) => out.push(BrepNode {
+                    name: node.name.clone(),
+                    transform: world,
+                    color,
+                    content: BrepContent::Shape(*o),
+                }),
+                BrepContent::Group(children) => {
+                    for c in children {
+                        walk(c, world, color, out);
+                    }
+                }
+            }
+        }
+        let mut roots = Vec::new();
+        for r in &self.roots {
+            walk(r, Transform::IDENTITY, None, &mut roots);
+        }
+        BrepScene {
+            objects: self.objects.clone(),
+            roots,
+            metadata: self.metadata.clone(),
+        }
     }
 
     /// Checks object indices, face indices and transforms.
@@ -490,6 +527,41 @@ pub fn import_step_with(
     opts: &BrepImportOptions,
     ctx: &JobCtx,
 ) -> Result<BrepImport, IoError> {
+    import_with(Format::Step, src, opts, ctx)
+}
+
+/// Reads an IGES file with the default [`BrepImportOptions`] (heal and check every part).
+/// The health report's failures are also in the report's warnings.
+///
+/// # Errors
+/// As [`import_iges_with`].
+pub fn import_iges(src: &Path, ctx: &JobCtx) -> Result<(BrepScene, ImportReport), IoError> {
+    let r = import_iges_with(src, &BrepImportOptions::default(), ctx)?;
+    Ok((r.scene, r.report))
+}
+
+/// Reads an IGES file into a [`BrepScene`] with its [`HealthReport`]: bodies only (IGES has no
+/// assemblies, every root is a part), in mm (the global section's unit is the declared unit).
+/// Run it in a job, as [`import_step_with`] (the IGES translator holds the kernel's global I/O
+/// lock while it reads).
+///
+/// # Errors
+/// As [`import_step_with`].
+pub fn import_iges_with(
+    src: &Path,
+    opts: &BrepImportOptions,
+    ctx: &JobCtx,
+) -> Result<BrepImport, IoError> {
+    import_with(Format::Iges, src, opts, ctx)
+}
+
+/// The shared STEP / IGES import: read without healing, then heal and check every part.
+fn import_with(
+    format: Format,
+    src: &Path,
+    opts: &BrepImportOptions,
+    ctx: &JobCtx,
+) -> Result<BrepImport, IoError> {
     let started = Instant::now();
     ctx.checkpoint()?;
     let bytes = std::fs::metadata(src)
@@ -503,12 +575,16 @@ pub fn import_step_with(
         read_colors: opts.read_colors,
         read_names: opts.read_names,
     };
-    let mut model = amg_brep::io::read_step(src, &read_opts, &ctx.sub(0.0, 0.8))
-        .map_err(|e| io_error(e, Format::Step, "import", src))?;
+    let read_ctx = ctx.sub(0.0, 0.8);
+    let read = match format {
+        Format::Iges => amg_brep::io::read_iges(src, &read_opts, &read_ctx),
+        _ => amg_brep::io::read_step(src, &read_opts, &read_ctx),
+    };
+    let mut model = read.map_err(|e| io_error(e, format, "import", src))?;
     let health = heal_and_check(&mut model, opts, &ctx.sub(0.8, 1.0))?;
     let scene = scene_from_foreign(&model);
     let mut report = ImportReport {
-        format: Some(Format::Step),
+        format: Some(format),
         bytes,
         declared_unit: length_unit(model.source_unit_mm),
         applied_unit: Some(LengthUnit::Millimetre),
@@ -691,13 +767,44 @@ pub fn export_step(
     dst: &Path,
     ctx: &JobCtx,
 ) -> Result<ExportReport, IoError> {
+    export_with(scene, dst, Format::Step, ctx, |tmp, model| {
+        amg_brep::io::write_step(tmp, model, schema, ctx)
+    })
+}
+
+/// Writes `scene` as IGES 5.3 in mm: every placed part instance becomes a B-rep solid (MSBO;
+/// IGES has no assemblies, so the tree is flattened), with part names and colours. Atomic as
+/// [`export_step`].
+///
+/// # Errors
+/// As [`export_step`].
+pub fn export_iges(scene: &BrepScene, dst: &Path, ctx: &JobCtx) -> Result<ExportReport, IoError> {
+    // OCCT's IGES writer turns an assembly into one compound entity, which reads back as one
+    // body holding every part: write the placed instances as separate bodies instead.
+    let scene = if scene.has_assemblies() {
+        Cow::Owned(scene.flattened())
+    } else {
+        Cow::Borrowed(scene)
+    };
+    export_with(&scene, dst, Format::Iges, ctx, |tmp, model| {
+        amg_brep::io::write_iges(tmp, model, ctx)
+    })
+}
+
+/// The shared STEP / IGES export: validate, write to a temporary file next to `dst`, rename.
+fn export_with(
+    scene: &BrepScene,
+    dst: &Path,
+    format: Format,
+    ctx: &JobCtx,
+    write: impl FnOnce(&Path, &ForeignModel) -> Result<(), KernelError>,
+) -> Result<ExportReport, IoError> {
     let started = Instant::now();
     ctx.checkpoint()?;
     scene.validate()?;
     let model = foreign_from_scene(scene);
     let tmp = temp_path(dst);
-    let written = amg_brep::io::write_step(&tmp, &model, schema, ctx);
-    if let Err(e) = written {
+    if let Err(e) = write(&tmp, &model) {
         let _ = std::fs::remove_file(&tmp);
         return Err(match e {
             KernelError::InvalidInput {
@@ -705,7 +812,7 @@ pub fn export_step(
                 reason,
                 ..
             } => IoError::InvalidScene { message: reason },
-            e => io_error(e, Format::Step, "export", dst),
+            e => io_error(e, format, "export", dst),
         });
     }
     if let Err(source) = std::fs::rename(&tmp, dst) {
@@ -802,8 +909,93 @@ mod tests {
     }
 
     #[test]
+    fn flattened_scenes_place_every_instance_at_the_root() {
+        let node = |name: &str, x: f64, color: Option<Rgba8>, content| BrepNode {
+            name: Some(name.to_owned()),
+            transform: Transform::from_translation(amg_core::Vec3::new(x, 0.0, 0.0)),
+            color,
+            content,
+        };
+        let red = Rgba8([255, 0, 0, 255]);
+        let blue = Rgba8([0, 0, 255, 255]);
+        let scene = BrepScene {
+            objects: Vec::new(),
+            roots: vec![node(
+                "asm",
+                10.0,
+                Some(red),
+                BrepContent::Group(vec![
+                    node("a", 1.0, None, BrepContent::Shape(0)),
+                    node(
+                        "sub",
+                        2.0,
+                        None,
+                        BrepContent::Group(vec![node("b", 3.0, Some(blue), BrepContent::Shape(0))]),
+                    ),
+                ]),
+            )],
+            metadata: BTreeMap::new(),
+        };
+        let flat = scene.flattened();
+        assert!(!flat.has_assemblies());
+        let got: Vec<_> = flat
+            .roots
+            .iter()
+            .map(|n| (n.name.clone().unwrap(), n.transform.translation.x, n.color))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("a".to_owned(), 11.0, Some(red)),
+                ("b".to_owned(), 15.0, Some(blue)),
+            ]
+        );
+        assert_eq!(flat.instances().len(), scene.instances().len());
+    }
+
+    #[test]
     fn missing_file_is_a_read_error() {
         let r = import_step(Path::new("does-not-exist.step"), &JobCtx::detached());
         assert!(matches!(r, Err(IoError::Read { .. })), "{r:?}");
+        let r = import_iges(Path::new("does-not-exist.igs"), &JobCtx::detached());
+        assert!(matches!(r, Err(IoError::Read { .. })), "{r:?}");
+    }
+
+    #[test]
+    fn iges_without_kernel_is_unsupported_and_writes_nothing() {
+        if amg_brep::OCCT_BACKEND {
+            return; // the kernel tests are in `tests/iges_exchange.rs`
+        }
+        let dir = std::env::temp_dir().join(format!("amg-io-iges-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dst = dir.join("empty.igs");
+        let r = export_iges(&BrepScene::default(), &dst, &JobCtx::detached());
+        assert!(
+            matches!(
+                r,
+                Err(IoError::Unsupported {
+                    format: Format::Iges,
+                    direction: "export",
+                    ..
+                })
+            ),
+            "{r:?}"
+        );
+        assert!(!dst.exists() && std::fs::read_dir(&dir).unwrap().next().is_none());
+        let src = dir.join("in.igs");
+        std::fs::write(&src, b"x").unwrap();
+        let r = import_iges(&src, &JobCtx::detached());
+        assert!(
+            matches!(
+                r,
+                Err(IoError::Unsupported {
+                    format: Format::Iges,
+                    direction: "import",
+                    ..
+                })
+            ),
+            "{r:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
