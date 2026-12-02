@@ -255,8 +255,18 @@ diagonal of the part.
 | Surface quality | 0.5 | 0.3 | 0.1 | 0.2 | 3.0 | 0.5 |
 | Resin (elevated) | 1.0 | 0.5 | 0.3 | 0 | 2.0 | 0.0 |
 
-Resin-specific terms (peel force ∝ max layer cross-section, suction cups) come with AM-15 and
-are added to the Resin preset then.
+Resin-specific terms come from AM-15 (`amg_am::resin`, landed 2026-12-02) and are added to the
+Resin preset's score when AM-04 lands:
+
+    S_resin = S + 0.5 · peak_area / V^(2/3)          (peel force ∝ largest layer cross-section)
+                + 2.0 · V_suction / V                (air sealed against the vat film while printing)
+                + 1.0 · V_trapped / V                (resin that cannot drain while the part hangs)
+
+`resin_orientation_terms(s, rotation, elevation, opts, ctx)` returns the three terms
+(`ResinScoreTerms`, weights `RESIN_PRESET_WEIGHTS`) on a coarse grid (≤ 200 000 rows, about
+0.1–0.5 s per candidate at 1 M triangles), so it is meant for the refined top-k candidates, not
+for all 1 024 sphere samples. Enclosed cavities do not depend on the orientation; they are
+reported (`cavities`) for a guard or a hint, not scored.
 
 ### 5.4 GPU path (AM-13)
 For each candidate direction, rasterise the mesh orthographically along `d` into an A-buffer
@@ -266,6 +276,31 @@ CMP-01. Face classes per direction come from one dot-product dispatch.
 
 The CPU path is the reference. The GPU result must agree within 1 % of support volume at equal
 cell size.
+
+
+### 5.5 Resin checks (AM-15)
+Bottom-up MSLA prints the part hanging from the plate, one layer at a time against the vat
+film. Plate frame: +Z away from the plate. The item is sliced at every resin layer (AM-07
+preview) and each layer is rasterised with cell centres (like the LCD); a grid row is stored as
+its air spans, 6-connected across rows and layers, with one padding cell around the part.
+- **Suction cup** (PreForm's "cup"): air of layers ≤ k enclosed by the part (and by the plate
+  when the item sits on it) but open to the film at layer k. Union-find over the spans, adding
+  layers bottom-up; a span of the newest layer not connected to the outside is sealed.
+- **Trapped resin** (the S16 "cups", open only towards the plate): when the part hangs, liquid
+  flows along +Z. A pocket drains if it reaches the outside moving sideways or along +Z, so the
+  drainable air is a flood from the outside moving sideways and along −Z ("flood fill along
+  −d"); air connected to the outside but not reached is trapped. A pocket closed only by the
+  plate counts as trapped, not as a cavity.
+- **Enclosed cavity:** an air component without any connection to the outside. Drain hole at the
+  lowest point (ray down from the cavity cell nearest the centroid of its lowest layer), drilled
+  −Z when that path reaches outside air without hitting the plate, else sideways (±X/±Y) through
+  the thinnest wall at hole-radius height; a vent straight up from the highest layer.
+- **Cross-section:** the exact section polygon area per layer, its peak and the peak outline.
+- **Islands at the pixel grid:** the AM-07 island test (every region of layer 0 too when the item
+  is elevated), with the LCD pixels each lights (pixel centres on the machine grid from the plate
+  origin); fewer than ⌈min_feature² / pixel area⌉ (4 on the Mars 3 Pro) is too small.
+
+Grid budget: cell = pixel pitch, grown so that rows × layers ≤ 2 M (≈ 80 MB of spans).
 
 ---
 

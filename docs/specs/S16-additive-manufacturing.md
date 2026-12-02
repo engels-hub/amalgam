@@ -570,6 +570,45 @@ pub fn check_layers(p: &SlicedPreview, opts: &PrintabilityOpts, ctx: &JobCtx) ->
 pub fn check_printability(s: &MeshSpatial, t: &Transform, opts: &PrintabilityOpts, thickness: Option<Arc<ThicknessField>>, gpu: Option<&Gpu>, ctx: &JobCtx) -> Result<PrintabilityReport, AmError>;
 pub fn check_mesh_printability(m: Arc<IndexedMesh>, t: &Transform, opts: &PrintabilityOpts, ctx: &JobCtx) -> Result<PrintabilityReport, AmError>;
 
+// ───────────────────────── amg_am::resin (AM-15) ─────────────────────────
+pub const DEFAULT_DRAIN_DIAMETER: f64 = 3.0;              // mm
+pub const DEFAULT_MAX_GRID_ROWS: u64 = 2_000_000;         // grid rows over all layers (cell grows past it)
+pub const MIN_ROWS_PER_LAYER: u64 = 32;
+pub const MIN_REGION_CELLS: u64 = 8;                      // smaller pockets are raster noise
+pub const PLATE_SEAL_TOLERANCE: f64 = 1e-3;               // mm: lowest point ≤ this → on the plate
+pub const MAX_DRAIN_SUGGESTIONS: usize = 64;
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResinOpts { pub layer_height: f64, pub pixel_size: DVec2, pub min_island_pixels: u32, pub drain_diameter: f64, pub cell: f64 /* ≤ 0: pixel pitch */, pub max_grid_rows: u64 }
+impl ResinOpts { pub fn for_machine(m: &Machine) -> Self; /* min_island_pixels = ⌈min_feature² / pixel area⌉ */ pub fn coarse(&self) -> Self; }
+pub struct LayerArea { pub z: f64 /* layer bottom */, pub area: f64, pub sealed_area: f64 }
+pub struct PeakArea { pub layer: u32, pub z: f64, pub area: f64, pub loops: Vec<Vec<DVec2>> }
+pub struct SuctionCup { pub layers: (u32, u32), pub z_range: (f64, f64), pub volume: f64, pub peak_area: f64, pub peak_layer: u32, pub position: Point3 }
+pub struct TrappedVolume { pub volume: f64, pub z_range: (f64, f64), pub position: Point3 }
+pub struct DrainHole { pub position: Point3, pub direction: DVec3, pub wall: f64, pub diameter: f64 }
+pub struct Cavity { pub volume: f64, pub z_range: (f64, f64), pub lowest: Point3, pub drain: Option<DrainHole>, pub vent: Option<DrainHole> }
+pub struct ResinIsland { pub layer: u32, pub z: f64, pub area: f64, pub pixels: u32, pub position: Point3, pub too_small: bool }
+pub struct ResinGrid { pub cell: f64, pub size: [u32; 2], pub layers: u32, pub spans: usize, pub origin: DVec2 }
+pub struct ResinFaces { pub suction: Vec<u32>, pub trapped: Vec<u32>, pub cavity: Vec<u32> }   // sorted face ids
+pub struct ResinReport {
+    pub transform: Transform, pub layer_height: f64, pub z_range: (f64, f64), pub on_plate: bool,
+    pub layers: Vec<LayerArea>, pub peak: Option<PeakArea>,
+    pub suction_cups: Vec<SuctionCup> /* largest peak area first */, pub trapped: Vec<TrappedVolume>, pub cavities: Vec<Cavity> /* largest first */,
+    pub islands: Vec<ResinIsland>, pub faces: ResinFaces, pub grid: ResinGrid, pub open_chains: usize,
+    pub timings: [Duration; 3] /* slice, grid + floods, islands + drains + faces */,
+}
+impl ResinReport { pub fn peak_area(&self) -> f64; pub fn suction_volume(&self) -> f64; pub fn trapped_volume(&self) -> f64;
+                   pub fn small_islands(&self) -> impl Iterator<Item = &ResinIsland>; pub fn approximate(&self) -> bool;
+                   pub fn score_terms(&self, part_volume: f64) -> ResinScoreTerms; }
+/// Resin terms of the orientation score (note §5.3): peel = peak / V^(2/3), suction = V_suction / V, trapped = V_trapped / V.
+pub struct ResinScoreTerms { pub peel: f64, pub suction: f64, pub trapped: f64, pub cavities: u32 }
+impl ResinScoreTerms { pub fn score(&self, w: &ResinWeights) -> f64; }
+pub struct ResinWeights { pub peel: f64, pub suction: f64, pub trapped: f64 }
+pub const RESIN_PRESET_WEIGHTS: ResinWeights = ResinWeights { peel: 0.5, suction: 2.0, trapped: 1.0 };
+pub fn check_resin(s: &MeshSpatial, t: &Transform, opts: &ResinOpts, ctx: &JobCtx) -> Result<ResinReport, AmError>;
+pub fn check_mesh_resin(m: Arc<IndexedMesh>, t: &Transform, opts: &ResinOpts, ctx: &JobCtx) -> Result<ResinReport, AmError>;
+/// For AM-04: the item rotated by `rotation`, at `elevation`, checked with `opts.coarse()`.
+pub fn resin_orientation_terms(s: &MeshSpatial, rotation: DQuat, elevation: f64, opts: &ResinOpts, ctx: &JobCtx) -> Result<ResinScoreTerms, AmError>;
+
 // ───────────────────────── amg_am::orient (AM-04, AM-13) ─────────────────────────
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OrientWeights { pub support_volume: f64, pub overhang_area: f64, pub height: f64, pub contact: f64, pub cosmetic: f64, pub staircase: f64 }
@@ -769,7 +808,7 @@ Testing).
 | AM-13 | Orientation GPU scoring: per-direction classification dispatch, A-buffer support-volume pass, CMP-01 reductions; `ComputeBackend::Gpu/Auto` | AM-04, CMP-01, FND-09 | P1 | Todo | GPU support volume within 1 % of CPU at equal cell size on the test set, and the same best orientation on ≥ 95 % (ties within 0.5 % excepted). 1 M tris, 1 024 candidates + refine < 5 s on the RTX 5060 Ti. CPU fallback is used when there is no adapter (WARP test in CI). |
 | AM-05 | Arrange (2D): convex-hull footprints + spacing, convex NFP bottom-left-fill with 15° yaw steps, overflow to new plates, "Arrange" command | AM-03, AM-11 | P1 | Todo | 1. 50 random corpus items on the KE bed: no overlaps (SAT, spacing ≥ requested − 1e-6), all inside the volume, and plate utilisation within 15 % of an offline best-of-1000-random-orders reference. 2. Deterministic. 3. 100 items < 2 s. |
 | AM-07 | Printability FFF/general: thin walls (MESH-11 vs nozzle/min feature), small features, layer islands and max bridge from a sliced preview (`section` per layer), report + overlay | AM-02, MESH-11, MESH-09 | P1 | Done | Synthetic cases: a 0.6 mm wall on a 0.4 mm nozzle profile (k = 2) is flagged and a 1 mm wall is not; a floating island at 10 mm is reported at the right layer ± 1; a 30 mm bridge measures 30 ± layer width. A 1 M-tri model at 0.2 mm layers < 10 s as a cancellable job. |
-| AM-15 | Printability resin: trapped volumes / suction cups (voxel flood fill along −d), drain-hole suggestions for enclosed cavities, per-layer cross-section area plot + peak, minimum island size vs pixel grid | AM-02, MESH-09 | P1 | Todo | An upside-down cup (open towards the plate) is reported with its volume within 2 %. A hollow sphere has one enclosed cavity and a suggested hole at its lowest point. The cross-section area of a 20 mm cylinder equals π·10² ± 0.5 % per layer. Results feed the Resin orientation preset. 1 M tris at 0.05 mm layers < 15 s (job). |
+| AM-15 | Printability resin: trapped volumes / suction cups (voxel flood fill along −d), drain-hole suggestions for enclosed cavities, per-layer cross-section area plot + peak, minimum island size vs pixel grid | AM-02, MESH-09 | P1 | Review | An upside-down cup (open towards the plate) is reported with its volume within 2 %. A hollow sphere has one enclosed cavity and a suggested hole at its lowest point. The cross-section area of a 20 mm cylinder equals π·10² ± 0.5 % per layer. Results feed the Resin orientation preset. 1 M tris at 0.05 mm layers < 15 s (job). |
 | AM-08 | Support preview (tree): support points from AM-02 (overhang sampling + islands), downward merging within the α cone, resin tips + raft, preview mesh + volume/contact count, optional "export with supports" for resin | AM-02, AM-15 | P1 | Todo | On the test set every support point is connected to the plate or part, no branch exceeds α from vertical, and preview supports do not intersect the part (MESH-19 check). Support volume is within 2× of the AM-02 estimate. 100 k-tri model < 3 s. |
 | AM-14 | 3D packing for SLS (voxel height-field first-fit decreasing) | AM-05 | P3 | Todo | 30 random corpus parts in a 150³ volume: no voxel overlap at a 1 mm grid plus spacing, packing density ≥ 15 %, deterministic. |
 | AM-09 | Metal PBF distortion simulation (inherent strain): layer activation on voxel FE, strain calibration per material, distortion field overlay, recoater collision warning | FEM-04, CMP-05, AM-02 | P3 | Todo | Cantilever benchmark (NIST AM-Bench-style geometry) distortion within 15 % of the published value; 1 M voxels < 5 min (vision topopt budget class). |
@@ -1444,6 +1483,82 @@ Status `Review`. Every Done-when item has a test, with the measured numbers belo
   - a per-layer preview slider;
   - the owner's screenshot of the overlay and the markers.
 
+### 2026-12-02 - AM-15 resin printability (amg-am::resin, amg-ui::am)
+Status `Review`. Every Done-when item has a test, with the measured numbers below; evidence in
+`D:/coding/amalgam-handoff/AM-15.md`. Method: note §5.5.
+- **Landed (`crates/amg-am/src/resin.rs`):** `ResinOpts` (+ `for_machine`, `coarse`),
+  `check_resin`, `check_mesh_resin`, `resin_orientation_terms` and the report types (see
+  Interfaces).
+  - The item is sliced with the AM-07 preview at every resin layer; each layer is rasterised on
+    square cells (cell centre inside = solid, like the LCD), cell = pixel pitch, grown so that
+    rows × layers ≤ 2 M. A grid row is stored as its air spans, 6-connected across rows and
+    layers, with one padding cell around the part.
+  - *Suction cups* (PreForm "cups"): union-find over the air spans, adding layers bottom-up; air
+    of the newest layer not connected to the outside (part, and the plate when the item sits on
+    it) is sealed against the film. Per cup: volume, layer range, peak sealed area and where.
+  - *Trapped resin* (the spec's "cups", open only towards the plate, "flood fill along −d"): a
+    flood from the outside moving sideways and towards the plate only; air connected to the
+    outside but not reached cannot drain while the part hangs. A pocket closed only by the
+    plate is trapped resin, not a cavity.
+  - *Enclosed cavities:* air with no connection to the outside, with a drain hole at the lowest
+    point (ray cast on the MESH-03 index), drilled down when that path reaches outside air
+    without hitting the plate, else sideways through the thinnest wall, plus a vent at the top.
+  - *Cross-section per layer* from the exact section polygons, its peak and the peak outline.
+  - *Islands at the pixel grid:* the AM-07 island test (refactored into the crate-internal
+    `printability::layer_islands`; AM-07 output unchanged), every region of layer 0 too when the
+    item is elevated, with the LCD pixels each lights; fewer than ⌈min_feature² / pixel area⌉
+    (4 px on the Mars 3 Pro) is too small.
+  - Faces bordering each finding are listed for the viewport. Deterministic (1 vs 4 threads
+    identical).
+- **UI (`crates/amg-ui/src/am/resin.rs`, wired into `layer.rs`, `browser.rs`, `mod.rs`):** with
+  Printability Check on and a resin machine, one latest-wins "Resin check" job per plate (index
+  cached per mesh, superseded by a change, never per drag frame) next to the AM-07 job.
+  - *Viewport:* translucent always-on-top highlights (suction yellow, trapped blue, cavity red;
+    one class per face: cavity > suction > trapped; ≤ 50 000 triangles per class, built in the
+    job), drain and vent markers with a drill line and a "Drain Ø3.0 mm" label, magenta markers
+    with the pixel count on islands too small for the grid, the peak layer outlined in orange.
+  - *Plate panel:* a Resin block per item (suction cups, trapped resin, cavities with drain
+    position / direction / wall, peak cross-section, islands, run time), the cross-section plot
+    (area over z, sealed area in yellow, the peak marked, hover read-out) and a "Resin check… n %"
+    spinner while the job runs.
+- **Done-when 1 (pass).** `an_upside_down_cup_is_trapped_resin_with_its_volume_within_2_percent`
+  (cup r 12 / 10 mm, 20 mm high, 2 mm floor, 256 segments; cavity π·10²·18 = 5 654.9 mm³):
+  elevated 5 mm, trapped 5 654.4 mm³ (−0.01 %); on the plate, trapped and suction 5 654.4 mm³
+  each; upright, a 5 654.4 mm³ suction cup and no trapped resin; sideways, neither. Golden file
+  `tests/golden/am/resin_cases.toml` (6 cases).
+- **Done-when 2 (pass).** `a_hollow_sphere_has_one_enclosed_cavity_and_a_drain_hole_at_its_lowest_point`
+  (R 10 / r 8): one cavity of 2 144.1 mm³ (−0.03 %), drain at (69.993, 44.993, 7.0001) for the
+  lowest point (70, 45, 7), straight down, wall 2.000 mm, vent at the top; on the plate the
+  drain goes sideways near the bottom. A drilled hollow box has no cavity and no suction cup.
+- **Done-when 3 (pass).** `the_cross_section_of_a_20mm_cylinder_is_pi_r2_within_half_a_percent_on_every_layer`:
+  400 layers, worst 0.0025 % (= the 512-gon's own area error).
+- **Done-when 4 (pass).** `the_resin_terms_prefer_the_orientation_without_cups`: the cup scores
+  4.335 upright (suction 1.67), 2.668 upside down (trapped 1.67), 0.584 sideways with
+  `RESIN_PRESET_WEIGHTS`; AM-04 adds these terms to the Resin preset (note §5.3). AM-04 is not
+  done yet, so "feed" is the API and the test, not a wired preset.
+- **Done-when 5 (pass).** 1 M tris at 0.05 mm layers < 15 s as a job
+  (`timing_resin_1m_tris_at_005mm_layers_is_a_cancellable_job`, test profile, index included,
+  `AMG_STRICT_TIMING=1`): benchmark sphere 1 003 520 tris / 404 layers **0.41 s**; ×5 tall
+  (2 018 layers, cell 0.103 mm) **1.24 s**; hollowed (2 007 040 tris) **0.82 s**; cancel
+  17.7 ms. In the app (`am_resin.rs`, app-sized pools, `AMG_STRICT_TIMING=1`): a
+  hollowed benchmark sphere (2 007 040 tris, 411 layers) gives its resin result **1.84 s** after
+  the toggle while the AM-07 check runs beside it; 311 frames p50 0.93 / p99 4.72 / max 7.55 ms;
+  with the highlight shown (47 787 cavity triangles, thinned) p50 2.25 / p99 6.62 ms; the
+  "Resin check…" spinner is shown while it runs; a move during the check supersedes it and the
+  index is built once. Operations measured for busy feedback: the resin job (spinner + jobs
+  panel); highlight and plot building run in the job, the per-frame overlay copy is bounded by
+  the 50 000-triangle cap.
+- **Deviations / choices:**
+  1. Two cup notions are reported: suction cups (PreForm's sense, sealed against the film) and
+     trapped resin (the spec's "open only towards the plate"). The Done-when's upside-down cup is
+     trapped resin (and a suction cup too when it sits on the plate).
+  2. A hollow part is also a suction cup while it prints; the drain at the lowest point breaks
+     both.
+  3. No new command: the resin checks run under Printability Check when the machine is resin.
+  4. The LCD pixel grid is assumed aligned with the plate origin.
+- **Leftovers (no new WPs):** wiring the terms into the Resin preset (AM-04); a "drill the
+  suggested hole" action (needs a mesh boolean, S07); the owner's screenshot check.
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -1523,3 +1638,14 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
 - Cross-lane, additive: `amg-ui::mesh::thickness::legend_ui` is `pub(crate)` (S07 Interface
   changes); icon `icons::cmd::AM_PRINTABILITY` and its entry in `gen_cmd_icons.py` (S11
   Interface changes). No `amg-render` or `amg-mesh` change.
+
+### 2026-12-02 - AM-15 resin printability (amg-am, amg-ui::am)
+- Additive in `amg-am`: module `resin` (see Interfaces). Inside the crate, `printability` gains
+  the `pub(crate)` helper `layer_islands` (the island pass of `check_layers` on its own; the
+  public API and the AM-07 results are unchanged). No new dependency.
+- No change to `amg-features::am`, no new command and no `amg-ui` framework change: the resin
+  checks run under the existing Printability Check toggle (`am.printability_toggle`) when the
+  setup's machine is resin. `amg-ui::am` gains the module `resin`, `AmLayer::resin` and
+  `AmLayer::resin_shown`.
+- For AM-04 (lane G): the Resin preset adds `RESIN_PRESET_WEIGHTS · resin_orientation_terms`
+  to its score (note §5.3).

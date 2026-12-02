@@ -877,6 +877,99 @@ fn raster_for(opts: &PrintabilityOpts, extent: f64) -> f64 {
     base.max(extent / f64::from(opts.max_rows))
 }
 
+/// Islands of layer `i ≥ 1`: regions with no overlap with layer `i − 1`, first on the 0° rows
+/// `a0` / `b0` of the two layers, then exactly on the polygons.
+fn islands_in_layer(
+    preview: &SlicedPreview,
+    i: usize,
+    a0: &[Span],
+    b0: &[Span],
+) -> Vec<LayerIsland> {
+    let layer = &preview.layers[i];
+    let below = &preview.layers[i - 1];
+    let mut supported = vec![false; layer.regions.len()];
+    for sa in a0 {
+        if supported[sa.id as usize] {
+            continue;
+        }
+        if row_slice(b0, sa.row)
+            .iter()
+            .any(|sb| sb.b > sa.a + LEN_EPS && sa.b > sb.a + LEN_EPS)
+        {
+            supported[sa.id as usize] = true;
+        }
+    }
+    let mut out = Vec::new();
+    for (k, r) in layer.regions.iter().enumerate() {
+        if supported[k] {
+            continue;
+        }
+        let exact = below
+            .regions
+            .iter()
+            .any(|q| regions_overlap(r, &layer.loops, q, &below.loops));
+        if !exact && r.area > AREA_EPS {
+            out.push(LayerIsland {
+                layer: i as u32,
+                z: layer.bottom,
+                area: r.area,
+                position: r.centroid.extend(layer.bottom),
+            });
+        }
+    }
+    out
+}
+
+/// Layer islands of a sliced preview (AM-15 resin checks: the islands alone, without the
+/// bridge and small-feature passes), rows `raster` apart. With `first_layer`, every region of
+/// layer 0 is an island too (an elevated resin item rests on supports, not on the plate).
+/// Cancellable between layers; ordered by layer.
+pub(crate) fn layer_islands(
+    preview: &SlicedPreview,
+    raster: f64,
+    first_layer: bool,
+    ctx: &JobCtx,
+) -> Result<Vec<LayerIsland>, AmError> {
+    let n = preview.layers.len();
+    let rot0 = Rot::new(0.0);
+    let spans0: Vec<Vec<Span>> = preview
+        .layers
+        .par_iter()
+        .map(|l| layer_spans(l, rot0, raster))
+        .collect();
+    ctx.checkpoint()?;
+    let stop = AtomicBool::new(false);
+    let found: Vec<Option<Vec<LayerIsland>>> = (1..n)
+        .into_par_iter()
+        .map(|i| {
+            if stop.load(Ordering::Relaxed) || ctx.is_cancelled() {
+                stop.store(true, Ordering::Relaxed);
+                return None;
+            }
+            Some(islands_in_layer(preview, i, &spans0[i], &spans0[i - 1]))
+        })
+        .collect();
+    ctx.checkpoint()?;
+    let mut out = Vec::new();
+    if first_layer && let Some(l) = preview.layers.first() {
+        out.extend(
+            l.regions
+                .iter()
+                .filter(|r| r.area > AREA_EPS)
+                .map(|r| LayerIsland {
+                    layer: 0,
+                    z: l.bottom,
+                    area: r.area,
+                    position: r.centroid.extend(l.bottom),
+                }),
+        );
+    }
+    for f in found {
+        out.extend(f.ok_or(AmError::Cancelled)?);
+    }
+    Ok(out)
+}
+
 #[derive(Default)]
 struct LayerFindings {
     small: Vec<SmallRegion>,
@@ -905,36 +998,7 @@ fn check_layer(
     }
     let below = &preview.layers[i - 1];
     let (a0, b0) = (&spans0[i], &spans0[i - 1]);
-    // Islands.
-    let mut supported = vec![false; layer.regions.len()];
-    for sa in a0.iter() {
-        if supported[sa.id as usize] {
-            continue;
-        }
-        if row_slice(b0, sa.row)
-            .iter()
-            .any(|sb| sb.b > sa.a + LEN_EPS && sa.b > sb.a + LEN_EPS)
-        {
-            supported[sa.id as usize] = true;
-        }
-    }
-    for (k, r) in layer.regions.iter().enumerate() {
-        if supported[k] {
-            continue;
-        }
-        let exact = below
-            .regions
-            .iter()
-            .any(|q| regions_overlap(r, &layer.loops, q, &below.loops));
-        if !exact && r.area > AREA_EPS {
-            f.islands.push(LayerIsland {
-                layer: i as u32,
-                z: layer.bottom,
-                area: r.area,
-                position: r.centroid.extend(layer.bottom),
-            });
-        }
-    }
+    f.islands = islands_in_layer(preview, i, a0, b0);
     // Bridges: components of U = A − B on the 0° rows.
     let u0 = difference(a0, b0);
     if u0.is_empty() {

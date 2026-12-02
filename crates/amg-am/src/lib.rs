@@ -7,7 +7,8 @@
 //! the print-setup record in `amg-features::am` stores. AM-02 and AM-03 extend those modules.
 //! AM-10 adds [`import`] (machine profiles from OrcaSlicer, PrusaSlicer and Chitubox).
 //! AM-07 adds [`printability`] (thin walls, small features, layer islands and bridges from a
-//! sliced preview).
+//! sliced preview). AM-15 adds [`resin`] (suction cups, trapped resin, enclosed cavities with
+//! drain-hole suggestions, the per-layer cross-section area and islands at the pixel grid).
 
 mod error;
 pub mod handoff;
@@ -16,5 +17,6 @@ pub mod machine;
 pub mod overhang;
 pub mod place;
 pub mod printability;
+pub mod resin;
 
 pub use error::AmError;

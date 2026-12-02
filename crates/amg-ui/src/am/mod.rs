@@ -42,6 +42,12 @@
 //! features, layer islands and bridges from a sliced preview), shows the wall-thickness field
 //! overlay with the MESH-11 legend, marks islands, small features and bridges on the plate and
 //! lists the findings per item in the Plate panel.
+//!
+//! AM-15 ([`resin`]): on a resin machine the same toggle also runs `amg_am::resin` (suction
+//! cups, trapped resin, enclosed cavities with drain-hole suggestions, the per-layer
+//! cross-section and islands at the pixel grid) as a job, highlights the pockets on the plate,
+//! marks drain holes and too-small islands, outlines the peak layer and adds a Resin block
+//! with the cross-section plot to the Plate panel.
 
 pub mod browser;
 pub mod dialogs;
@@ -50,6 +56,7 @@ pub mod machine_edit;
 pub mod output;
 pub mod overhang;
 pub mod printability;
+pub mod resin;
 pub mod settings;
 pub mod tools;
 

@@ -23,6 +23,9 @@
 //! With Printability Check on (AM-07, [`super::printability`]), the plate's check runs as a job
 //! once the items hold still, the MESH-11 wall-thickness field of each checked item goes to the
 //! scene as a field overlay, and layer islands, small features and bridges are drawn as markers.
+//! On a resin machine the resin check (AM-15, [`super::resin`]) runs next to it: suction cups,
+//! trapped resin and cavities are highlighted, drain holes and too-small islands marked and the
+//! peak cross-section outlined.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -43,6 +46,7 @@ use amg_render::{DepthMode, LabelStyle, LineStyle, PointStyle};
 
 use super::overhang::{self, OverhangState, Quality, Want};
 use super::printability::{self, PrintabilityState};
+use super::resin::{self, ResinState};
 use super::{AM, OUT_OF_VOLUME_TINT, active_setup, output};
 use crate::app::AppCx;
 use crate::layer::{DocLayer, LayerOut};
@@ -156,6 +160,8 @@ pub struct AmLayer {
     shown_settings: Option<AnalysisSettings>,
     /// Printability checks and their jobs (AM-07).
     pub(crate) printability: PrintabilityState,
+    /// Resin checks and their jobs (AM-15).
+    pub(crate) resin: ResinState,
 }
 
 impl std::fmt::Debug for AmLayer {
@@ -201,6 +207,7 @@ impl AmLayer {
             settings_preview: None,
             shown_settings: None,
             printability: PrintabilityState::default(),
+            resin: ResinState::default(),
         }
     }
 
@@ -221,7 +228,15 @@ impl AmLayer {
 
     /// A fit check, an overhang analysis or a printability check is running.
     pub fn busy(&self) -> bool {
-        self.pending.is_some() || self.overhang.busy() || self.printability.busy()
+        self.pending.is_some()
+            || self.overhang.busy()
+            || self.printability.busy()
+            || self.resin.busy()
+    }
+
+    /// The resin checks of the plate (AM-15).
+    pub fn resin(&self) -> &ResinState {
+        &self.resin
     }
 
     /// The printability checks of the plate (AM-07).
@@ -355,6 +370,7 @@ impl AmLayer {
             self.cancel_pending();
             self.overhang.suspend();
             self.printability.suspend();
+            self.resin.suspend();
             return;
         }
         self.poll_pending();
@@ -369,6 +385,7 @@ impl AmLayer {
             self.views = None;
             self.overhang.reset();
             self.printability.reset();
+            self.resin.reset();
             return;
         };
         if self.evals_for.as_ref() != Some(&key) {
@@ -376,6 +393,7 @@ impl AmLayer {
             self.cancel_pending();
             self.overhang.reset();
             self.printability.reset();
+            self.resin.reset();
             self.evals_for = Some(key.clone());
         }
         self.shown = Some(key);
@@ -414,6 +432,12 @@ impl AmLayer {
         } else {
             self.printability.suspend();
         }
+        let resin_on = check && resin::applies(&setup.machine);
+        if resin_on {
+            self.resin.update(cx.jobs(), &wants, &setup.machine);
+        } else {
+            self.resin.suspend();
+        }
         let opts = overhang::analysis_opts(&settings, &setup.machine, Quality::Fine);
         self.shown_settings = Some(settings);
         let bodies: BTreeMap<BodyId, BodyView> = self
@@ -451,6 +475,9 @@ impl AmLayer {
         }
         if check {
             self.draw_printability(&wants, out);
+        }
+        if resin_on {
+            self.draw_resin(&wants, out);
         }
         if !self.fitted {
             self.fitted = true;
@@ -593,6 +620,118 @@ impl AmLayer {
                 );
             }
         }
+    }
+
+    /// Resin findings of the items checked at their shown placement: pocket highlights
+    /// (translucent, always on top), drain and vent holes, too-small islands, the peak layer.
+    fn draw_resin(&self, wants: &[Want], out: &mut LayerOut<'_>) {
+        let label = |bg: [f32; 4]| LabelStyle {
+            size_pt: 11.0,
+            color: [0.95, 1.0, 0.95, 1.0],
+            offset_px: [0.0, -14.0],
+            background: Some(bg),
+        };
+        for (_, r) in self.resin_shown_for(wants) {
+            let o = &mut *out.overlays;
+            let h = &r.highlight;
+            for (m, fill) in [
+                (&h.cavity, resin::CAVITY_FILL),
+                (&h.trapped, resin::TRAPPED_FILL),
+                (&h.suction, resin::SUCTION_FILL),
+            ] {
+                o.polygon(&m.positions, &m.tris, fill, DepthMode::AlwaysOnTop, None);
+            }
+            let rep = &r.report;
+            if let Some(p) = &rep.peak {
+                let peak = LineStyle {
+                    width_px: 2.0,
+                    color: resin::PEAK_COLOR,
+                    dash: None,
+                    depth: DepthMode::AlwaysOnTop,
+                };
+                for l in &p.loops {
+                    let pts: Vec<Point3> = l.iter().map(|q| q.extend(p.z)).collect();
+                    o.polyline(&closed(&pts, true), peak, None);
+                }
+            }
+            let (drains, vents, small) = resin::markers(rep);
+            for (list, color, name) in [
+                (&drains, resin::DRAIN_COLOR, "Drain"),
+                (&vents, resin::VENT_COLOR, "Vent"),
+            ] {
+                if list.is_empty() {
+                    continue;
+                }
+                let pts: Vec<Point3> = list.iter().map(|d| d.0).collect();
+                o.points(
+                    &pts,
+                    PointStyle {
+                        size_px: resin::DRAIN_MARKER_PX,
+                        color,
+                        depth: DepthMode::AlwaysOnTop,
+                    },
+                    None,
+                );
+                for (at, dir, dia) in list {
+                    o.polyline(
+                        &[*at, *at + *dir * (2.0 * dia).max(3.0)],
+                        LineStyle {
+                            width_px: 3.0,
+                            color,
+                            dash: None,
+                            depth: DepthMode::AlwaysOnTop,
+                        },
+                        None,
+                    );
+                    o.label(
+                        *at,
+                        format!("{name} Ø{dia:.1} mm"),
+                        label([0.02, 0.3, 0.1, 0.85]),
+                    );
+                }
+            }
+            if !small.is_empty() {
+                let pts: Vec<Point3> = small.iter().map(|s| s.0).collect();
+                o.points(
+                    &pts,
+                    PointStyle {
+                        size_px: resin::SMALL_ISLAND_PX,
+                        color: resin::SMALL_ISLAND_COLOR,
+                        depth: DepthMode::AlwaysOnTop,
+                    },
+                    None,
+                );
+                for (at, px) in small.iter().take(20) {
+                    o.label(*at, format!("{px} px"), label([0.35, 0.03, 0.3, 0.85]));
+                }
+            }
+        }
+    }
+
+    fn resin_shown_for(&self, wants: &[Want]) -> Vec<(ItemId, resin::ItemResin)> {
+        wants
+            .iter()
+            .filter(|w| self.resin.is_current(w.item, &w.mesh, &w.placement))
+            .filter_map(|w| Some((w.item, self.resin.result(w.item)?.clone())))
+            .collect()
+    }
+
+    /// The resin results drawn in the last frame (items checked at their shown placement),
+    /// for tests and the panel.
+    pub fn resin_shown(&self) -> Vec<(ItemId, resin::ItemResin)> {
+        let wants: Vec<Want> = self
+            .evals
+            .iter()
+            .map(|(id, e)| Want {
+                item: *id,
+                mesh: Arc::clone(&e.mesh),
+                placement: self
+                    .preview
+                    .filter(|(p, _)| p == id)
+                    .map_or(e.placement, |(_, p)| p),
+            })
+            .collect();
+        self.resin_shown_for(&wants)
     }
 
     /// The reports whose markers are drawn: items checked at their shown placement.
