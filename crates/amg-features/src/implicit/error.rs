@@ -26,9 +26,10 @@ impl Diagnostic for ImplicitFeatureError {
     fn hint(&self) -> Option<String> {
         match self {
             ImplicitFeatureError::Implicit(e) => e.hint(),
-            ImplicitFeatureError::UnsupportedInput => {
-                Some("Pick an implicit body (Create > implicit primitives).".to_owned())
-            }
+            ImplicitFeatureError::UnsupportedInput => Some(
+                "Pick an implicit body, or convert a mesh or solid with Implicit from Body."
+                    .to_owned(),
+            ),
             _ => None,
         }
     }
@@ -55,6 +56,14 @@ impl From<ImplicitFeatureError> for FeatureError {
                 FeatureError::InvalidValue {
                     field: "shape",
                     msg: e.to_string(),
+                }
+            }
+            // IMP-16 leftover: a field expression error is an input error on the expression
+            // field, with its span (`ThicknessParam` reports characters, see `params`).
+            ImplicitFeatureError::Implicit(ImplicitError::FieldExpr(fe)) => {
+                FeatureError::InvalidValue {
+                    field: "expression",
+                    msg: fe.to_string(),
                 }
             }
             ImplicitFeatureError::UnsupportedInput => FeatureError::InvalidValue {
