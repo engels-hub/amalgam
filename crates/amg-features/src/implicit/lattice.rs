@@ -9,8 +9,8 @@
 //! struts or skins too thin to print.
 //!
 //! The result is an implicit body (`amg_implicit::Node::InBody`, design note §7.4); nothing is
-//! meshed until display, `implicit.to_mesh` or export (lattices are meshed without decimation,
-//! see `MeshPurpose::opts_for`). The lattice frame is centred on the body's bounding box and
+//! meshed until display, `implicit.to_mesh` or export (decimated like any implicit body since
+//! IMP-17). The lattice frame is centred on the body's bounding box and
 //! rotated about world X, then Y, then Z.
 //!
 //! Mesh and solid bodies enter as distance fields (QUESTIONS #63): solids through the BREP-08

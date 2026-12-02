@@ -14,7 +14,12 @@
 //! The queue is sequential with the tie-break `(cost, min vertex id, max vertex id)`, and the
 //! only parallel stages (sort, initial costs) are pure, so the result is bit-identical across
 //! rayon thread counts.
+//!
+//! [`decimate_filtered`] adds a caller test of every collapse ([`CollapseFilter`], e.g. "stay
+//! within a tolerance of a level set"); [`decimate_chunked`] runs MESH-07 in parallel over
+//! spatial chunks with locked seams (IMP-17, the MESH-10 pattern).
 
+mod chunked;
 mod quadric;
 mod queue;
 
@@ -26,8 +31,39 @@ use amg_jobs::JobCtx;
 use rayon::prelude::*;
 
 use crate::{IndexedMesh, MeshError, MeshResult};
+pub use chunked::{
+    CHUNK_MIN_FACES, ChunkedDecimateOpts, ChunkedDecimateReport, FINAL_PASS_MAX_FACES,
+    decimate_chunked,
+};
 use quadric::Quadric;
 use queue::{Best, VertexQueue};
+
+/// A caller test of each planned collapse ([`decimate_filtered`], [`decimate_chunked`]).
+///
+/// It runs after MESH-07's own rules (link condition, flips, quality), only for the collapse
+/// about to be applied. A rejected edge is retried when one of its end vertices changes.
+pub trait CollapseFilter: Sync {
+    /// `p` is the new position of the surviving vertex and `ring` the faces around it after the
+    /// collapse, each with the moved vertex first (`ring[i][0] == p`) and the other two corners
+    /// in face order, at the positions the output would carry. `false` rejects the collapse.
+    fn accept(&self, p: Point3, ring: &[[Point3; 3]]) -> bool;
+}
+
+/// Extra inputs of [`run`] beyond the public options.
+#[derive(Default, Clone, Copy)]
+struct Extra<'a> {
+    filter: Option<&'a dyn CollapseFilter>,
+    /// Vertices no collapse may touch (one flag per input vertex).
+    locked: Option<&'a [bool]>,
+}
+
+/// What [`run`] tells its internal callers about the output.
+struct Trace {
+    /// Input vertex of each output vertex.
+    vertex_src: Vec<u32>,
+    /// Per output face: a corner moved or was replaced (the face differs from its input face).
+    face_changed: Vec<bool>,
+}
 
 /// What [`decimate`] aims for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -314,6 +350,37 @@ impl State {
             == 1
     }
 
+    /// The faces around the surviving vertex if `(a, b)` collapses to `p` (local
+    /// coordinates), at output positions (`+ center`; unmoved vertices at their input
+    /// positions `orig`), moved vertex first. See [`CollapseFilter::accept`].
+    fn ring_after(
+        &self,
+        a: u32,
+        b: u32,
+        p: Point3,
+        center: Point3,
+        orig: &[Point3],
+        out: &mut Vec<[Point3; 3]>,
+    ) {
+        out.clear();
+        let world = |v: u32| {
+            if self.moved[v as usize] {
+                self.pos[v as usize] + center
+            } else {
+                orig[v as usize]
+            }
+        };
+        let pw = p + center;
+        for &f in self.vf[a as usize].iter().chain(&self.vf[b as usize]) {
+            let t = self.tris[f as usize];
+            if t.contains(&a) && t.contains(&b) {
+                continue;
+            }
+            let k = t.iter().position(|&x| x == a || x == b).unwrap_or(0);
+            out.push([pw, world(t[(k + 1) % 3]), world(t[(k + 2) % 3])]);
+        }
+    }
+
     /// Collapses `b` into `a` at `p`.
     fn apply(&mut self, a: u32, b: u32, p: Point3) {
         let (ia, ib) = (a as usize, b as usize);
@@ -363,12 +430,42 @@ impl State {
 /// # Errors
 /// [`MeshError::Empty`] without faces, [`MeshError::InvalidOption`] for a non-finite or
 /// out-of-range option, [`MeshError::Cancelled`] when `ctx` is cancelled.
-#[allow(clippy::too_many_lines)]
 pub fn decimate(
     m: &IndexedMesh,
     opts: &DecimateOpts,
     ctx: &JobCtx,
 ) -> MeshResult<(IndexedMesh, DecimateReport)> {
+    run(m, opts, Extra::default(), ctx).map(|(out, rep, _)| (out, rep))
+}
+
+/// [`decimate`] with a caller test of every collapse (IMP-17): a collapse `filter` rejects is
+/// not applied. Without rejections the result equals [`decimate`]'s; it stays deterministic
+/// as long as `filter` is.
+///
+/// # Errors
+/// As [`decimate`].
+pub fn decimate_filtered(
+    m: &IndexedMesh,
+    opts: &DecimateOpts,
+    filter: &dyn CollapseFilter,
+    ctx: &JobCtx,
+) -> MeshResult<(IndexedMesh, DecimateReport)> {
+    let extra = Extra {
+        filter: Some(filter),
+        locked: None,
+    };
+    run(m, opts, extra, ctx).map(|(out, rep, _)| (out, rep))
+}
+
+/// The MESH-07 loop behind [`decimate`], [`decimate_filtered`] and the chunks of
+/// [`decimate_chunked`].
+#[allow(clippy::too_many_lines)]
+fn run(
+    m: &IndexedMesh,
+    opts: &DecimateOpts,
+    extra: Extra<'_>,
+    ctx: &JobCtx,
+) -> MeshResult<(IndexedMesh, DecimateReport, Trace)> {
     let nf = m.tris.len();
     let nv = m.positions.len();
     if nf == 0 {
@@ -429,9 +526,21 @@ pub fn decimate(
         }
     }
 
+    if let Some(l) = extra.locked
+        && l.len() != nv
+    {
+        return Err(bad(
+            "locked",
+            &format!("has {} flags for {nv} vertices", l.len()),
+        ));
+    }
     if nf <= target_faces {
         let mut out = m.clone();
         out.attrs = out_attrs;
+        let trace = Trace {
+            vertex_src: (0..nv as u32).collect(),
+            face_changed: vec![false; nf],
+        };
         return Ok((
             out,
             DecimateReport {
@@ -440,6 +549,7 @@ pub fn decimate(
                 max_quadric_error: 0.0,
                 dropped_attributes: dropped,
             },
+            trace,
         ));
     }
 
@@ -448,7 +558,9 @@ pub fn decimate(
     let center = (bb.min + bb.max) * 0.5;
     let pos: Vec<Point3> = m.positions.par_iter().map(|&p| p - center).collect();
 
-    let mut locked = vec![false; nv];
+    let mut locked = extra
+        .locked
+        .map_or_else(|| vec![false; nv], <[bool]>::to_vec);
     if let Some(p) = &opts.protected_faces {
         for (t, _) in m.tris.iter().zip(p).filter(|(_, k)| **k) {
             for &v in t {
@@ -628,6 +740,7 @@ pub fn decimate(
     let mut alive = nf;
     let mut sc = Scratch::default();
     let mut ring: Vec<u32> = Vec::new();
+    let mut ring_faces: Vec<[Point3; 3]> = Vec::new();
     let mut max_seen = 0.0f64;
     let span = (nf - target_faces).max(1) as f32;
     let mut iter = 0u32;
@@ -640,8 +753,16 @@ pub fn decimate(
         }
         let (a, b) = (top.lo, top.hi);
         let planned = st.plan(a, b);
-        let removed = planned.and_then(|(_, p)| st.legal(a, b, p, &mut sc));
-        let (Some((cost, p)), Some(removed)) = (planned, removed.filter(|r| alive - r >= 4)) else {
+        let mut removed = planned
+            .and_then(|(_, p)| st.legal(a, b, p, &mut sc))
+            .filter(|r| alive - r >= 4);
+        if let (Some(filter), Some((_, p)), Some(_)) = (extra.filter, planned, removed) {
+            st.ring_after(a, b, p, center, &m.positions, &mut ring_faces);
+            if !filter.accept(p + center, &ring_faces) {
+                removed = None;
+            }
+        }
+        let (Some((cost, p)), Some(removed)) = (planned, removed) else {
             // Rejected until an endpoint changes (its edges are re-costed then).
             for (x, y) in [(a, b), (b, a)] {
                 if let Some(e) = adj[x as usize].iter_mut().find(|e| e.0 == y) {
@@ -694,9 +815,11 @@ pub fn decimate(
     }
     let mut map = vec![crate::INVALID; nv];
     let mut positions = Vec::with_capacity(alive / 2 + 2);
+    let mut vertex_src = Vec::with_capacity(alive / 2 + 2);
     for v in 0..nv {
         if keep_v[v] {
             map[v] = positions.len() as u32;
+            vertex_src.push(v as u32);
             positions.push(if st.moved[v] {
                 st.pos[v] + center
             } else {
@@ -710,6 +833,14 @@ pub fn decimate(
         .zip(&keep_f)
         .filter(|(_, k)| **k)
         .map(|(t, _)| t.map(|v| map[v as usize]))
+        .collect();
+    let face_changed: Vec<bool> = st
+        .tris
+        .iter()
+        .zip(&m.tris)
+        .zip(&keep_f)
+        .filter(|(_, k)| **k)
+        .map(|((t, t0), _)| t != t0 || t.iter().any(|&v| st.moved[v as usize]))
         .collect();
     out_attrs.retain(&keep_v, &keep_f);
     let mut groups = m.groups.clone();
@@ -728,6 +859,10 @@ pub fn decimate(
             faces_after,
             max_quadric_error: max_seen,
             dropped_attributes: dropped,
+        },
+        Trace {
+            vertex_src,
+            face_changed,
         },
     ))
 }

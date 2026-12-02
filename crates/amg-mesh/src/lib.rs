@@ -48,7 +48,11 @@ pub use cut::{
     KeepSide, PlaneCutOpts, PlaneCutResult, Polyline3, erase_and_fill, plane_cut, reverse_normals,
     section, separate_shells,
 };
-pub use decimate::{DecimateOpts, DecimateReport, DecimateTarget, decimate};
+pub use decimate::{
+    CHUNK_MIN_FACES, ChunkedDecimateOpts, ChunkedDecimateReport, CollapseFilter, DecimateOpts,
+    DecimateReport, DecimateTarget, FINAL_PASS_MAX_FACES, decimate, decimate_chunked,
+    decimate_filtered,
+};
 pub use edges::{EdgeExtractOpts, MeshEdge, MeshEdgeKind, extract_edges};
 pub use error::{MeshError, MeshResult, TopoError};
 pub use fit::{FitOpts, FitResult, fit_group_primitives, fit_primitive};

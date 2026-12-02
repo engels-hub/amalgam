@@ -13,11 +13,15 @@
 //!    [`MeshReport::fallback`] says why.
 //! 4. MESH-19 [`self_intersections`]: the vertices of intersecting triangles move to their
 //!    mass points once; the remaining count is reported, never hidden.
-//! 5. Optional MESH-07 [`decimate`] to a tolerance. A decimated mesh is kept only if it is
-//!    still watertight, inside the bounds, within the tolerance of the level set (field
-//!    values at its vertices, edge midpoints and centroids; MESH-07's own bound is an RMS
-//!    per collapse and accumulates) and has no more self-intersections than before; else
-//!    half and a quarter of the tolerance are tried, then the raw mesh is kept.
+//! 5. Optional MESH-07 decimation to a tolerance (IMP-17): [`decimate_chunked`] in parallel
+//!    chunks of [`DECIMATE_CHUNK_CELLS`] cells. Every collapse must keep its vertex inside
+//!    the bounds and the field within [`DECIMATE_POINT_FRACTION`] of the tolerance at the
+//!    moved vertex, the edge midpoints around it and the centroids of its faces (MESH-07's
+//!    own bound is an RMS per collapse and accumulates: on thin lattice walls single
+//!    vertices ended up 5 tolerances off). Faces that still intersect after step 4 are
+//!    kept; a chunk whose decimated faces intersect anything is redone at a quarter of the
+//!    tolerance, then kept raw, so no intersecting pair is added. The result is kept if it
+//!    is still watertight (it always was in the tests), else the raw mesh.
 //!
 //! Every step is deterministic, so the output is identical for any thread count (for the
 //! CPU backend; the GPU's f32 samples can differ in the last bits).
@@ -33,8 +37,9 @@ use amg_core::{Aabb3, Point3, Vec3};
 use amg_jobs::JobCtx;
 use amg_mesh::iso::{IsoOpts, extract_isosurface};
 use amg_mesh::{
-    AnalysisReport, AnalyzeOpts, BvhOpts, DecimateOpts, DecimateTarget, IndexedMesh, MeshSpatial,
-    SelfIntersectOpts, analyze, decimate, self_intersections,
+    AnalysisReport, AnalyzeOpts, BvhOpts, ChunkedDecimateOpts, CollapseFilter, DecimateOpts,
+    DecimateTarget, IndexedMesh, MeshSpatial, SelfIntersectOpts, analyze, decimate_chunked,
+    self_intersections,
 };
 
 use crate::eval::{GpuEvaluator, SampleRequest, sample};
@@ -44,6 +49,17 @@ pub use dc::SECANT_STEPS;
 
 /// Largest number of cells per axis (the MESH-17 lattice limit).
 const MAX_CELLS: f64 = (1u32 << 20) as f64;
+
+/// Edge of the decimation chunks in cells (IMP-17; MESH-10 uses the same 32): a few thousand
+/// to a few tens of thousands of raw triangles per chunk, so the chunks are many and the
+/// undecimated seam bands narrow.
+pub const DECIMATE_CHUNK_CELLS: f64 = 32.0;
+
+/// Fraction of the decimation tolerance the field may reach at the points each collapse
+/// tests (moved vertex, edge midpoints, face centroids). The rest is the margin for the
+/// points between them: at the full tolerance the decimated r = 10 sphere at 0.5 mm cells
+/// was 0.27 mm off (two-sided, dense sampling) for a 0.25 mm tolerance.
+pub const DECIMATE_POINT_FRACTION: f64 = 0.5;
 
 /// Options of [`to_mesh`].
 #[derive(Clone, Debug, PartialEq)]
@@ -117,6 +133,10 @@ pub struct MeshReport {
     pub faces_before_decimation: usize,
     /// Tolerance of the accepted decimation; `None` when the raw mesh was kept.
     pub decimated_to: Option<f64>,
+    /// Decimation chunks kept raw because their decimated faces intersected (IMP-17).
+    pub decimation_reverted_chunks: usize,
+    /// Wall time of the decimation step, s (0 without decimation).
+    pub decimation_seconds: f64,
     /// Ambiguous faces whose marching-cubes rule was flipped to avoid a pinch (see the
     /// module docs).
     pub flipped_faces: usize,
@@ -174,6 +194,8 @@ fn run(
         self_intersections_raw: 0,
         faces_before_decimation: 0,
         decimated_to: None,
+        decimation_reverted_chunks: 0,
+        decimation_seconds: 0.0,
         flipped_faces: 0,
     };
     let empty = |mut report: MeshReport| -> ImplicitResult<(IndexedMesh, MeshReport)> {
@@ -251,9 +273,8 @@ fn run(
     ctx.progress(0.75);
 
     // ── self-intersections ──
-    let (mut mesh, pairs) = count_self_intersections(mesh, ctx)?;
+    let (mut mesh, mut pairs) = count_self_intersections(mesh, ctx)?;
     report.self_intersections_raw = pairs.len();
-    let mut si = pairs.len();
     if let (false, Some(mass)) = (pairs.is_empty(), mass) {
         let mut moved = vec![false; mesh.positions.len()];
         for pair in &pairs {
@@ -268,50 +289,47 @@ fn run(
                 mesh.positions[i] = mass[i];
             }
         }
-        let (m2, p2) = count_self_intersections(mesh, ctx)?;
-        mesh = m2;
-        si = p2.len();
+        (mesh, pairs) = count_self_intersections(mesh, ctx)?;
     }
+    let mut si = pairs.len();
     ctx.progress(0.85);
 
     // ── decimation ──
     report.faces_before_decimation = mesh.tris.len();
     if let Some(tol) = opts.decimate_tolerance.filter(|&t| t > 0.0) {
-        for t in [tol, 0.5 * tol, 0.25 * tol] {
-            ctx.checkpoint()?;
-            let dopts = DecimateOpts {
-                target: DecimateTarget::MaxError(t),
+        ctx.checkpoint()?;
+        let td = Instant::now();
+        let filter = LevelSetBound {
+            g,
+            domain,
+            slack: 1e-6 * h,
+            tol: DECIMATE_POINT_FRACTION * tol,
+        };
+        // Faces that still intersect stay as they are, so a chunk is only redone for
+        // intersections the decimation made.
+        let mut keep = vec![false; mesh.tris.len()];
+        for f in pairs.iter().flatten() {
+            keep[f.0 as usize] = true;
+        }
+        let dopts = ChunkedDecimateOpts::new(
+            DecimateOpts {
+                target: DecimateTarget::MaxError(DECIMATE_POINT_FRACTION * tol),
                 preserve_group_borders: false,
                 preserve_attributes: false,
+                protected_faces: (!pairs.is_empty()).then_some(keep),
                 ..DecimateOpts::default()
-            };
-            let (dm, _) = decimate(&mesh, &dopts, ctx)?;
-            let drep = analyze(&dm, &check_opts, ctx)?;
-            // QEM may move a vertex past a cap: rejected beyond rounding (1e-6 cell), clamped
-            // back within it, so the output stays inside the bounds.
-            let slack = Vec3::splat(1e-6 * h);
-            let inside = drep.aabb.min.cmpge(domain.min - slack).all()
-                && drep.aabb.max.cmple(domain.max + slack).all();
-            if !(drep.is_watertight() && !drep.is_inverted && inside) {
-                continue;
-            }
-            let mut dm = dm;
-            for p in &mut dm.positions {
-                *p = p.clamp(domain.min, domain.max);
-            }
-            // MESH-07's bound is an RMS per collapse and accumulates: the result must stay
-            // within the tolerance of the level set (field values on the mesh).
-            if deviation(g, &dm, &domain, slack.x) > tol {
-                continue;
-            }
-            let (dm, dp) = count_self_intersections(dm, ctx)?;
-            if dp.len() <= si {
-                mesh = dm;
-                si = dp.len();
-                report.decimated_to = Some(t);
-                break;
-            }
+            },
+            DECIMATE_CHUNK_CELLS * h,
+        );
+        let (dm, drep) = decimate_chunked(&mesh, &dopts, Some(&filter), &ctx.sub(0.85, 0.98))?;
+        let a = analyze(&dm, &check_opts, ctx)?;
+        if a.is_watertight() && !a.is_inverted {
+            mesh = dm;
+            si = drep.self_intersections.unwrap_or(si);
+            report.decimated_to = Some(tol);
+            report.decimation_reverted_chunks = drep.reverted_chunks;
         }
+        report.decimation_seconds = td.elapsed().as_secs_f64();
     }
     report.self_intersections = si;
     report.triangles = mesh.tris.len();
@@ -320,33 +338,39 @@ fn run(
     Ok((mesh, report))
 }
 
-/// Largest `|f|` over the vertices, edge midpoints and centroids of `m`, skipping points on
-/// the caps (within `slack` of a face of `domain`, where the surface is the bounds, not the
-/// level set). For an exact SDF this is the distance to the surface; for blends and other
-/// distance bounds it can be smaller.
-fn deviation(g: &SdfGraph, m: &IndexedMesh, domain: &Aabb3, slack: f64) -> f64 {
-    let on_cap = |p: Point3| {
-        (0..3)
-            .any(|k| (p[k] - domain.min[k]).abs() <= slack || (domain.max[k] - p[k]).abs() <= slack)
-    };
-    let mut pts: Vec<Point3> = Vec::with_capacity(m.positions.len() + 4 * m.tris.len());
-    pts.extend(m.positions.iter().copied().filter(|&p| !on_cap(p)));
-    for t in &m.tris {
-        let [a, b, c] = t.map(|i| m.positions[i as usize]);
-        for p in [
-            (a + b) * 0.5,
-            (b + c) * 0.5,
-            (c + a) * 0.5,
-            (a + b + c) / 3.0,
-        ] {
-            if !on_cap(p) {
-                pts.push(p);
-            }
-        }
+/// The [`CollapseFilter`] of the decimation: the moved vertex stays inside `domain`, and `|f|`
+/// stays within `tol` at it, at the midpoints of the edges from it and at the centroids of
+/// its faces. Points on the caps (within `slack` of a face of `domain`, where the surface is
+/// the bounds, not the level set) are not tested. For an exact SDF `|f|` is the distance to
+/// the surface; for blends and other distance bounds it can be smaller.
+struct LevelSetBound<'a> {
+    g: &'a SdfGraph,
+    domain: Aabb3,
+    slack: f64,
+    tol: f64,
+}
+
+impl LevelSetBound<'_> {
+    fn near(&self, p: Point3) -> bool {
+        let d = &self.domain;
+        let on_cap = (0..3).any(|k| {
+            (p[k] - d.min[k]).abs() <= self.slack || (d.max[k] - p[k]).abs() <= self.slack
+        });
+        on_cap || self.g.eval(p).abs() <= self.tol
     }
-    let mut vals = vec![0.0; pts.len()];
-    g.eval_batch(&pts, &mut vals);
-    vals.iter().fold(0.0f64, |acc, v| acc.max(v.abs()))
+}
+
+impl CollapseFilter for LevelSetBound<'_> {
+    fn accept(&self, p: Point3, ring: &[[Point3; 3]]) -> bool {
+        let d = &self.domain;
+        if !(p.cmpge(d.min).all() && p.cmple(d.max).all()) || !self.near(p) {
+            return false;
+        }
+        // Each edge from `p` is the first edge of one ring face (the ring is closed); the
+        // edges away from `p` and their faces' other points do not change.
+        ring.iter()
+            .all(|t| self.near((t[0] + t[1]) * 0.5) && self.near((t[0] + t[1] + t[2]) / 3.0))
+    }
 }
 
 /// The first failed MESH-02 property, or `None` for a watertight mesh.
