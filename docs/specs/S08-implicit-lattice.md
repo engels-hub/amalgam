@@ -574,6 +574,33 @@ pub fn mesh_for_export(g: &Arc<SdfGraph>, q: ExportQuality, ctx: &JobCtx) -> Res
 //   pub fn check_expression(&str) -> Option<String>; pub fn describe_expr_error(&str, &FieldExprError) -> String;
 //   consts MAX_IMPLICIT_TOOLS (255), MAX_MESH_CELLS (4096 per side), MIN_AUTO_BAND (5 mm)
 //   From<ImplicitFeatureError> for FeatureError: ImplicitError::FieldExpr -> InvalidValue { field: "expression" }
+// IMP-15 as built (amg_features::implicit; "implicit.lattice" version 1, UI-05 dialog in
+// Design > Solid > Create, order 91):
+//   pub struct LatticeFeature { pub body: Option<BodyId>, pub cell: LatticeCellParam,
+//       pub cell_size: CellSizeParam, pub rotation: [Expr; 3] /* about world X, then Y, then Z */,
+//       pub thickness: ThicknessParam, pub skin: Option<SkinParams>, pub solid_regions: Vec<SolidRegionParams>,
+//       pub min_feature: Expr /* "0.4 mm" */, pub body_field: BodyFieldParam /* serde default Auto */, pub output: OutputMode }
+//       // builders: new(body, cell, cell_size, thickness), with_skin, with_solid_region, rotated, with_cell_size, with_thickness
+//   #[non_exhaustive] pub enum LatticeCellParam { Tpms { kind: TpmsKind, mode: TpmsMode }, Strut(StrutCell), Custom(UnitCell) }
+//       // Stochastic { seed } comes with IMP-14
+//   pub enum CellSizeParam { Uniform(Expr), PerAxis([Expr; 3]) }
+//   pub struct SkinParams { pub thickness: Expr, pub open_faces: Vec<TopoRef> }
+//   pub struct SolidRegionParams { pub faces: Vec<TopoRef>, pub distance: Expr }
+//   pub enum BodyFieldParam { Auto, Exact, Sampled(Expr) }   // Auto: exact MeshSdf with face picks or
+//       // <= AUTO_BAKE_TRIANGLES (100 k), else baked at auto_bake_cell(bounds, skin) (IMP-12 grid)
+//   FieldParam gains DistanceToFaces(Vec<TopoRef>)            // B-rep faces of solids, face groups of meshes
+//   pub fn lattice_values(&LatticeFeature, length: &dyn Fn(&Expr) -> .., angle: &dyn Fn(&Expr) -> ..)
+//       -> Result<LatticeValues, FeatureError>;  pub fn min_feature_warnings(&LatticeCellParam, &LatticeValues) -> Vec<String>;
+//   pub fn lattice_rotation([f64; 3]) -> Quat;  pub fn auto_bake_cell(&Aabb3, skin: Option<f64>) -> f64;
+//   faces of mesh / solid bodies: pub fn prepare(ctx, body) -> Result<Arc<PreparedBody>, FeatureError>
+//       // tessellation (solid: one face group per B-rep face), MeshSpatial + winding, cached for 3 bodies;
+//       // PreparedBody { mesh, spatial, source, notes, .. } with sdf(band), bounds(), grid(cell, band, job) (cached bakes)
+//   pub fn resolve_faces(ctx, &[TopoRef], field) -> Result<Vec<FacePick>, FeatureError>;  pub struct FacePick { body, group }
+//   pub fn sub_mesh(&IndexedMesh, &[FaceGroupId]) -> Result<IndexedMesh, ImplicitFeatureError>;
+//   pub fn tessellate_grouped(&amg_brep::Shape, &JobCtx) -> Result<IndexedMesh, FeatureError>;  pub fn clear_prepared_bodies();
+//   pub fn has_lattice(&SdfGraph) -> bool;   // lattices are meshed raw by MeshPurpose::opts_for and implicit.to_mesh
+//   pub fn cell_pictogram(&LatticeCellParam) -> Vec<u8>; pub fn mode_pictogram(TpmsMode) -> Vec<u8>;   // 24 px SVG
+//   pub const LATTICE_KIND: &str; pub fn cell_option_ids() -> Vec<(&str, &str, LatticeCellParam)>;
 #[derive(Debug, thiserror::Error)]
 pub enum ImplicitFeatureError {
     #[error(transparent)] Implicit(#[from] amg_implicit::ImplicitError),
@@ -621,7 +648,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 | IMP-16 | Fields and grading: `FieldNode` (distance, `FieldExpr`, projected image, grid), `Ramp`, field-driven `Scalar` in offset/shell/lattice thickness, Lipschitz bounds for fields | IMP-06, IMP-12 | P1 | Done | A gyroid with thickness ramped linearly in z (0.5 → 1.5 mm over 40 mm): measured wall thickness per 5 mm slab within ±5 % of the ramp. Graded strut radii equal the ramp at the beam end nodes exactly. `FieldExpr` table tests (≥ 60 cases, including errors with spans). Image field equals pixel values at pixel centres. Finite-difference test: no field-driven graph exceeds its Lipschitz bound. |
 | IMP-13 | Implicit display and export plumbing: `BodyTessellator` for `BodyGeom::Implicit` in `amg-ui::implicit`, `mesh_for_export` with a (graph hash, cell size) cache | IMP-04, IMP-11, UI-20 | P1 | Done | Implicit bodies show in the viewport at Preview/Normal/Fine quality without blocking the UI (latest-wins). A second `mesh_for_export` call for the same graph and quality returns the cached `Arc` in < 1 ms. An implicit body exported through IO-11 gives a watertight 3MF that the IO-02 reader loads back with the same triangle count. |
 | IMP-08 | Implicit modeling features: `implicit.from_body`, `implicit.combine` (smooth booleans), `implicit.shell` (variable thickness), `implicit.offset`, `implicit.to_mesh`; their generic dialogs | IMP-11, IMP-12, IMP-13, IMP-16, UI-05 | P1 | Done | Each is a registered feature: undoable, parametric, serialises round-trip, reports health. Smooth union of two r = 10 mm spheres (blend 2 mm) matches a Monte Carlo volume of the analytic field within 0.5 %. A field-driven shell has measured thickness within ±1 cell of the field. `implicit.to_mesh` gives a watertight `BodyGeom::Mesh`. Golden tests for each. Cross-type inputs (QUESTIONS #63, decided): a solid or mesh combined with an implicit body gives an implicit result (the other operand enters as a `MeshSdf`); test: lattice minus a solid cylinder stays `BodyGeom::Implicit`, no mesh is built until `implicit.to_mesh` or export, and the result volume matches a Monte Carlo reference within 1 %. |
-| IMP-15 | Volumetric Lattice feature (`implicit.lattice`) on solid/mesh/implicit bodies: cell library, cell size, rotation, uniform/graded thickness, skin with open faces, solid regions, min-feature warning; Lattice dialog in `amg-ui::implicit` with ray-march preview | IMP-06, IMP-16, IMP-08, IMP-05, BREP-08, UI-05 | P1 | Todo | Lattice on a corpus STEP bracket (via BREP-08) and on a corpus mesh: undoable, parametric (cell-size edit recomputes only the lattice and dependents), serialises round-trip. No skin within 1 cell of an open face; solid within `distance` of a solid-region face. A thickness below `min_feature` gives a warning. R3 completes (bake + lattice + mesh) < 45 s, watertight. Golden tests `lattice_*`. |
+| IMP-15 | Volumetric Lattice feature (`implicit.lattice`) on solid/mesh/implicit bodies: cell library, cell size, rotation, uniform/graded thickness, skin with open faces, solid regions, min-feature warning; Lattice dialog in `amg-ui::implicit` with ray-march preview | IMP-06, IMP-16, IMP-08, IMP-05, BREP-08, UI-05 | P1 | Review | Lattice on a corpus STEP bracket (via BREP-08) and on a corpus mesh: undoable, parametric (cell-size edit recomputes only the lattice and dependents), serialises round-trip. No skin within 1 cell of an open face; solid within `distance` of a solid-region face. A thickness below `min_feature` gives a warning. R3 completes (bake + lattice + mesh) < 45 s, watertight. Golden tests `lattice_*`. |
 | IMP-07 | FEA-driven variation: `FieldParam::StudyResult` (von Mises, displacement, safety factor) via `SampledGrid::from_dense`, out-of-date when the study changes | IMP-16, IMP-15, FEM-06 | P2 | Todo | On the S13 plate-with-hole study, strut radius follows the von Mises ramp: in the top-decile stress region the mean measured radius is ≥ 90 % of the ramp maximum, in the bottom decile ≤ 110 % of the ramp minimum. Re-solving the study marks the lattice out of date, and recompute picks up the new field. |
 | IMP-14 | Stochastic (Voronoi foam) lattice: jittered-grid seeds, own Bowyer–Watson 3D Delaunay (`robust` predicates), Voronoi edges → `BeamGraph::stochastic`, `LatticeCellParam::Stochastic` | IMP-06, IMP-15 | P2 | Todo | Delaunay of 10 k jittered seeds passes the empty-circumsphere check with exact predicates. Same seed gives a bit-identical beam graph. Mean beam length within ±15 % of the target cell size. A 100 mm part at 5 mm mean cell builds its beam graph in < 5 s. Meshed result watertight and manifold. |
 | IMP-09 | Conformal lattices: `UvwMap` (cylindrical, spherical, sweep along a curve), strut instancing in UVW → `BeamGraph`, TPMS through the map | IMP-06, IMP-15 | P2 | Todo | A cylindrical strut lattice in a tube (r 20–30 mm, 100 mm long, 24 cells around) closes across the seam (shared nodes within 1e-6 mm, no duplicate beams). Measured cell size within ±10 % of target across the wall. A conformal TPMS in the tube is watertight and within the IMP-06 thickness tolerance. Beam graph exports through IO-18 when present. |
@@ -1665,8 +1692,117 @@ None yet (the spec has not reached `Ready`). IMP-05 (2026-12-02) changed `amg-re
   a self-intersection repair option for thin shells; IMP-15 / IMP-07 add the other
   `FieldParam` variants and their dialog options.
 
+### 2026-12-02 - IMP-15 Volumetric Lattice feature (lane C)
+- **Landed** in `crates/amg-features/src/implicit/`: `lattice.rs` (`LatticeFeature`,
+  `implicit.lattice` version 1), `faces.rs` (mesh / solid bodies prepared once for face
+  work: BREP-08 tessellation with one face group per B-rep face, `MeshSpatial` + winding, cached
+  per body geometry with their bakes; face picks resolved to groups), `lattice_dialog.rs`
+  (UI-05 dialog "Volumetric Lattice", Design > Solid > Create, order 91, live guides),
+  `pictogram.rs` (cell-gallery pictograms generated from the cell geometry: strut cells drawn
+  from `UnitCell::builtin` in an isometric view, TPMS cells as a marching-squares slice of the
+  same level sets, mode pictograms as a gyroid slice with the solid side filled);
+  `params.rs` gains `FieldParam::DistanceToFaces`, offered by the IMP-08 graded-value dialog
+  helpers too ("Distance to faces" + "Field faces"); `export.rs` adds `has_lattice` and
+  `MeshPurpose::opts_for` (lattices are meshed raw, the IMP-06 recommendation); `to_mesh.rs`
+  meshes lattice graphs raw even with `decimate` on. Signatures under "IMP-15 as built" in
+  Interfaces. In `amg-ui`: the command pictogram `cmd/implicit-lattice.svg`, icon rows of more
+  than four options wrap into balanced rows (framework, see Interface changes), module doc
+  note in `amg_ui::implicit`. Tests: `crates/amg-features/tests/implicit_lattice.rs` (11),
+  unit tests in `lattice_dialog.rs` (3) and `pictogram.rs` (2),
+  `crates/amg-ui/tests/implicit_lattice_dialog.rs` (4 kittests); goldens
+  `tests/golden/implicit/lattice_feature_{gyroid_sphere,octet_box,diamond_open_box}.toml`.
+- **Design.** The result is `Node::InBody { lattice, body, skin, solid_regions }` over the
+  body as a distance field; nothing is meshed until display, `implicit.to_mesh` or export.
+  The lattice frame is centred on the body's box and rotated about world X, then Y, then Z
+  (the IMP-11 placement convention). Thickness is the sheet wall, the strut diameter or (TPMS
+  network modes) the level offset; sizes must stay > 0 everywhere (a graded value is checked
+  through its `Scalar::range`), offsets may be 0 or negative. Mesh and solid bodies: with
+  open faces or solid regions the body is the exact `MeshSdf` (InBody needs a mesh-SDF body
+  for face groups); without picks, meshes over 100 k triangles are baked (IMP-12
+  `SampledGrid::bake_mesh`) at a quarter of the skin, at most 0.25 mm, at least diag / 1024,
+  with a band of skin / region distance + 2 cells + 1 mm rounded up to whole mm (so small edits
+  keep the cached bake); `BodyFieldParam` overrides this (Exact, or Sampled at a cell).
+  Preparing (tessellation, BVH, winding numbers) and baking run in the recompute / preview job
+  with progress and cancellation and are cached per body geometry (3 bodies, 2 bakes each), so
+  the dialog's preview and the commit do them once. Warnings (health, and live under the
+  dialog fields): a wall / strut size or a skin below `min_feature` (a graded value names its
+  smallest value); network offsets are not checked. Errors name the dialog field
+  (`cell_size`, `thickness`, `open_faces`, `solid_faces`, `skin_thickness`, ...). The dialog:
+  body; cell family (Surface / Struts) and the gallery of that family as icon rows with the
+  generated pictograms; surface mode (Sheet / Network / Inverse network) with pictograms; cell
+  size (one value, or per axis); Orientation; thickness uniform or graded (formula, distance to
+  a body, distance to faces); skin (on by default, thickness, open faces); solid faces and
+  distance; minimum feature; output (orientation, skin, regions and checks are ungrouped so
+  the dialog fits a 720 pt screen, UI-25; the Advanced body-field choice shows only when a
+  feature uses a non-automatic field, e.g. from a script). A custom cell made by a
+  script is kept when the dialog edits it; solid regions beyond the first are kept too. Live
+  guides: one lattice cell (12 edges) at the body centre in the lattice frame, the approximate
+  cell count, the minimum-feature warnings (≤ 1 ms: expressions and the body box only).
+- **Evidence** (this machine; dev build unless "release"). Corpus mesh (Thingi10K 125947
+  "Companion Dodecahedron", 13 894 triangles, scaled to 60 mm, segmented into 162 face groups;
+  gyroid sheet, 8 mm cell, 0.8 mm wall, 1.2 mm skin, largest group open, second-largest solid
+  within 2 mm): lattice health Ok, mesh at 0.6 mm watertight (530 120 triangles, 1.5 s
+  release; to_mesh notes 436 intersecting pairs, see R3 below); a
+  cell-size edit recomputes exactly [lattice, to_mesh] (1.4 s release), undo / redo restore
+  the exact graph hashes and mesh, save / load (.amg) reopens to the same graph hash and an
+  equal stored feature. Sampled checks (400 k points): 3 771 points within one cell of the
+  open face (nearer to it than to any closed face) all match the bare lattice clipped to the
+  body, 2 631 of them empty (no skin); 20 387 skin points (within 0.8 skin of a closed face)
+  all solid; 2 947 points within the region distance all solid. Corpus STEP part
+  (`filleted_box.step`, 26 B-rep faces, 10 × 20 × 30 mm, imported by `io.import_brep`, filled
+  through the BREP-08 tessellation; octet, 3.33 mm cell, 0.8 mm struts, 1 mm skin): health
+  Ok, mesh at 0.3 mm watertight (288 696 triangles, 0.63 s release); cell-size edit
+  recomputes [lattice, to_mesh]; undo / redo / save / load as above; 101 765 skin points all
+  solid. With its faces named (see Deviations): top face open, the -X face solid within 2
+  mm: 19 750 open-face points match the bare lattice (8 412 empty), 59 082 skin points and
+  75 276 region points all solid. Same checks on a grouped box (diamond, rotated
+  0.2 / -0.1 / 0.4 rad, two open faces, one region): 120 026 / 35 900 / 48 097 points, no
+  failure. Min-feature: 0.3 mm wall (sheet), 0.25 mm strut, 0.2 mm skin and a graded wall
+  down to 0.3 mm each give one warning; 0.8 mm, a 0.2 mm threshold and a network offset of
+  0 give none. **R3** (release, `AMG_STRICT_TIMING=1`): Thingi10K 78736 "Almost Impossible
+  Heart" (watertight, 7 044 triangles) midpoint-subdivided four times to 1 803 264 triangles
+  (same surface) and scaled to 100 mm; octet, 6 mm cell, 1.0 mm struts, 1.0 mm skin, body
+  baked at 0.25 mm, `implicit.to_mesh` at 0.2 mm with default settings: prepare + bake +
+  lattice 8.6 s, mesh 10.7 s (6 467 200 triangles, watertight), **total 19.3 s** (budget
+  45 s); a second run 17.0 s. With MESH-07 decimation (the old `to_mesh` default) the mesh
+  step took 89 s for the same 6.47 M triangles, which is why lattices are now meshed raw.
+  The to_mesh health is a Warning ("19 intersecting triangle pairs remain"), the IMP-08 note
+  for walls a few cells thick; the mesh is watertight. UI (kittests, debug build): the
+  gallery wraps the six strut cells into two rows of three; the live guide is one cell (12
+  edges); a 0.3 mm strut shows the minimum-feature warning under the fields and in the preview
+  banner; a 5 120-triangle body previews in 0.15 s; an 81 920-triangle body with the sampled
+  field at 0.5 mm previews in 2.3 s from the command with the busy spinner (slowest frame 9 ms)
+  and commits in 72 ms (prepared body and bake reused); the lattice body is then meshed for
+  display in the "Display body" job (about 10 s here) with frames <= 30 ms. The prepared-body
+  cache keys meshes by allocation or content hash: keyed by allocation only, the commit missed
+  the preview's bake (a 0.2 mm bake: 25.5 s instead of 0.09 s).
+- **Deviations.** (1) Face references are `TopoRef` (B-rep faces of solids, face groups of
+  meshes), not `EntityRef`, like the other face picks. (2) `cell_size` is `CellSizeParam`
+  (`Uniform(Expr)` | `PerAxis([Expr; 3])`), not `[Expr; 3]`: a cubic cell is one model
+  parameter, so editing "the cell size" changes all three axes. (3) `body` is
+  `Option<BodyId>` (IMP-08 convention); `body_field: BodyFieldParam` is an addition (how a
+  mesh / solid body becomes a field; Auto keeps R3 inside the budget). (4)
+  `LatticeCellParam` has no `Stochastic` yet (`#[non_exhaustive]`; IMP-14). (5) The dialog
+  edits one solid region (more are kept from scripts). (6) `implicit.to_mesh` meshes lattice
+  graphs raw even with `decimate` on (decimation did not reduce a lattice and cost 8×). (7)
+  Imported B-rep bodies carry no naming (`io.import_brep` emits `naming: None`), so faces of
+  an imported solid cannot be referenced anywhere (the UI's `topo_ref_at` returns `None`).
+  The STEP Done-when runs on the imported body; the open-face / region checks on the same
+  part name its faces with a test-only feature that applies `BodyNaming::for_import` (what
+  S12 would do). No lane-E code was changed. (8) There is no STEP "bracket" in the corpus; the
+  STEP part is `filleted_box.step` (`plate_with_holes.step` is a 330 × 330 × 5 mm plate with
+  1 024 holes, a poor lattice target). (9) No committed corpus model has ~1 M triangles
+  (armadillo is fetch-only); R3 uses the subdivided heart (1.8 M).
+- **Leftovers.** (1) S12: name imported bodies with `BodyNaming::for_import` so their faces
+  can be picked (open faces, solid regions, fillets ...); proposed in QUESTIONS. (2)
+  `FieldParam::Image` and `StudyResult` (IMP-07). (3) Stochastic cells (IMP-14). (4)
+  `InBody` with a baked body and face groups (amg-implicit needs the mesh-SDF body for groups;
+  large meshes with picks use the exact field, slower to mesh). (5) Lattice evaluation is CPU
+  only (the preview ray-march samples the CPU tape). (6) A self-intersection repair for thin
+  lattice walls at coarse cells (IMP-04 / MESH-19).
+
 ## Interface changes
-None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code. IMP-13 (2026-12-02) changed `amg-features::io::export` (recorded in S12) and the `amg-ui` framework (module line, one pictogram; recorded in S11). IMP-16 (2026-12-02) changed no other lane's code (additive `amg-implicit` API only; `ImplicitError` gains a `FieldExpr` variant, which `amg_features::implicit`'s `From<ImplicitFeatureError>` maps to `FeatureError::Kernel` until IMP-08 / IMP-15 map it to an input error). IMP-08 (2026-12-02) maps it to `FeatureError::InvalidValue { field: "expression" }` and changed the `amg-ui` framework additively: five `FEATURE_SET` entries in `crates/amg-ui/src/icons.rs` (`IMPLICIT_COMBINE`, `IMPLICIT_FROM_BODY`, `IMPLICIT_OFFSET`, `IMPLICIT_SHELL`, `IMPLICIT_TO_MESH`) with their SVGs in `assets/icons/cmd/` (recorded in S11); no other lane's code changed.
+None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code. IMP-13 (2026-12-02) changed `amg-features::io::export` (recorded in S12) and the `amg-ui` framework (module line, one pictogram; recorded in S11). IMP-16 (2026-12-02) changed no other lane's code (additive `amg-implicit` API only; `ImplicitError` gains a `FieldExpr` variant, which `amg_features::implicit`'s `From<ImplicitFeatureError>` maps to `FeatureError::Kernel` until IMP-08 / IMP-15 map it to an input error). IMP-08 (2026-12-02) maps it to `FeatureError::InvalidValue { field: "expression" }` and changed the `amg-ui` framework additively: five `FEATURE_SET` entries in `crates/amg-ui/src/icons.rs` (`IMPLICIT_COMBINE`, `IMPLICIT_FROM_BODY`, `IMPLICIT_OFFSET`, `IMPLICIT_SHELL`, `IMPLICIT_TO_MESH`) with their SVGs in `assets/icons/cmd/` (recorded in S11); no other lane's code changed. IMP-15 (2026-12-02) changed the `amg-ui` framework additively: one `FEATURE_SET` entry (`IMPLICIT_LATTICE`, `assets/icons/cmd/implicit-lattice.svg`) and `widgets::ChoiceField` button rows of more than `MAX_ROW_BUTTONS` (4) options wrapping into balanced rows (recorded in S11); no other lane's code changed (faces of imported STEP bodies cannot be referenced because `io.import_brep` emits no naming: proposed to S12 in QUESTIONS, not changed).
 ### 2026-12-01: IMP-11 (lane C; amg-doc, additive, recorded in S01 Interface changes)
 - `amg_doc::stub::SdfGraph` is `pub use amg_implicit::SdfGraph`; `StubBodyCodec` writes implicit
   bodies as `AMGI` (`SdfGraph::write_binary`) and reads them with `read_binary`; the legacy

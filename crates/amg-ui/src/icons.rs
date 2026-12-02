@@ -358,6 +358,7 @@ command_icons! {
         CONSTRUCT_POINT = "construct-point",
         IMPLICIT_COMBINE = "implicit-combine",
         IMPLICIT_FROM_BODY = "implicit-from-body",
+        IMPLICIT_LATTICE = "implicit-lattice",
         IMPLICIT_OFFSET = "implicit-offset",
         IMPLICIT_PRIMITIVE = "implicit-primitive",
         IMPLICIT_SHELL = "implicit-shell",
