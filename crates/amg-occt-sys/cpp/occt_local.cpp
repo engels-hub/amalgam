@@ -17,6 +17,8 @@
 // - split_faces_op: the tool's curves on the chosen faces (edges of an edge or wire tool lying on
 //   them, or the section of a tool with faces) imprinted with BRepAlgoAPI_Splitter; solids are
 //   not split.
+// - silhouette_split_op (SOL-22): split_faces_op with the faces' silhouette edges as the tool
+//   (silhouette_tool), then the pieces on both sides of a chosen face's old seam merged again.
 
 #include "amg-occt-sys/cpp/occt_history.hxx"
 #include "amg-occt-sys/cpp/occt_shim.hxx"
@@ -60,6 +62,7 @@
 #include <Message_Report.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_List.hxx>
+#include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <Standard_ConstructionError.hxx>
 #include <TopExp.hxx>
 #include <TopoDS.hxx>
@@ -794,9 +797,63 @@ std::unique_ptr<OcOp> trim_face_op(const OcShape &shape, const OcIndex &index, s
 
 // -- split faces --
 
-std::unique_ptr<OcOp> split_faces_op(const OcShape &shape, const OcIndex &index,
-                                     rust::Slice<const std::uint32_t> faces, const OcShape &tool,
-                                     const ProgressSink &sink) {
+namespace {
+
+// With `merge_seams` (silhouette split) the pieces of a chosen closed face that the split leaves
+// on both sides of its old seam are merged again: ShapeUpgrade_UnifySameDomain on the result
+// with every edge and vertex kept except the images of the chosen faces' seam edges, so a
+// cylinder cut along two rulings gives two faces, not three. Returns the step of that merge.
+Step merge_across_seams(std::unique_ptr<ShapeUpgrade_UnifySameDomain> &holder,
+                        TopoDS_Shape &result, const Copied &c,
+                        rust::Slice<const std::uint32_t> faces, BRepAlgoAPI_Splitter &splitter) {
+  ShapeMap seam_edges;
+  ShapeMap seam_vertices;
+  for (std::uint32_t f : faces) {
+    const TopoDS_Face &face = c.face(f);
+    ShapeMap edges;
+    TopExp::MapShapes(face, TopAbs_EDGE, edges);
+    for (int i = 1; i <= edges.Extent(); ++i) {
+      const TopoDS_Edge &e = TopoDS::Edge(edges(i));
+      if (!BRep_Tool::IsClosed(e, face)) {
+        continue;
+      }
+      NCollection_List<TopoDS_Shape> images = splitter.Modified(e);
+      if (images.IsEmpty() && !splitter.IsDeleted(e)) {
+        images.Append(e);
+      }
+      for (const TopoDS_Shape &image : images) {
+        seam_edges.Add(image);
+        TopExp::MapShapes(image, TopAbs_VERTEX, seam_vertices);
+      }
+    }
+  }
+  if (seam_edges.IsEmpty()) {
+    return [](const TopoDS_Shape &s) -> Shapes { return {s}; };
+  }
+  holder = std::make_unique<ShapeUpgrade_UnifySameDomain>(result, true, true, false);
+  ShapeMap all;
+  TopExp::MapShapes(result, TopAbs_EDGE, all);
+  for (int i = 1; i <= all.Extent(); ++i) {
+    if (!seam_edges.Contains(all(i))) {
+      holder->KeepShape(all(i));
+    }
+  }
+  ShapeMap vertices;
+  TopExp::MapShapes(result, TopAbs_VERTEX, vertices);
+  for (int i = 1; i <= vertices.Extent(); ++i) {
+    if (!seam_vertices.Contains(vertices(i))) {
+      holder->KeepShape(vertices(i));
+    }
+  }
+  holder->Build();
+  result = holder->Shape();
+  return history_step(holder->History());
+}
+
+std::unique_ptr<OcOp> split_faces_impl(const OcShape &shape, const OcIndex &index,
+                                       rust::Slice<const std::uint32_t> faces,
+                                       const OcShape &tool, const ProgressSink &sink,
+                                       bool merge_seams) {
   const TopoDS_Shape &input = shape.get();
   if (input.IsNull()) {
     fail("split_faces: the shape is null");
@@ -950,8 +1007,44 @@ std::unique_ptr<OcOp> split_faces_op(const OcShape &shape, const OcIndex &index,
     return shapes_of(sp->Generated(copy));
   };
   const auto deleted = [sp](const TopoDS_Shape &copy) { return sp->IsDeleted(copy); };
-  record_operands(*op, {input}, through_copy(c, modified, generated, deleted), {}, false);
+  std::vector<Step> steps;
+  std::unique_ptr<ShapeUpgrade_UnifySameDomain> unifier;
+  if (merge_seams) {
+    try {
+      steps.push_back(merge_across_seams(unifier, op->shape, c, faces, splitter));
+    } catch (const Standard_Failure &failure) {
+      op->errors.push_back(format_failure(failure));
+      op->shape = TopoDS_Shape();
+      return op;
+    }
+  }
+  record_operands(*op, {input}, through_copy(c, modified, generated, deleted), steps, false);
   return op;
+}
+
+} // namespace
+
+std::unique_ptr<OcOp> split_faces_op(const OcShape &shape, const OcIndex &index,
+                                     rust::Slice<const std::uint32_t> faces, const OcShape &tool,
+                                     const ProgressSink &sink) {
+  return split_faces_impl(shape, index, faces, tool, sink, false);
+}
+
+std::unique_ptr<OcOp> silhouette_split_op(const OcShape &shape, const OcIndex &index,
+                                          rust::Slice<const std::uint32_t> faces, const V3 &dir,
+                                          const ProgressSink &sink) {
+  const std::unique_ptr<OcShape> tool = silhouette_tool(shape, index, faces, dir);
+  ShapeMap edges;
+  TopExp::MapShapes(tool->get(), TopAbs_EDGE, edges);
+  if (edges.IsEmpty()) {
+    auto op = std::make_unique<OcOp>();
+    op->errors.push_back(std::string(INVALID) + "the faces have no silhouette for this view");
+    for (std::uint32_t f : faces) {
+      push_offending_face(*op, f);
+    }
+    return op;
+  }
+  return split_faces_impl(shape, index, faces, *tool, sink, true);
 }
 
 } // namespace amg::occt

@@ -1,6 +1,6 @@
 //! `KernelOp`: a kernel call as data, with shape arguments as indices into the dump's inputs.
 
-use amg_core::{Aabb3, Line3, Plane, Point3, Tolerance, Vec3};
+use amg_core::{Aabb3, Dir3, Line3, Plane, Point3, Tolerance, Vec3};
 use amg_jobs::JobCtx;
 
 use crate::capture::CaptureError;
@@ -411,6 +411,15 @@ pub enum KernelOp {
         /// Tool.
         tool: InputRef,
     },
+    /// `silhouette_split`.
+    SilhouetteSplit {
+        /// Shape.
+        shape: InputRef,
+        /// Split faces (by index).
+        faces: Vec<FaceId>,
+        /// View direction.
+        dir: Dir3,
+    },
     /// `offset_faces`.
     OffsetFaces {
         /// Shape.
@@ -479,6 +488,15 @@ pub enum KernelOp {
         /// Cutting plane.
         plane: Plane,
     },
+    /// `silhouette_curves`.
+    SilhouetteCurves {
+        /// Shape.
+        shape: InputRef,
+        /// Faces (by index).
+        faces: Vec<FaceId>,
+        /// View direction.
+        dir: Dir3,
+    },
     /// `project_edges`.
     ProjectEdges {
         /// Shape.
@@ -537,6 +555,7 @@ impl KernelOp {
             KernelOp::Defeature { .. } => "defeature",
             KernelOp::ReplaceFace { .. } => "replace_face",
             KernelOp::SplitFaces { .. } => "split_faces",
+            KernelOp::SilhouetteSplit { .. } => "silhouette_split",
             KernelOp::OffsetFaces { .. } => "offset_faces",
             KernelOp::Heal { .. } => "heal",
             KernelOp::UnifySameDomain { .. } => "unify_same_domain",
@@ -547,6 +566,7 @@ impl KernelOp {
             KernelOp::MakeCompound { .. } => "make_compound",
             KernelOp::Interference { .. } => "interference",
             KernelOp::PlaneSection { .. } => "plane_section",
+            KernelOp::SilhouetteCurves { .. } => "silhouette_curves",
             KernelOp::ProjectEdges { .. } => "project_edges",
             KernelOp::Tessellate { .. } => "tessellate",
         }
@@ -558,6 +578,8 @@ impl KernelOp {
             KernelOp::Prism { profile, .. } | KernelOp::Revol { profile, .. } => vec![*profile],
             KernelOp::Mirrored { shape, .. }
             | KernelOp::PlaneSection { shape, .. }
+            | KernelOp::SilhouetteCurves { shape, .. }
+            | KernelOp::SilhouetteSplit { shape, .. }
             | KernelOp::ProjectEdges { shape, .. }
             | KernelOp::Tessellate { shape, .. }
             | KernelOp::Fillet { shape, .. }
@@ -799,6 +821,11 @@ impl KernelOp {
                 faces,
                 tool,
             } => shape(k.split_faces(one(s)?, faces, one(tool)?, ctx)),
+            KernelOp::SilhouetteSplit {
+                shape: s,
+                faces,
+                dir,
+            } => shape(k.silhouette_split(one(s)?, faces, *dir, ctx)),
             KernelOp::OffsetFaces { shape: s, faces } => shape(k.offset_faces(one(s)?, faces, ctx)),
             KernelOp::Heal { shape: s, opts } => shape(k.heal(one(s)?, opts, ctx)),
             KernelOp::UnifySameDomain { shape: s, opts } => {
@@ -825,6 +852,13 @@ impl KernelOp {
             KernelOp::PlaneSection { shape: s, plane } => {
                 k.plane_section(one(s)?, plane).map(|_| Vec::new())
             }
+            KernelOp::SilhouetteCurves {
+                shape: s,
+                faces,
+                dir,
+            } => k
+                .silhouette_curves(one(s)?, faces, *dir)
+                .map(|_| Vec::new()),
             KernelOp::ProjectEdges {
                 shape: s,
                 edges,
@@ -850,7 +884,6 @@ fn edge_sub(index: u32) -> SubShape {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use amg_core::Dir3;
 
     fn round_trip(op: &KernelOp) {
         let json = serde_json::to_string(op).unwrap();
@@ -1131,6 +1164,16 @@ mod tests {
                 shape: InputRef(0),
                 plane: frame,
             },
+            KernelOp::SilhouetteCurves {
+                shape: InputRef(0),
+                faces: vec![FaceId(0), FaceId(3)],
+                dir: Dir3::Z,
+            },
+            KernelOp::SilhouetteSplit {
+                shape: InputRef(0),
+                faces: vec![FaceId(1)],
+                dir: Dir3::X,
+            },
             KernelOp::ProjectEdges {
                 shape: InputRef(0),
                 edges: vec![
@@ -1155,6 +1198,8 @@ mod tests {
         assert_eq!(by_kind("pipe").inputs(), refs(0..3));
         assert_eq!(by_kind("thru_sections").inputs(), refs(0..2));
         assert_eq!(by_kind("split_faces").inputs(), refs(0..2));
+        assert_eq!(by_kind("silhouette_curves").inputs(), refs(0..1));
+        assert_eq!(by_kind("silhouette_split").inputs(), refs(0..1));
         assert!(ops[4].inputs().is_empty());
     }
 }

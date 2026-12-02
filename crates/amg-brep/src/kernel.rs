@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use amg_core::{Line3, Plane, Point2, Point3, Ray3, Tolerance, Vec3};
+use amg_core::{Dir3, Line3, Plane, Point2, Point3, Ray3, Tolerance, Vec3};
 use amg_jobs::JobCtx;
 use rayon::prelude::*;
 
@@ -675,6 +675,30 @@ pub trait BrepKernel: Send + Sync {
         ctx: &JobCtx,
     ) -> KResult<OpResult>;
 
+    /// `s` with each of `faces` split along its silhouette seen along `dir` (S04 R-S04-4,
+    /// SOL-22: Fusion's silhouette split): [`BrepKernel::split_faces`] with the faces'
+    /// silhouette edges (the curves of [`BrepKernel::silhouette_curves`], built on the faces'
+    /// surfaces and reaching a little past each face) as the tool, on private copies (category
+    /// C). A silhouette along a whole edge of its face (a seam) is not imprinted again, and the
+    /// pieces a split leaves on both sides of a closed face's old seam are merged again
+    /// (`ShapeUpgrade_UnifySameDomain`, every other edge and vertex kept): a cylinder seen side
+    /// on gives two half cylinders, a sphere two hemispheres. A solid stays one solid.
+    ///
+    /// History (operand 0 = `s`): as [`BrepKernel::split_faces`], through the seam merge.
+    ///
+    /// # Errors
+    /// `InvalidInput { what: "shape" | "faces" }` (no face, a face twice or out of range), and
+    /// `InvalidInput { what: "faces" }` when the faces have no silhouette for `dir` or it does
+    /// not split them; `LocalOpFailed { op: "silhouette_split" }`; `InvalidResult`;
+    /// `Cancelled`; `Occt`.
+    fn silhouette_split(
+        &self,
+        s: &Shape,
+        faces: &[FaceId],
+        dir: Dir3,
+        ctx: &JobCtx,
+    ) -> KResult<OpResult>;
+
     /// `s` with each listed face moved by its own distance along its outward normal (negative:
     /// inward), the other faces extended or trimmed to meet the moved ones (S04 R-S04-5: offset
     /// face and press-pull). `BRepOffset_MakeOffset` with offset 0 and per-face offsets,
@@ -836,6 +860,30 @@ pub trait BrepKernel: Send + Sync {
     /// `InvalidInput` for a malformed plane, `Occt` when the section fails,
     /// `BackendUnavailable` without OCCT.
     fn plane_section(&self, s: &Shape, plane: &Plane) -> KResult<Vec<geom::CurveSeg>>;
+
+    /// The silhouette curves of `faces` of `s` seen along `dir` (S04 R-S04-4, SOL-22): the
+    /// curves on each face where its normal is perpendicular to `dir` (the contour generator of
+    /// a parallel projection along `dir`), trimmed to the face.
+    ///
+    /// Spheres give the great circle normal to `dir` and cylinders the two rulings, exactly;
+    /// planes give nothing (seen edge-on a plane is all silhouette), nor does a cylinder seen
+    /// along its axis. Other surfaces (cones, tori, B-splines, revolved and extruded surfaces)
+    /// are traced (S02 interface note "silhouette"): the zero set of `n̂ · dir` over the face's
+    /// UV box with marching squares, every crossing solved to machine precision, a projected
+    /// point between neighbours, then a 2D B-spline through the points on the surface, so the
+    /// curves lie on the face exactly and follow the true silhouette within about 1e-6 of the
+    /// face size. Curves are recognised and chained as for [`BrepKernel::plane_section`]; each
+    /// `tag` is the index of its face. Non-destructive (category N).
+    ///
+    /// # Errors
+    /// `InvalidInput { what: "shape" | "faces" }` (no face, a face twice or out of range),
+    /// `Occt` for a zero direction or when the tracing fails, `BackendUnavailable` without OCCT.
+    fn silhouette_curves(
+        &self,
+        s: &Shape,
+        faces: &[FaceId],
+        dir: Dir3,
+    ) -> KResult<Vec<geom::CurveSeg>>;
 
     /// `edges` of `s` orthogonally projected onto `plane` (S03 SK-09 "project", S12 drawings).
     ///
@@ -1863,6 +1911,20 @@ impl BrepKernel for OcctKernel {
         self.local_result("split_faces", s, outcome, ctx)
     }
 
+    fn silhouette_split(
+        &self,
+        s: &Shape,
+        faces: &[FaceId],
+        dir: Dir3,
+        ctx: &JobCtx,
+    ) -> KResult<OpResult> {
+        backend::require()?;
+        let list = local::face_list("faces", s, faces)?;
+        ctx.checkpoint()?;
+        let outcome = s.occ().silhouette_split(&list, dir, ctx)?;
+        self.local_result("silhouette_split", s, outcome, ctx)
+    }
+
     fn offset_faces(&self, s: &Shape, faces: &[(FaceId, f64)], ctx: &JobCtx) -> KResult<OpResult> {
         backend::require()?;
         let input = local::lower_offset_faces(s, faces, &self.cfg.tolerance)?;
@@ -1988,6 +2050,16 @@ impl BrepKernel for OcctKernel {
     fn plane_section(&self, s: &Shape, plane: &Plane) -> KResult<Vec<geom::CurveSeg>> {
         backend::require()?;
         extract::plane_section(s, plane, &self.cfg.tolerance)
+    }
+
+    fn silhouette_curves(
+        &self,
+        s: &Shape,
+        faces: &[FaceId],
+        dir: Dir3,
+    ) -> KResult<Vec<geom::CurveSeg>> {
+        backend::require()?;
+        extract::silhouette_curves(s, faces, dir, &self.cfg.tolerance)
     }
 
     fn project_edges(

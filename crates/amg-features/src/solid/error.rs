@@ -55,6 +55,9 @@ pub enum SolidError {
     /// A split tool that does not split the body.
     #[error("the tool does not split the body")]
     NoSplit,
+    /// SOL-22: the faces have no silhouette seen along the view direction.
+    #[error("the faces have no silhouette seen along this direction")]
+    NoSilhouette,
     /// A sweep whose solid crosses itself.
     #[error("the sweep intersects itself")]
     SweepSelfIntersects,
@@ -100,6 +103,7 @@ impl SolidError {
             SolidError::UnknownThread(_) => Some("size"),
             SolidError::Invalid { field, .. } => Some(field),
             SolidError::NoSplit => Some("tool"),
+            SolidError::NoSilhouette => Some("view"),
             SolidError::NothingToCut
             | SolidError::NothingToIntersect
             | SolidError::SweepSelfIntersects
@@ -133,6 +137,9 @@ impl amg_core::Diagnostic for SolidError {
             SolidError::TargetMissed => "Turn on Extend faces.",
             SolidError::AxisCrossesProfile => "The profile crosses the axis; move the axis.",
             SolidError::NoSplit => "Extend the tool so it crosses the body.",
+            SolidError::NoSilhouette => {
+                "Pick a view direction across the curved faces: planar faces and a cylinder seen                  along its axis have no silhouette."
+            }
             SolidError::SweepSelfIntersects => {
                 "Use a smaller profile, taper or twist, or a path with wider bends."
             }

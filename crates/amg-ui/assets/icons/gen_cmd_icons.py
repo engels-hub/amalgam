@@ -391,6 +391,8 @@ icon("solid-combine", box(2, 10, 9, 9, 4, RES), box(9, 7, 9, 9, 4, RES))
 icon("solid-split-body", box(2, 11, 8, 10, 4), box(14, 7, 6, 10, 3, RES), P("M12 2v20", 'stroke-dasharray="4 2 1 2"'))
 icon("solid-split-face", box(3, 10, 13, 11, 5), poly([(3, 10), (9.5, 10), (9.5, 21), (3, 21)], RES),
      line(9.5, 10, 9.5, 21, 'stroke-width="2"'))
+icon("solid-silhouette-split", P("M4 14a8 8 0 0 0 16 0z", RES), circle(12, 14, 8),
+     line(4, 14, 20, 14, 'stroke-width="2"'), arrow(12, 1.5, 12, 4.5, s=2))
 icon("solid-delete-face", box(3, 10, 12, 11, 5, "", DASH), line(10, 3, 14, 7), line(14, 3, 10, 7))
 icon("solid-offset-face", box(3, 13, 12, 8, 5), plane(3, 8, 12, 5, 5, RES), P("M3 13V8M15 13V8M20 8V3", DASH),
      arrow(9, 13, 9, 3.5, s=2))

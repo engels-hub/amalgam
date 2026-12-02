@@ -4054,3 +4054,31 @@ Additive. Every change is inside lane A's crates; the one amg-features line is i
   - Thread faces in a cut come from operand 1 (the tool). `thread_tool`'s history maps them to
     the profile edges: 0 the root, 1 and 3 the flanks, 2 the cap (never in the result).
 - No new dependency; `THIRD_PARTY.md` unchanged.
+
+### 2026-12-02: R-S04-4 implemented by S04 SOL-22 (lane A)
+Additive; no existing method or shim function changed.
+- `amg-brep`: `BrepKernel::silhouette_curves(s, faces, dir) -> KResult<Vec<CurveSeg>>` (as
+  requested) and `BrepKernel::silhouette_split(s, faces, dir, ctx) -> KResult<OpResult>` (new:
+  split along the silhouette with the pieces of a closed face merged across its old seam;
+  history composed as `split_faces`'). Both are required trait methods (no default body):
+  `OcctKernel` implements them; `RecordingKernel`, `HardenedKernel`, the `api_contract` /
+  `common/fault` test kernels and the amg-features test wrappers (`solid_common/{counting,
+  failing}`, `solid_fillet_sol20/wrap`) forward them. **Other `BrepKernel` implementors must
+  add both.**
+  - Errors: a direction that is not finite / unit, or a face out of range, is `InvalidInput`;
+    faces without any silhouette for `silhouette_split` are `InvalidInput { what: "faces" }`
+    (the shim's "invalid: the faces have no silhouette for this view").
+  - Curves are tagged with their face and chained as `plane_section`'s; lines and circles are
+    recognised (sphere and cylinder silhouettes are exact), other curves are B-splines within
+    1e-7 of the traced points.
+  - `KernelOp::{SilhouetteCurves, SilhouetteSplit} { shape, faces, dir }` (capture, replay,
+    round trip). Stubs in `backend/none.rs`.
+- `amg-occt-sys` (`SHIM_VERSION` unchanged at 4): new header `cpp/occt_silhouette.hxx`
+  (namespace `amg::occt::silhouette`: analytic sphere/cylinder/plane cases, otherwise marching
+  squares + Illinois + Newton in the face's UV box); bridge functions `silhouette_section`
+  (category N, in `occt_extract.cpp`), `silhouette_tool` (R) and `silhouette_split_op` (C, in
+  `occt_local.cpp`, sharing `split_faces_op`'s body through `split_faces_impl(..., merge_seams)`
+  and adding a `ShapeUpgrade_UnifySameDomain` step over the seam edges of the split faces).
+- Tests: `crates/amg-brep/tests/silhouette.rs` (sphere, oblique sphere, side-on cylinder, planes
+  and axial views, bad input, torus, B-spline patch within 4.8e-7 mm).
+- Known limit: a silhouette that crosses itself (a torus seen side-on) gives an invalid split.

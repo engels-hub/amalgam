@@ -100,7 +100,7 @@ pub use profile::{
 pub use revolve::Revolve;
 pub use rib::{Rib, RibDepth, RibMode, Web};
 pub use shell::{BodyFaces, PlannedFace, Shell, ShellDirection, Thicken};
-pub use split::{SplitBody, SplitFace, SplitFaceTool};
+pub use split::{SilhouetteSplit, SplitBody, SplitFace, SplitFaceTool};
 pub use standards::ThreadSize;
 pub use surface::{Patch, PatchContinuity, ReverseNormal, Stitch, Unstitch};
 pub use sweep::{RailScaling, Sweep, SweepMode, SweepOrientation};

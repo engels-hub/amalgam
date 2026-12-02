@@ -609,6 +609,22 @@ impl<K: BrepKernel> BrepKernel for Forward<K> {
         self.inner.project_edges(s, edges, plane)
     }
 
+    fn silhouette_curves(&self, s: &Shape, faces: &[FaceId], dir: Dir3) -> KResult<Vec<CurveSeg>> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.inner.silhouette_curves(s, faces, dir)
+    }
+
+    fn silhouette_split(
+        &self,
+        s: &Shape,
+        faces: &[FaceId],
+        dir: Dir3,
+        ctx: &JobCtx,
+    ) -> KResult<OpResult> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.inner.silhouette_split(s, faces, dir, ctx)
+    }
+
     fn tessellate(&self, s: &Shape, q: &TessQuality, ctx: &JobCtx) -> KResult<TessMesh> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         self.inner.tessellate(s, q, ctx)
@@ -972,6 +988,8 @@ fn the_hardened_kernel_forwards_every_method() {
     fwd!(k.make_compound(std::slice::from_ref(&a)));
     fwd!(k.plane_section(&a, &frame));
     fwd!(k.project_edges(&a, &[EdgeId(0)], &frame));
+    fwd!(k.silhouette_curves(&a, &[FaceId(0)], Dir3::Z));
+    fwd!(k.silhouette_split(&a, &[FaceId(0)], Dir3::Z, &ctx));
     fwd!(k.tessellate(&a, &q, &ctx));
     fwd!(k.tessellate_many(std::slice::from_ref(&a), &q, &ctx));
     fwd!(k.tessellate_edge(&a, EdgeId(0), &q));

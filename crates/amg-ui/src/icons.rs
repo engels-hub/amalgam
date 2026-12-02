@@ -383,6 +383,7 @@ command_icons! {
         SOLID_RIB = "solid-rib",
         SOLID_SCALE = "solid-scale",
         SOLID_SHELL = "solid-shell",
+        SOLID_SILHOUETTE_SPLIT = "solid-silhouette-split",
         SOLID_SPHERE = "solid-sphere",
         SOLID_SPLIT_BODY = "solid-split-body",
         SOLID_SPLIT_FACE = "solid-split-face",

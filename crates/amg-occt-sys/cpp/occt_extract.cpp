@@ -3,17 +3,25 @@
 // runs in Rust (amg-brep `extract`).
 
 #include "amg-occt-sys/cpp/occt_shim.hxx"
+#include "amg-occt-sys/cpp/occt_silhouette.hxx"
 
 #include "amg-occt-sys/src/bridge.rs.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAlgoAPI_Section.hxx>
+#include <BRepAlgoAPI_Splitter.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <BRep_Builder.hxx>
+#include <TopoDS_Compound.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRep_Tool.hxx>
@@ -29,6 +37,7 @@
 #include <Geom_TrimmedCurve.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
@@ -214,6 +223,92 @@ TopoDS_Face covering_face(const gp_Pln &plane, const Bnd_Box &box) {
   return maker.Face();
 }
 
+
+// The silhouette edges of `faces` of `index` seen along `dir`, untrimmed, with their face.
+std::vector<std::pair<TopoDS_Edge, std::uint32_t>>
+silhouette_raw(const OcIndex &index, rust::Slice<const std::uint32_t> faces, const V3 &dir) {
+  const gp_XYZ d = from_v3(dir);
+  if (!(d.Modulus() > 1e-12) || !std::isfinite(d.Modulus())) {
+    throw std::invalid_argument("silhouette: the view direction is zero or not finite");
+  }
+  std::vector<std::pair<TopoDS_Edge, std::uint32_t>> out;
+  for (std::uint32_t f : faces) {
+    if (f >= static_cast<std::uint32_t>(index.faces.Extent())) {
+      throw std::invalid_argument("silhouette: face " + std::to_string(f) + " is out of range");
+    }
+    const TopoDS_Face &face = TopoDS::Face(index.faces.FindKey(static_cast<int>(f) + 1));
+    for (const TopoDS_Edge &e : silhouette::edges_of(face, gp_Dir(d))) {
+      out.emplace_back(e, f);
+    }
+  }
+  return out;
+}
+
+// The pieces of `edge` that lie on `face`: the edge split where it crosses the face's boundary,
+// pieces whose middle is within `tol` of the face kept.
+std::vector<TopoDS_Edge> trimmed_to(const TopoDS_Edge &edge, const TopoDS_Face &face, double tol) {
+  BRepAlgoAPI_Splitter cut;
+  NCollection_List<TopoDS_Shape> args;
+  args.Append(edge);
+  NCollection_List<TopoDS_Shape> by;
+  by.Append(face);
+  cut.SetArguments(args);
+  cut.SetTools(by);
+  cut.SetNonDestructive(true);
+  cut.Build();
+  const TopoDS_Shape pieces = cut.IsDone() ? cut.Shape() : edge;
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edges;
+  TopExp::MapShapes(pieces, TopAbs_EDGE, edges);
+  std::vector<TopoDS_Edge> out;
+  for (int i = 1; i <= edges.Extent(); ++i) {
+    const TopoDS_Edge &e = TopoDS::Edge(edges(i));
+    if (BRep_Tool::Degenerated(e)) {
+      continue;
+    }
+    double t0 = 0.0;
+    double t1 = 0.0;
+    const occ::handle<Geom_Curve> curve = BRep_Tool::Curve(e, t0, t1);
+    if (curve.IsNull()) {
+      continue;
+    }
+    const TopoDS_Vertex mid = BRepBuilderAPI_MakeVertex(curve->Value(0.5 * (t0 + t1)));
+    BRepExtrema_DistShapeShape dist(mid, face);
+    const double near = std::max(10.0 * tol, 2.0 * BRep_Tool::Tolerance(e));
+    if (dist.IsDone() && dist.NbSolution() > 0 && dist.Value() <= near) {
+      out.push_back(e);
+    }
+  }
+  return out;
+}
+
+// Whether `cand` runs along a whole edge of `face` (a seam or a boundary, already a cut there):
+// five points of the face edge within `tol` of `cand`.
+bool along_face_edge(const TopoDS_Edge &cand, const TopoDS_Face &face, double tol) {
+  for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+    const TopoDS_Edge &e = TopoDS::Edge(ex.Current());
+    if (BRep_Tool::Degenerated(e)) {
+      continue;
+    }
+    double t0 = 0.0;
+    double t1 = 0.0;
+    const occ::handle<Geom_Curve> curve = BRep_Tool::Curve(e, t0, t1);
+    if (curve.IsNull()) {
+      continue;
+    }
+    const double near = std::max(tol, 2.0 * (BRep_Tool::Tolerance(e) + BRep_Tool::Tolerance(cand)));
+    bool all = true;
+    for (int k = 0; k <= 4 && all; ++k) {
+      const TopoDS_Vertex p = BRepBuilderAPI_MakeVertex(curve->Value(t0 + (t1 - t0) * k / 4.0));
+      BRepExtrema_DistShapeShape dist(p, cand);
+      all = dist.IsDone() && dist.NbSolution() > 0 && dist.Value() <= near;
+    }
+    if (all) {
+      return true;
+    }
+  }
+  return false;
+}
+
 } // namespace
 
 OcSection plane_section(const OcShape &shape, const OcIndex &index, const OcFrame &plane,
@@ -284,6 +379,44 @@ OcCurve edge_curve_recognised(const OcIndex &index, std::uint32_t e, double tol)
     return approximate(new BRepAdaptor_Curve(edge), tol);
   }
   return recognised(curve, first, last, tol);
+}
+
+OcSection silhouette_section(const OcShape &shape, const OcIndex &index,
+                             rust::Slice<const std::uint32_t> faces, const V3 &dir, double tol) {
+  if (!(tol > 0.0) || !std::isfinite(tol)) {
+    throw std::invalid_argument("silhouette_section: tolerance must be positive and finite");
+  }
+  (void)shape;
+  OcSection out{};
+  for (const auto &[edge, f] : silhouette_raw(index, faces, dir)) {
+    const TopoDS_Face &face = TopoDS::Face(index.faces.FindKey(static_cast<int>(f) + 1));
+    for (const TopoDS_Edge &piece : trimmed_to(edge, face, tol)) {
+      double first = 0.0;
+      double last = 0.0;
+      const occ::handle<Geom_Curve> curve = BRep_Tool::Curve(piece, first, last);
+      out.curves.push_back(curve.IsNull() ? approximate(new BRepAdaptor_Curve(piece), tol)
+                                          : recognised(curve, first, last, tol));
+      out.faces.push_back(f);
+    }
+  }
+  return out;
+}
+
+std::unique_ptr<OcShape> silhouette_tool(const OcShape &shape, const OcIndex &index,
+                                         rust::Slice<const std::uint32_t> faces, const V3 &dir) {
+  (void)shape;
+  BRep_Builder builder;
+  TopoDS_Compound compound;
+  builder.MakeCompound(compound);
+  for (const auto &[edge, f] : silhouette_raw(index, faces, dir)) {
+    // A silhouette along a seam or boundary is already a cut; imprinting it again would make
+    // the splitter cut the face along its own edge.
+    const TopoDS_Face &face = TopoDS::Face(index.faces.FindKey(static_cast<int>(f) + 1));
+    if (!along_face_edge(edge, face, 1e-6)) {
+      builder.Add(compound, edge);
+    }
+  }
+  return std::make_unique<OcShape>(compound);
 }
 
 } // namespace amg::occt

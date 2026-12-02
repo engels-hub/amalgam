@@ -247,6 +247,25 @@ impl BrepKernel for Failing {
         self.inner.project_edges(s, edges, plane)
     }
 
+    fn silhouette_curves(
+        &self,
+        s: &Shape,
+        faces: &[FaceId],
+        dir: amg_core::Dir3,
+    ) -> KResult<Vec<CurveSeg>> {
+        self.inner.silhouette_curves(s, faces, dir)
+    }
+
+    fn silhouette_split(
+        &self,
+        s: &Shape,
+        faces: &[FaceId],
+        dir: amg_core::Dir3,
+        ctx: &JobCtx,
+    ) -> KResult<OpResult> {
+        self.inner.silhouette_split(s, faces, dir, ctx)
+    }
+
     fn tessellate(&self, s: &Shape, q: &TessQuality, ctx: &JobCtx) -> KResult<TessMesh> {
         self.inner.tessellate(s, q, ctx)
     }

@@ -77,6 +77,7 @@ mod occt {
         println!("cargo:rerun-if-changed=cpp/occt_tess.cpp");
         println!("cargo:rerun-if-changed=cpp/occt_build.cpp");
         println!("cargo:rerun-if-changed=cpp/occt_extract.cpp");
+        println!("cargo:rerun-if-changed=cpp/occt_silhouette.hxx");
         println!("cargo:rerun-if-changed=cpp/occt_ops.cpp");
         println!("cargo:rerun-if-changed=cpp/occt_bool.cpp");
         println!("cargo:rerun-if-changed=cpp/occt_query.cpp");
