@@ -12,8 +12,10 @@
 //!   [`fillet::FilletDiagnosis`] (KH-03); [`fillet::max_radius`].
 //! - [`loft::prepare`]: loft section preprocessing and the loft types (KH-06; KH-08 adds
 //!   the builder).
-//! - [`HardenedKernel`]: the opt-in [`BrepKernel`] decorator that routes `boolean`, `split` and
-//!   `fillet` through them and reports non-direct acceptances as
+//! - [`shell::shell`]: the shell chain (KH-22): the direct shell, then a cavity cut for parts
+//!   whose blends collapse or whose opening is tangent to blends (fully filleted boxes).
+//! - [`HardenedKernel`]: the opt-in [`BrepKernel`] decorator that routes `boolean`, `split`,
+//!   `fillet` and `shell` through them and reports non-direct acceptances as
 //!   [`crate::KernelWarning::Strategy`].
 //! - [`RetryPolicy`] presets: [`RetryPolicy::interactive`], [`RetryPolicy::recompute`] (the
 //!   default), [`RetryPolicy::exhaustive`], [`RetryPolicy::exact_only`].
@@ -43,6 +45,7 @@ pub mod fillet;
 mod hardened;
 mod heal;
 pub mod loft;
+pub mod shell;
 
 pub use boolean::{robust_boolean, robust_split};
 pub use hardened::HardenedKernel;
@@ -62,7 +65,9 @@ pub use heal::{compose_operands, heal, identity_history};
 /// - 6: KH-19 (the analytic fast path also covers three-edge corners of planes, with setback
 ///   blends and a G1 corner patch, [`corner`], and two blends at a vertex whose third edge is
 ///   the other way).
-pub const POLICY_VERSION: u32 = 6;
+/// - 7: KH-22 (`HardenedKernel::shell` runs the shell chain, [`shell::shell`]: the direct shell,
+///   then the cavity cut for collapsed blends and openings tangent to blends).
+pub const POLICY_VERSION: u32 = 7;
 
 /// The fuzzy value above which an accepted rung adds a health warning, mm (design §3.4).
 pub const FUZZY_WARN_ABOVE: f64 = 1e-5;
@@ -250,6 +255,8 @@ pub enum StrategyId {
     LoftPipeShell,
     /// OCCT `GeomFill_Gordon` (KH-18).
     LoftOcctGordon,
+    /// KH-22: the shell cavity cut ([`shell::cavity`]).
+    ShellCavity,
     /// A strategy injected by a test or a caller of [`chain::Chain`].
     Custom(u8),
 }
@@ -273,6 +280,7 @@ impl StrategyId {
             StrategyId::LoftThruSections => "loft_thru_sections",
             StrategyId::LoftPipeShell => "loft_pipe_shell",
             StrategyId::LoftOcctGordon => "loft_occt_gordon",
+            StrategyId::ShellCavity => "shell_cavity",
             StrategyId::Custom(_) => "custom",
         }
     }
@@ -477,6 +485,26 @@ pub struct RobustError {
     /// direct result was rejected by the gate. Lets [`HardenedKernel`] return the kernel's own
     /// error.
     pub error: Option<Box<KernelError>>,
+}
+
+impl RobustError {
+    /// The kernel error this failure is reported as (what [`HardenedKernel`] returns for `op`):
+    /// `Cancelled`; the direct attempt's or the stopping error, when there was one and the chain
+    /// did not time out; otherwise `OpFailed { op }` with this message.
+    #[must_use]
+    pub fn into_kernel_error(self, op: &'static str) -> KernelError {
+        if self.class == FailureClass::Cancelled {
+            return KernelError::Cancelled;
+        }
+        match self.error {
+            Some(err) if self.class != FailureClass::Timeout => *err,
+            _ => KernelError::OpFailed {
+                op,
+                message: self.message,
+                offending: Vec::new(),
+            },
+        }
+    }
 }
 
 impl Diagnostic for RobustError {

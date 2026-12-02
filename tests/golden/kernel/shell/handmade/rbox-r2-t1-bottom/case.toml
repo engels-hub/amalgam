@@ -1,0 +1,13 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_shell_corpus`.
+schema = 1
+id = "shell/handmade/rbox-r2-t1-bottom"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["handmade", "shell", "shell_filleted", "tangent_opening", "inward"]
+description = "30 × 20 × 15 box, every edge r 2, bottom removed, 1 mm inward, Intersection join"
+
+[expect]
+outcome = "success"
+volume = 1868.8347633542817
+volume_rel_tol = 0.000001

@@ -40,6 +40,12 @@
 //! success on the whole corpus and, for railed own results, rails within `fit_tol` and no
 //! tolerance above it after sewing.
 //!
+//! S20 KH-22, the shell corpus (`tests/golden/kernel/shell/handmade/`, `gen_shell_corpus`):
+//! `golden_shell_corpus` (Done-when 2 and 3) runs all of it raw and hardened: ≥ 10
+//! `shell_filleted` parts, ≥ 90 % of them valid through the hardened kernel, no hardened invalid
+//! `Ok`, no regression against `tests/golden/kernel/shell-baseline.toml`; `full_shell_corpus`
+//! (ignored) writes the report and rewrites the baseline.
+//!
 //! The worker processes are this test binary run again with `--exact worker_entry`
 //! ([`WORKER_ENV`] set), which serves the harness protocol on stdin/stdout.
 
@@ -1023,4 +1029,124 @@ fn loft_g1_check_sees_a_crease() {
     assert!(smooth <= G1_TOL, "{smooth}");
     let nine = 9.0_f64.to_radians();
     assert!((creased - nine).abs() < 0.01, "{creased} vs {nine}");
+}
+
+// ---- S20 KH-22: the shell corpus (`tests/golden/kernel/shell/`) ---------------------------
+
+fn shell_baseline_path() -> PathBuf {
+    golden_kernel_dir().join("shell-baseline.toml")
+}
+
+const SHELL_BASELINE_HEADER: &str = "\
+# KH-22 shell regression baseline: the case ids each strategy passes (raw = OCCT MakeThickSolid,
+# hardened = the shell chain robust::shell::shell). Regenerate after a run on the shell corpus with
+# `cargo run -p amg-brep --features occt --example kernel-harness -- run --shell --strategy all --write-baseline <this file>`
+# (or the ignored test `kernel_corpus::full_shell_corpus` with AMG_HARNESS_WRITE_BASELINE=1).
+# Never drop an id to make a regression pass.
+";
+
+/// The shell corpus (26 cases), raw and hardened, in worker processes.
+fn shell_run() -> (Report, Duration) {
+    let cases = load(&CorpusSource::shell(), "shell");
+    let cfg = HarnessConfig {
+        strategies: Strategy::ALL.to_vec(),
+        ..cfg(4)
+    };
+    let start = Instant::now();
+    let records = run_isolated(&cases, &cfg, &worker).unwrap();
+    let elapsed = start.elapsed();
+    let report = Report::new(records, vec!["shell".to_owned()]);
+    eprintln!(
+        "{}\n{} cases in {elapsed:?}",
+        report.markdown(&[
+            "shell_filleted",
+            "collapse",
+            "tangent_opening",
+            "inward",
+            "outward",
+            "hollow",
+            "sharp",
+            "smoke",
+        ]),
+        cases.len()
+    );
+    (report, elapsed)
+}
+
+/// KH-22 Done-when 2 and 3 on the whole shell corpus (a few seconds, so not ignored; the
+/// `golden_` prefix puts it in CI's golden selection): ≥ 10 `shell_filleted` parts, ≥ 90 % of
+/// them valid through the hardened kernel, no hardened invalid `Ok`, and no baseline-passing
+/// case of either strategy failing.
+#[test]
+fn golden_shell_corpus() {
+    if !OCCT_BACKEND {
+        eprintln!("SKIP: the shell corpus needs the occt feature");
+        return;
+    }
+    let (report, elapsed) = shell_run();
+    let hardened: Vec<_> = report
+        .cases
+        .iter()
+        .filter(|r| r.strategy == Strategy::Hardened)
+        .collect();
+    let filleted: Vec<_> = hardened
+        .iter()
+        .filter(|r| r.has_tag("shell_filleted"))
+        .collect();
+    let passed = filleted.iter().filter(|r| r.passed).count();
+    #[allow(clippy::cast_precision_loss, reason = "small counts")]
+    let rate = passed as f64 / filleted.len().max(1) as f64;
+    eprintln!(
+        "shell_filleted, hardened: {passed} / {} ({:.1} %)",
+        filleted.len(),
+        100.0 * rate
+    );
+    assert!(
+        filleted.len() >= 10,
+        "{} shell_filleted parts",
+        filleted.len()
+    );
+    assert!(rate >= 0.9, "shell_filleted success {:.1} %", 100.0 * rate);
+    for r in &hardened {
+        assert_ne!(r.verdict, Verdict::InvalidOk, "{}: invalid Ok", r.id);
+    }
+    let base = Baseline::load(&shell_baseline_path()).unwrap();
+    let regressions = base.regressions(&report.cases);
+    assert!(
+        regressions.is_empty(),
+        "baseline-passing shell cases now fail: {regressions:#?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(120),
+        "shell corpus run took {elapsed:?}"
+    );
+}
+
+/// The shell corpus with the report written to `$AMG_HARNESS_REPORT` (default
+/// `<target tmp>/shell-harness.json`) and, with `AMG_HARNESS_WRITE_BASELINE=1`, the baseline
+/// rewritten.
+#[test]
+#[ignore = "rewrites the shell baseline with AMG_HARNESS_WRITE_BASELINE=1; golden_shell_corpus checks it"]
+fn full_shell_corpus() {
+    if !OCCT_BACKEND {
+        panic!("the shell corpus run needs the occt feature");
+    }
+    let (report, _) = shell_run();
+    let path = std::env::var_os("AMG_HARNESS_REPORT").map_or_else(
+        || std::env::temp_dir().join("shell-harness.json"),
+        PathBuf::from,
+    );
+    report.write(&path).unwrap();
+    eprintln!("report: {}", path.display());
+    if std::env::var("AMG_HARNESS_WRITE_BASELINE").is_ok_and(|v| v == "1") {
+        let text = Baseline::from_records(&report.cases)
+            .to_toml_with(SHELL_BASELINE_HEADER)
+            .unwrap();
+        std::fs::write(shell_baseline_path(), text).unwrap();
+        eprintln!("baseline rewritten: {}", shell_baseline_path().display());
+    } else {
+        let base = Baseline::load(&shell_baseline_path()).unwrap();
+        let regressions = base.regressions(&report.cases);
+        assert!(regressions.is_empty(), "{regressions:#?}");
+    }
 }

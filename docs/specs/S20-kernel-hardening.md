@@ -656,9 +656,9 @@ pub fn promote(dump_dir: &std::path::Path, corpus_dir: &std::path::Path, id: &st
 #[derive(Debug, thiserror::Error)] pub enum CaptureError { /* Io, Schema, Version, Kernel(KernelError) */ }
 ```
 
-### `amg_brep::robust` (KH-17, KH-03, KH-04, KH-19, KH-06, KH-08, KH-18)
+### `amg_brep::robust` (KH-17, KH-03, KH-04, KH-19, KH-06, KH-08, KH-18, KH-22)
 ```rust
-pub const POLICY_VERSION: u32 = 6; // bumped by any change of default chains/ladders/gate (2: KH-17 fix, 3: KH-03, 4: KH-04, 5: KH-04 fast path after Direct, QUESTIONS #105, 6: KH-19 corner patches)
+pub const POLICY_VERSION: u32 = 7; // bumped by any change of default chains/ladders/gate (2: KH-17 fix, 3: KH-03, 4: KH-04, 5: KH-04 fast path after Direct, QUESTIONS #105, 6: KH-19 corner patches, 7: KH-22 shell chain)
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RetryPolicy {
@@ -691,6 +691,7 @@ pub enum StrategyId {
     Direct, Fuzzy { rung: u8 }, Glue { rung: u8 }, Heal(HealLevel), FilletShapeVariant(u8),
     UnifySameDomain, RegroupChains, RegroupRadius, PerEdgeSequential, AnalyticFastPath, CornerPatch,
     LoftOwn, LoftThruSections, LoftPipeShell, LoftOcctGordon,
+    ShellCavity,                         // KH-22, name "shell_cavity"
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Rejection {
@@ -780,6 +781,33 @@ pub mod corner {
     /// The corner-patch faces of a fillet result, per input corner vertex (from the history).
     pub fn patch_faces(h: &ShapeHistory) -> Vec<(VertexId, Vec<FaceId>)>;
 }
+
+/// KH-22: the shell chain. `Direct` (`BrepKernel::shell`; a result without an `OpRole::ShellInner`
+/// face is a failed attempt, `NO_WALLS`), then `ShellCavity` when `in_cavity_scope` (one
+/// thickness, no per-face values): inward collapsing blends defeatured, the closed offset of the
+/// part as the core, each removed face's image swept back through the face, then
+/// `part − (core ∪ sweeps)` inward or `core − (part ∪ sweeps)` outward, history rewritten as a
+/// shell's (kept faces `Modified`, walls `Generated` + `ShellInner`, opening faces `Generated`
+/// from the removed face + `Lateral`). Gate: one solid; inward volume in (0, V(part)).
+pub mod shell {
+    use super::*;
+    pub const COLLAPSE_ROUNDS: usize = 3;    // defeature + offset rounds
+    pub const OPENING_MARGIN: f64 = 1e-2;    // × the part's diagonal, how far an inward sweep passes the face
+    pub const NO_WALLS: &str = "the kernel returned the body unchanged (no walls)"; // the direct attempt's OpFailed message
+    pub fn shell(k: &dyn BrepKernel, s: &Shape, remove: &[FaceId], opts: &ShellOpts, p: &RetryPolicy,
+        cx: &RobustCtx<'_>) -> Result<RobustOutput, RobustError>;
+    /// `shell` restricted to some strategies (harness and tests).
+    pub fn shell_with(k: &dyn BrepKernel, s: &Shape, remove: &[FaceId], opts: &ShellOpts,
+        strategies: &[StrategyId], p: &RetryPolicy, cx: &RobustCtx<'_>) -> Result<RobustOutput, RobustError>;
+    pub fn in_cavity_scope(opts: &ShellOpts) -> bool;
+    pub fn has_walls(r: &OpResult) -> bool;
+    /// The cavity strategy alone, over a fuzzy ladder for its booleans.
+    pub fn cavity(k: &dyn BrepKernel, s: &Shape, remove: &[FaceId], opts: &ShellOpts, ladder: &[f64],
+        ctx: &JobCtx) -> KResult<OpResult>;
+    pub fn attempts_line(report: &RobustReport) -> String;
+}
+// KH-22 (additive): `RobustError::into_kernel_error(self, op: &'static str) -> KernelError` (what
+// `HardenedKernel` returns; callers of `robust::*` that report kernel errors use it).
 
 pub mod loft {
     use super::*;
@@ -883,6 +911,7 @@ pub mod loft {
 `&dyn BrepKernel`:
 ```rust
 /// Routes `boolean`/`split` through `robust_boolean` and `fillet` through `robust::fillet::fillet`
+/// (and, since KH-22, `shell` through `robust::shell::shell`)
 /// under `policy`; every other method forwards. Non-direct acceptances become
 /// `KernelWarning::Strategy` entries in `OpResult::warnings` (S02 request R17).
 /// Callers that need the full `RobustReport` or `LoftOutput` call `robust::*` directly
@@ -942,7 +971,7 @@ open request.
 | KH-11 | **Phase 7:** corpus-driven replacement of further OCCT ops (booleans, offset, SSI) with Rust (placeholder; refine before Phase 7) | KH-10 | P3 | Todo | each replacement beats OCCT on its corpus |
 | KH-20 | Kernel speed for interactive solid ops: profile and speed up the OCCT boolean behind extrude-cut and the offset behind shell (parallel mode, fuzzy/glue options, local operation on the faces the tool touches, simple-offset path for previews where valid), with no change in results on the existing goldens | SOL-02, SOL-06, KH-17 | P1 | Done | 1. `budget/sol-extrude-cut` (100-edge profile into a 200-face body, full mode) median < 80 ms; today 121 ms, of which the boolean is about 105 ms. 2. `budget/sol-shell-preview` (100-face body) median < 100 ms; today 369 ms, of which `BrepKernel::shell` is 363 ms. 3. All BREP-04, BREP-07, SOL-02 and SOL-06 goldens still pass with the same tolerances, and `HardenedKernel` results stay deterministic. 4. Before/after numbers recorded in `kernel-metrics.md`, measured on an idle machine. |
 | KH-21 | Kernel speed II (follow-up to KH-20, owner 2026-11-28): re-measure `budget/sol-extrude-cut` and `budget/sol-shell-preview` on an idle machine; for shell, patch OCCT `BRepOffset_Inter3d::ContextIntByInt`/`ConnexIntByInt` through a vcpkg overlay port (enlarge the context face for inward offsets or pre-filter its edges by box); for extrude-cut, a boolean that does not rebuild untouched faces | KH-20 | P2 | Todo | 1. `budget/sol-extrude-cut` median < 80 ms and `budget/sol-shell-preview` median < 100 ms on the idle reference machine. 2. All BREP-04, BREP-07, SOL-02 and SOL-06 goldens still pass with the same tolerances; `HardenedKernel` results stay deterministic. 3. The overlay patch is documented in `kernel-metrics.md` and proposed upstream (KH-09). |
-| KH-22 | Shell on fully filleted parts (IO-20 finding): `filleted_box.step` with the top face removed fails in OCCT ("shell failed on 20 sub-shape(s)"); diagnose (offset of tangent-continuous blend faces, BRepOffset intersection), fix through the robust layer (pre-split, per-face offset with sewing, or a hardened retry policy), Fusion-parity target | SOL-06, KH-20 | P1 | Todo | 1. Shell 1 mm, top removed, on `filleted_box.step` and on a modelled box with all edges filleted (r 1, 2, 5 mm; thickness below and above the radius) succeeds with a valid closed solid; volume matches an analytic or Monte Carlo reference within 0.5 %. 2. A `shell_filleted` corpus subset (≥ 10 parts) reaches ≥ 90 % success. 3. Zero regressions on the full corpus. 4. Timings recorded; shell previews stay jobs. |
+| KH-22 | Shell on fully filleted parts (IO-20 finding): `filleted_box.step` with the top face removed fails in OCCT ("shell failed on 20 sub-shape(s)"); diagnose (offset of tangent-continuous blend faces, BRepOffset intersection), fix through the robust layer (pre-split, per-face offset with sewing, or a hardened retry policy), Fusion-parity target | SOL-06, KH-20 | P1 | Review | 1. Shell 1 mm, top removed, on `filleted_box.step` and on a modelled box with all edges filleted (r 1, 2, 5 mm; thickness below and above the radius) succeeds with a valid closed solid; volume matches an analytic or Monte Carlo reference within 0.5 %. 2. A `shell_filleted` corpus subset (≥ 10 parts) reaches ≥ 90 % success. 3. Zero regressions on the full corpus. 4. Timings recorded; shell previews stay jobs. |
 
 Status values: `Todo`, `Refining`, `Ready`, `In progress (agent/branch)`, `Review`, `Done`, `Blocked (reason)`.
 KH-01 (Phase 1 background) and KH-07 (`amg-nurbs`, not gated by ADR-002) are specified first and
@@ -2712,6 +2741,104 @@ touches OCCT through `amg-brep`, and that gate is cleared (2026-10-20).
   other only to the fit's 0.22°; a G1-exact construction (shared boundary spline data) would
   make the seam bit-tangent (KH-10).
 
+### 2026-12-02 - KH-22 shell on fully filleted parts (Review)
+- **Root cause (IO-20).** `filleted_box.step` (10 × 20 × 30, every edge r 1, 26 faces) shelled
+  1 mm inward with the top removed hits three separate OCCT failures:
+  1. **Collapse.** The wall reaches the centre of curvature of all 20 blends (12 edge
+     cylinders, 8 corner balls; t = r). The offset shim's collapse check refuses them, which is
+     the "shell failed on 20 sub-shape(s)" message. Below the radius (t 0.5) the second failure
+     takes over.
+  2. **Tangent opening.** A removed face tangent to blends that stay: the blends' offsets never
+     meet the removed face's surface, so `MakeThickSolid` cannot trim them. It returns the body
+     unchanged (inward, intersection join), or an invalid shape (inward with arc join, and every
+     outward shell with an opening).
+  3. **Closed offset as a shell.** `MakeOffsetShape` of a solid whose edges are all tangent
+     returns a closed shell with no solid, which the shim reported as an error.
+
+  With the tangent chain on (the feature default), the chain from the top crosses every blend
+  of a fully filleted box. It removes all 20 blends and leaves 5 separate walls. That is the
+  "every face is removed" half of the IO-20 note.
+- **Fix (no pre-split or per-face sewing needed): `robust::shell`, a two-strategy chain.**
+  1. `Direct` is the kernel's shell; a result without `ShellInner` faces counts as a failed
+     attempt (`NO_WALLS`).
+  2. `ShellCavity`:
+     - Inward collapsing blends are defeatured first. This is exact for rolling-ball blends:
+       eroding a convex rounded body by d ≥ r gives the same result as eroding the sharp one.
+       At most 3 rounds.
+     - The core is the closed offset of the part.
+     - Each removed face's image on the core is swept back along the face normal (a prism for
+       planar faces, `thicken` for curved ones). Inward the sweep passes the face by
+       max(d, 1 % of the diagonal); outward it stops exactly at the face.
+     - Result: `part − (core ∪ sweeps)` inward, `core − (part ∪ sweeps)` outward, through the
+       GF booleans and the policy's fuzzy ladder.
+     - The history is rewritten as a shell's: kept faces `Modified` 1:1, walls `Generated` +
+       `ShellInner` from the face they offset, the rim and what is left of a removed face
+       `Generated` + `Lateral` from that face, removed faces not `Modified`.
+
+  When the intersection-join offset fails for a reason other than a collapse, the other join is
+  tried. Its result is taken only if it adds no face, which means no join face was needed. This
+  covers OCCT's empty intersection offset of a box with rounded top edges and sharp vertical
+  edges.
+
+  The shim makes closed offset shells solids (`ShapeFix_Solid::SolidFromShell`). The gate
+  requires one solid, plus a volume in (0, V(part)) for inward shells.
+- **Done-when.**
+  1. `robust_shell.rs`, where every volume is checked against Steiner closed forms:
+     - `filleted_box.step` at t 0.5, 1 and 2 mm (through `robust::shell` and
+       `HardenedKernel::shell`): rel. error 4.2e-14, 4.4e-14 and 2.4e-14. All are valid
+       (BRepCheck), one solid, and every edge bounded by two face uses.
+     - A modelled 30 × 20 × 15 box with every edge rounded, r 1 / 2 / 5, t ∈ {r/2, r, 1.5 r}
+       (r 5: 1, 5, 6), both joins: worst rel. error 8.3e-16.
+     - Outward t 1 and 3, hollow t ±1 and −3, and a tube (top and bottom removed) also pass.
+     - The raw kernel still fails `filleted_box.step`. The test asserts that, so the cavity can
+       be dropped when OCCT catches up.
+     - Face counts: 54 for t < r, 30 for t = r (the opening's sweep meets the eroded blends'
+       edges, so no rim face), 31 for t > r.
+  2. Shell corpus (`tests/golden/kernel/shell/handmade/`, 26 cases from `gen_shell_corpus`,
+     every one with an exact volume oracle at rel. 1e-6):
+     - `shell_filleted` (24 parts) hardened 24 / 24 (100 %), raw `MakeThickSolid` 3 / 24 with
+       10 invalid `Ok`;
+     - all 26: hardened 26 / 26 with 0 invalid `Ok`, raw 5 / 26;
+     - `golden_shell_corpus` gates ≥ 90 % and the baseline (`shell-baseline.toml`).
+  3. Zero regressions:
+     - full fillet corpus: raw 183 / 191, hardened 189 / 191 (unchanged);
+     - full loft corpus: builder 160 / 162 (unchanged), no baseline id lost;
+     - shell baseline as written.
+  4. Timings and jobs:
+     - Per part (harness, hardened, debug-optimized, 2 workers): p50 54 ms, p95 86 ms;
+       tangent-opening p95 229 ms; the sharp-box direct path takes 3.8 ms.
+     - In `robust_shell.rs`: cavity 40–73 ms, tube 163 ms, direct hollow 20–39 ms.
+     - Feature level: `solid.shell` recompute of the imported `filleted_box.step` takes 104 ms
+       (`kh22_the_imported_filleted_box_step_shells`, which also covers the fallback warning;
+       `kh22_a_fully_filleted_box_shells_with_the_blends_kept` covers a modelled r 2 box).
+       The S04 release bench `budget/sol-shell-preview` was not re-measured; on the direct path
+       the chain adds only its gate.     - `solid.shell` runs the chain inside its compute job (`with_job`: progress and cancel,
+       previews with the interactive policy and no BRepCheck). Cancellation is tested
+       (`shell_honours_cancellation`).
+- **Deviations.**
+  - (a) The `amg-features` integration and the "no chain" assertion of
+    `dw2_shelling_a_filleted_box_with_tangent_chain_removes_the_fillet_ring`, which now
+    expects the valid shell. Both were decided by the coordinator (option A): the old assertion
+    recorded an OCCT limit.
+  - (b) The tangent chain falls back to the picked faces, with a warning, when it would split
+    the body's other faces.
+  - (c) Outward collapses (concave blends thinner than the wall) are not defeatured, which keeps
+    S04 SOL-06 Done-when 3, an accepted spec. The result would be exact, but SOL-06 requires
+    the failure.
+  - (d) `POLICY_VERSION` 6 → 7 (`tests/robust.rs` pins it; updated as at every bump), the shim
+    behaviour change and `HardenedKernel::shell` routing; see Interface changes. The fillet and
+    loft baselines keep their `policy-6` / `policy-5` stamps: their results do not change.
+  - (e) The corpus is handmade (no owner shell cases yet); `$AMG_TESTDATA_DIR/kernel/shell/`
+    is read when present.
+  - (f) `cargo fmt --all --check` still fails here with os error 206; per-package fmt passes.
+- **Leftovers.**
+  - Per-face thicknesses (`ShellOpts::per_face`) stay direct-only (out of the cavity's
+    scope).
+  - Curved removed faces are swept by `thicken` but no corpus case covers them yet (the puck
+    removes a planar cap).
+  - Outward concave collapse could be offered behind a SOL-06 spec change.
+  - Owner shell parts for the corpus (QUESTIONS, if wanted).
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -2930,3 +3057,28 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   `…;policy-6` and S01 caches salted with it are invalidated once. `OpRole::CornerPatch` and
   `StrategyId::CornerPatch` already existed. No `amg-occt-sys` change (R14's `plate.cpp` not
   needed).
+
+### 2026-12-02: KH-22 -> S02 (`amg-brep`, `amg-occt-sys`, shared crates, lane A) and S04 (SOL-06, behaviour)
+- `amg-occt-sys` (behaviour, `occt_offset.cpp`): `MakeOffsetShape` returns the closed offset of
+  a solid whose edges are all tangent (a fully filleted box) as a closed shell without a solid.
+  The shim now makes such a shell a solid (`ShapeFix_Solid::SolidFromShell`, only when the input
+  is one solid, the result has no solid, and its only shell is closed). `BrepKernel::offset` on
+  such parts now returns `Ok` (a valid solid, Steiner volume to 1e-12) where it returned
+  `LocalOpFailed("the result has no solid")`. No signature change.
+- `amg-brep` (additive): `robust::shell` (Interfaces), `StrategyId::ShellCavity`,
+  `RobustError::into_kernel_error`. `HardenedKernel::shell` now runs `robust::shell::shell`
+  (it forwarded before). `POLICY_VERSION` 6 → 7, so `kernel_version()` reads `…;policy-7` and
+  S01 caches salted with it are invalidated once. No `BrepKernel`, `KernelOp` or `KernelError`
+  change. Corpus: `CorpusSource::shell()`, `shell_corpus_dir()`, and the harness `--shell` flag.
+- S04 SOL-06 (`amg-features::solid::shell`, lane A; cross-lane per the coordinator, kept
+  minimal): `solid.shell` calls `robust::shell::shell` in the compute's job (`with_job`;
+  `fillet_policy(mode)`: `recompute()` for full computes, `interactive()` without BRepCheck for
+  previews). Results change only where `MakeThickSolid` failed or returned the body unchanged.
+  - A removed face tangent to blends that stay (tangent chain off) now opens, with the blends
+    kept. The "Tangent chain" error stays for chain failures, and the one test assertion that
+    recorded the old OCCT limit (`dw2_…fillet_ring`, "no chain" half) now expects the valid shell.
+  - Tangent chain fallback: when the chain's faces would leave the body's other faces in pieces
+    (fully filleted parts), only the picked faces are removed, with a warning.
+  - Kept as specified: an outward wall thicker than a concave fillet still fails with the fillet
+    highlighted (SOL-06 Done-when 3). The cavity defeatures collapsing blends of inward shells
+    only.

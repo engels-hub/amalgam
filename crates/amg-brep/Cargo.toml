@@ -81,6 +81,12 @@ name = "gen_loft_corpus"
 path = "tests/gen/loft_corpus.rs"
 required-features = ["occt"]
 
+# S20 KH-22: regenerates tests/golden/kernel/shell/handmade/, the handmade shell cases.
+[[example]]
+name = "gen_shell_corpus"
+path = "tests/gen/shell_corpus.rs"
+required-features = ["occt"]
+
 # S20 KH-01: OnFailure capture overhead. Runs without OCCT too (the make_box pair needs it).
 [[bench]]
 name = "capture"
