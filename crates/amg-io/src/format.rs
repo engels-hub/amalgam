@@ -87,14 +87,15 @@ const fn info(
         kind,
         units,
         // The readers and writers land with IO-02..IO-13 (PLY is IO-13); each of those flips its flags.
+        // STEP (IO-06, `brep::import_step` / `export_step`) with feature `brep`; IGES with IO-07.
         can_import: matches!(
             format,
             Format::Stl | Format::Obj | Format::ThreeMf | Format::Ply
-        ),
+        ) || (matches!(format, Format::Step) && cfg!(feature = "brep")),
         can_export: matches!(
             format,
             Format::Stl | Format::Obj | Format::ThreeMf | Format::Ply
-        ),
+        ) || (matches!(format, Format::Step) && cfg!(feature = "brep")),
         multi_object,
         colors,
     }
@@ -424,6 +425,11 @@ mod tests {
         assert!(has(Format::Stl) && has(Format::ThreeMf) && has(Format::Svg));
         assert_eq!(has(Format::Step), cfg!(feature = "brep"));
         assert_eq!(has(Format::Iges), cfg!(feature = "brep"));
+        // IO-21: STEP reads and writes through `brep` (the dialogs list it); IGES is IO-07.
+        let step = Format::Step.info();
+        assert_eq!(step.can_import, cfg!(feature = "brep"));
+        assert_eq!(step.can_export, cfg!(feature = "brep"));
+        assert!(!Format::Iges.info().can_import && !Format::Iges.info().can_export);
     }
 
     #[test]

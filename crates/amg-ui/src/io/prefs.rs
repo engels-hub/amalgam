@@ -35,6 +35,45 @@ impl Default for ImportPref {
     }
 }
 
+/// The STEP application protocol of an export (IO-21); AP242 by default (S12 §8).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StepSchemaPref {
+    /// AP203 (configuration-controlled design).
+    Ap203,
+    /// AP214 (automotive design; what most CAD programs read and write).
+    Ap214,
+    /// AP242 (managed model-based 3D engineering).
+    #[default]
+    Ap242,
+}
+
+impl StepSchemaPref {
+    /// Every protocol, newest first (the dialog's order).
+    pub const ALL: [StepSchemaPref; 3] = [
+        StepSchemaPref::Ap242,
+        StepSchemaPref::Ap214,
+        StepSchemaPref::Ap203,
+    ];
+
+    /// The writer's schema.
+    pub fn schema(self) -> amg_io::brep::StepSchema {
+        match self {
+            StepSchemaPref::Ap203 => amg_io::brep::StepSchema::Ap203,
+            StepSchemaPref::Ap214 => amg_io::brep::StepSchema::Ap214,
+            StepSchemaPref::Ap242 => amg_io::brep::StepSchema::Ap242,
+        }
+    }
+
+    /// Short name ("AP242").
+    pub fn name(self) -> &'static str {
+        match self {
+            StepSchemaPref::Ap203 => "AP203",
+            StepSchemaPref::Ap214 => "AP214",
+            StepSchemaPref::Ap242 => "AP242",
+        }
+    }
+}
+
 /// What the export dialog remembers for one format.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExportPref {
@@ -53,6 +92,9 @@ pub struct ExportPref {
     /// Tessellation preset of the solid bodies (IO-09).
     #[serde(default)]
     pub refinement: ExportRefinement,
+    /// STEP application protocol (IO-21).
+    #[serde(default)]
+    pub step_schema: StepSchemaPref,
 }
 
 impl Default for ExportPref {
@@ -65,6 +107,7 @@ impl Default for ExportPref {
             binary: true,
             mtl: true,
             refinement: ExportRefinement::Medium,
+            step_schema: StepSchemaPref::Ap242,
         }
     }
 }
@@ -231,5 +274,24 @@ mod tests {
         v.as_object_mut().unwrap().remove("refinement");
         let before: ExportPref = serde_json::from_value(v).unwrap();
         assert_eq!(before.refinement, ExportRefinement::Medium);
+    }
+
+    #[test]
+    fn step_schema_defaults_to_ap242_and_older_entries_load() {
+        assert_eq!(ExportPref::default().step_schema, StepSchemaPref::Ap242);
+        let mut v = serde_json::to_value(ExportPref::default()).unwrap();
+        v.as_object_mut().unwrap().remove("step_schema");
+        let before: ExportPref = serde_json::from_value(v).unwrap();
+        assert_eq!(before.step_schema, StepSchemaPref::Ap242);
+        let p = ExportPref {
+            step_schema: StepSchemaPref::Ap214,
+            ..ExportPref::default()
+        };
+        let back: ExportPref = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back.step_schema, StepSchemaPref::Ap214);
+        assert_eq!(
+            StepSchemaPref::Ap203.schema(),
+            amg_io::brep::StepSchema::Ap203
+        );
     }
 }

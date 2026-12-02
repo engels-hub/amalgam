@@ -23,7 +23,7 @@ amg-materials.workspace = true
 # MESH-23: the Mesh Analysis panel runs the MESH-02/19 analysis.
 amg-mesh.workspace = true
 # IO-15: the import/export dialogs call amg_io directly (probe, import, export, check).
-amg-io.workspace = true
+amg-io = { workspace = true, features = ["brep"] }
 # AM-11: the Manufacture workspace (machine library, placement, fit check, slicer hand-off).
 amg-am.workspace = true
 amg-render.workspace = true

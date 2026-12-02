@@ -7,6 +7,11 @@
 //! [`Outcome::Blocked`] with the per-object counts (the `Require` policy). "Export anyway"
 //! writes the kept scene with `AllowInvalid`. "Repair first" adds one `mesh.repair` feature per
 //! defective body (one undo entry), waits for the recompute and runs the export again.
+//!
+//! STEP (IO-21): the solid bodies of the design (or of the selection) go through
+//! [`brep_scene_from_document`] (components become assemblies, shared part components shared
+//! parts, imported colours come back) and [`amg_io::brep::export_step`] in the chosen
+//! application protocol, always in mm. Mesh bodies are not written to STEP.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -19,7 +24,10 @@ use amg_doc::RecomputeStatus;
 use amg_doc::{
     BodyGeom, BodyId, Command as DocCommand, Design, Evaluated, FeatureBox, FeatureId, Revision,
 };
-use amg_features::io::{ExportPrep, ExportRefinement, ExportSelection, scene_from_document};
+use amg_features::io::{
+    ExportPrep, ExportRefinement, ExportSelection, brep_scene_from_document, kernel_available,
+    scene_from_document,
+};
 use amg_features::mesh::MeshRepairFeature;
 use amg_io::{
     ExportCheck, ExportOptions, ExportReport, Format, GeometryKind, IoError, Scene, Sink,
@@ -28,7 +36,7 @@ use amg_io::{
 use amg_jobs::{JobCtx, JobHandle, SpawnOptions};
 
 use super::import::{IoJobError, unit_name};
-use super::prefs::{self, ExportPref};
+use super::prefs::{self, ExportPref, StepSchemaPref};
 use crate::app::{AppCx, CommitBatch};
 use crate::command::Enablement;
 use crate::dialog::AppDialog;
@@ -80,6 +88,7 @@ pub struct ExportDialog {
     binary: bool,
     mtl: bool,
     refinement: ExportRefinement,
+    step_schema: StepSchemaPref,
     path: Option<PathBuf>,
     /// Repaired once already (a second block shows the report without "Repair first").
     repaired: bool,
@@ -95,6 +104,7 @@ impl std::fmt::Debug for ExportDialog {
             .field("unit", &self.unit)
             .field("flavor", &self.flavor)
             .field("refinement", &self.refinement)
+            .field("step_schema", &self.step_schema)
             .field("path", &self.path)
             .finish_non_exhaustive()
     }
@@ -107,6 +117,32 @@ pub fn export_formats() -> Vec<Format> {
         .filter(|f| f.can_export && f.kind == GeometryKind::Mesh)
         .map(|f| f.format)
         .collect()
+}
+
+/// Every format the dialog offers: the mesh formats, then STEP (IO-21) when this build can write
+/// it (cargo feature `brep`; the writer also needs the geometry kernel, see
+/// [`step_available`]).
+pub fn dialog_formats() -> Vec<Format> {
+    let mut v = export_formats();
+    if Format::Step.info().can_export {
+        v.push(Format::Step);
+    }
+    v
+}
+
+/// Whether STEP can be written in this build: the writer needs the OCCT kernel.
+pub fn step_available() -> bool {
+    Format::Step.info().can_export && kernel_available()
+}
+
+/// Whether the design has a solid body STEP can export (among `only`, if given).
+fn has_solid(cx: &AppCx<'_>, only: Option<&[BodyId]>) -> bool {
+    cx.doc_tab()
+        .document
+        .evaluated()
+        .bodies()
+        .filter(|(id, _)| only.is_none_or(|o| o.contains(id)))
+        .any(|(_, b)| matches!(&b.geom, BodyGeom::Solid(s) if s.brep().is_some()))
 }
 
 /// The bodies of the selection.
@@ -129,7 +165,7 @@ impl ExportDialog {
     /// A dialog with the remembered choices.
     pub fn new(cx: &AppCx<'_>) -> ExportDialog {
         let prefs = prefs::load();
-        let formats = export_formats();
+        let formats = dialog_formats();
         let format = prefs
             .last_export_format
             .filter(|f| formats.contains(f))
@@ -146,6 +182,7 @@ impl ExportDialog {
             binary: true,
             mtl: true,
             refinement: ExportRefinement::Medium,
+            step_schema: StepSchemaPref::Ap242,
             path: None,
             repaired: false,
             prepares: 0,
@@ -165,6 +202,7 @@ impl ExportDialog {
         self.binary = p.binary;
         self.mtl = p.mtl;
         self.refinement = p.refinement;
+        self.step_schema = p.step_schema;
     }
 
     fn remember(&self) {
@@ -176,6 +214,7 @@ impl ExportDialog {
             binary: self.binary,
             mtl: self.mtl,
             refinement: self.refinement,
+            step_schema: self.step_schema,
         };
         let format = self.format;
         let dir = self
@@ -230,6 +269,16 @@ impl ExportDialog {
     /// Chooses the tessellation preset of solid bodies.
     pub fn set_refinement(&mut self, refinement: ExportRefinement) {
         self.refinement = refinement;
+    }
+
+    /// The STEP application protocol.
+    pub fn step_schema(&self) -> StepSchemaPref {
+        self.step_schema
+    }
+
+    /// Chooses the STEP application protocol.
+    pub fn set_step_schema(&mut self, schema: StepSchemaPref) {
+        self.step_schema = schema;
     }
 
     /// Export the selected bodies only.
@@ -315,6 +364,7 @@ impl ExportDialog {
             scene,
             opts: self.options(validity),
             refinement: self.refinement,
+            step_schema: self.step_schema,
             format: self.format,
             path: path.clone(),
         };
@@ -432,15 +482,21 @@ impl ExportDialog {
             .path
             .as_deref()
             .map_or_else(String::new, |p| p.display().to_string());
-        cx.notify(Notification::info(
-            "Exported",
+        let body = if self.format == Format::Step {
+            format!(
+                "{path}: {} bytes in {:.1} s",
+                report.bytes,
+                report.duration.as_secs_f32()
+            )
+        } else {
             format!(
                 "{path}: {} triangles, {} bytes in {:.1} s",
                 report.triangles,
                 report.bytes,
                 report.duration.as_secs_f32()
-            ),
-        ));
+            )
+        };
+        cx.notify(Notification::info("Exported", body));
         if !report.warnings.is_empty() {
             cx.notify(Notification::warning(
                 "Exported with warnings",
@@ -511,7 +567,7 @@ impl ExportDialog {
 
     fn form_ui(&mut self, ui: &mut egui::Ui, cx: &AppCx<'_>) {
         let selected = selected_bodies(cx).len();
-        let formats = export_formats();
+        let formats = dialog_formats();
         let mut format = self.format;
         ui.horizontal(|ui| {
             ui.label("Format");
@@ -519,6 +575,13 @@ impl ExportDialog {
                 .selected_text(self.format.info().name)
                 .show_ui(ui, |ui| {
                     for f in &formats {
+                        if *f == Format::Step && !step_available() {
+                            ui.add_enabled(
+                                false,
+                                egui::Button::new("STEP (needs the geometry kernel)"),
+                            );
+                            continue;
+                        }
                         ui.selectable_value(&mut format, *f, f.info().name);
                     }
                 });
@@ -537,6 +600,10 @@ impl ExportDialog {
                 );
             });
         });
+        if self.format == Format::Step {
+            step_form_ui(ui, &mut self.step_schema);
+            return;
+        }
         ui.horizontal(|ui| {
             ui.label("Unit");
             egui::ComboBox::from_id_salt("amg_io_export_unit")
@@ -683,6 +750,21 @@ impl ExportDialog {
     }
 }
 
+/// The STEP part of the form: protocol, unit, what is written.
+fn step_form_ui(ui: &mut egui::Ui, schema: &mut StepSchemaPref) {
+    ui.horizontal(|ui| {
+        ui.label("Protocol");
+        for s in StepSchemaPref::ALL {
+            ui.selectable_value(schema, s, s.name());
+        }
+    });
+    ui.label("Unit: millimetres");
+    ui.weak(
+        "Writes the solid bodies with their components, names and colours. Mesh bodies are \
+         not written to STEP.",
+    );
+}
+
 /// Short name of a preset.
 fn refinement_name(r: ExportRefinement) -> &'static str {
     match r {
@@ -812,6 +894,7 @@ struct Input {
     scene: Option<Box<Scene>>,
     opts: ExportOptions,
     refinement: ExportRefinement,
+    step_schema: StepSchemaPref,
     format: Format,
     path: PathBuf,
 }
@@ -835,9 +918,18 @@ fn run(job: Input, ctx: &JobCtx) -> Result<Outcome, IoJobError> {
         scene,
         opts,
         refinement,
+        step_schema,
         format,
         path,
     } = job;
+    if format == Format::Step {
+        ctx.progress_msg(0.0, "Preparing the design");
+        let scene = brep_scene_from_document(&design, &eval, &selection)?;
+        ctx.checkpoint()?;
+        let report =
+            amg_io::brep::export_step(&scene, step_schema.schema(), &path, &ctx.sub(0.05, 1.0))?;
+        return Ok(Outcome::Written(report));
+    }
     let (scene, write_ctx) = match scene {
         Some(s) => (s, ctx.sub(0.0, 1.0)),
         None => {
@@ -882,10 +974,16 @@ impl AppDialog for ExportDialog {
             Stage::Form => {
                 let busy = !cx.doc_tab().document.is_evaluated();
                 let has_body = cx.doc_tab().document.evaluated().bodies().next().is_some();
+                let step = self.format == Format::Step;
+                let only = self.selection_only.then(|| selected_bodies(cx));
                 let ok = if busy {
                     Enablement::disabled("The design is recomputing")
                 } else if !has_body {
                     Enablement::disabled("The design has no body to export")
+                } else if step && !step_available() {
+                    Enablement::disabled("STEP export needs the geometry kernel")
+                } else if step && !has_solid(cx, only.as_deref().filter(|o| !o.is_empty())) {
+                    Enablement::disabled("STEP writes solid bodies; there is none to export")
                 } else {
                     Enablement::Enabled
                 };

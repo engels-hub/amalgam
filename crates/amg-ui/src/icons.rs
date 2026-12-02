@@ -258,6 +258,7 @@ command_icons! {
         IO_CANVAS = "io-canvas",
         IO_CANVAS_CALIBRATE = "io-canvas-calibrate",
         IO_EXPORT = "io-export",
+        IO_IMPORT = "io-import",
         IO_INSERT_MESH = "io-insert-mesh",
     }
     /// `inspect`.

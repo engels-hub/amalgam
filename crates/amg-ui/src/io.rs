@@ -12,11 +12,20 @@
 //!   job and applies it as one undo entry ([`amg_features::io::ImportPlan`]).
 //! - **Drag and drop.** Every dropped file that is not an `.amg` design opens the import dialog
 //!   (a registered [`crate::dialog::DropHandler`]); the reader sniffs the format, and a file it
-//!   cannot read ends in the `IoError` toast with its hint.
+//!   cannot read ends in the `IoError` toast with its hint. A STEP file (`.step`, `.stp`, or
+//!   STEP content under another extension) opens the STEP dialog instead (IO-21).
+//! - **STEP import** (IO-21, [`BrepImportDialog`]): File ▸ Import ▸ Import… (all formats,
+//!   [`brep_import::ImportPicker`]) and drag and drop. The file is read, healed and checked once
+//!   on a job (progress, spinner, Cancel); the dialog shows the plan: product tree with names
+//!   and colours, body / part / assembly counts, the declared unit and the size, components or
+//!   bodies, the health report. OK builds the plan on a job and applies it as one undo entry
+//!   (`io.import_brep` features, ASM-01 components and occurrences).
 //! - **Export** ([`ExportDialog`]): format, selection (all visible / selected bodies), unit,
 //!   3MF flavour (Generic, Orca/Bambu), the refinement preset when a solid body exists
 //!   (IO-09: Low, Medium, High, Custom), the validity report with "Repair first" (adds MESH-04
-//!   `mesh.repair` features, then exports) and "Export anyway", progress and Cancel.
+//!   `mesh.repair` features, then exports) and "Export anyway", progress and Cancel. STEP
+//!   (IO-21): the solid bodies of the design or of the selection with their components, names
+//!   and colours, AP242 / AP214 / AP203, in mm.
 //! - **Remembered choices** per format in `io-prefs.json` ([`prefs`]).
 //!
 //! - **Canvas** (IO-10, [`canvas`], [`canvas_tool`]): Insert ▸ Canvas… places a PNG or JPEG
@@ -27,6 +36,7 @@
 //! The dialogs are [`crate::dialog::AppDialog`]s (import, export) and tools (canvas); no file
 //! is read or written on the UI thread.
 
+pub mod brep_import;
 pub mod canvas;
 pub mod canvas_tool;
 pub mod export;
@@ -37,19 +47,25 @@ use crate::command::{CmdAction, CmdId, CommandDef, Enablement, Enabler, Placemen
 use crate::module::{GroupId, Registrar, UiModule};
 use crate::tool::{Tool, ToolInit};
 
+pub use brep_import::{
+    BREP_IMPORT_TITLE, BrepImportDialog, BrepLoaded, BrepSummary, ImportPicker, brep_format,
+    import_filters,
+};
 pub use canvas::{CALIBRATE_CMD, CANVAS_CMD, CanvasLayer, PictureState, Preview, ShownCanvas};
 pub use canvas_tool::{CalibrateTool, CanvasTool, PlaneChoice};
-pub use export::{ExportDialog, Outcome, export_formats};
+pub use export::{ExportDialog, Outcome, dialog_formats, export_formats, step_available};
 pub use import::{
     BACKGROUND_THRESHOLD, ImportDialog, IoJobError, Loaded, UnitSel, bed_fit, fmt_size,
     up_axis_extents,
 };
-pub use prefs::{ExportPref, ImportPref, IoPrefs, set_prefs_path};
+pub use prefs::{ExportPref, ImportPref, IoPrefs, StepSchemaPref, set_prefs_path};
 
 inventory::submit! { UiModule { id: "io", register } }
 
 /// File ▸ Import ▸ Insert Mesh…
 pub const INSERT_MESH_CMD: CmdId = CmdId("io.insert_mesh");
+/// File ▸ Import ▸ Import… (every format: STEP and meshes; IO-21).
+pub const IMPORT_CMD: CmdId = CmdId("io.import");
 /// File ▸ Export ▸ Export…
 pub const EXPORT_CMD: CmdId = CmdId("io.export");
 
@@ -75,6 +91,29 @@ const INSERT_GROUP: GroupId = GroupId("design.solid.insert");
 /// Registers the module's commands and the file-drop handler.
 pub fn register(r: &mut Registrar<'_>) {
     crate::icons::register_set(r, crate::icons::cmd::IO_SET);
+    r.command(
+        CommandDef::new(
+            IMPORT_CMD.0,
+            "Import…",
+            CmdAction::Run(|cx| {
+                let dialog = ImportPicker::new(cx);
+                cx.open_dialog(Box::new(dialog));
+            }),
+        )
+        .with_icon(crate::icons::cmd::IO_IMPORT)
+        .with_tooltip(
+            "Import a STEP file (assembly tree, names, colours) or a mesh file (STL, 3MF, OBJ,              PLY) into the design",
+        )
+        .with_keywords(&[
+            "import", "insert", "open", "step", "stp", "cad", "assembly", "stl", "3mf", "load",
+        ])
+        .in_menu("File/Import", -10)
+        .placed(Placement::Toolbar {
+            group: INSERT_GROUP,
+            pinned: false,
+            order: 0,
+        }),
+    );
     r.command(
         CommandDef::new(
             INSERT_MESH_CMD.0,
@@ -105,9 +144,9 @@ pub fn register(r: &mut Registrar<'_>) {
             }),
         )
         .with_icon(crate::icons::cmd::IO_EXPORT)
-        .with_tooltip("Export the bodies as STL, 3MF, OBJ or PLY")
+        .with_tooltip("Export the bodies as STEP, STL, 3MF, OBJ or PLY")
         .with_keywords(&[
-            "save", "stl", "3mf", "obj", "ply", "slicer", "orca", "print",
+            "save", "step", "stp", "stl", "3mf", "obj", "ply", "slicer", "orca", "print",
         ])
         .with_enabler(Enabler::When(has_body))
         .in_menu("File/Export", 0),
