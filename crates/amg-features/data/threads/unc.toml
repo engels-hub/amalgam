@@ -1,0 +1,207 @@
+# Unified inch screw threads, coarse (UNC) series (S04 SOL-25, amg_features::solid::standards).
+#
+# Values in inches as the sources publish them; the code converts to mm (x 25.4) and derives
+# pitch = 1 in / tpi and the basic profile (ASME B1.1 = ISO 68-1 form: D1 = d - 1.082532 P,
+# D2 = d - 0.649519 P; UNR external minor d3 = d - 1.190785 P), so nothing derived is rounded.
+#
+# Sources (facts from published standards and drill charts, not copied text):
+# - sizes and threads per inch: ASME B1.1 coarse (UNC) series (numbered sizes d = 0.060 + 0.013 N in);
+# - tap_drill_in: the common 75 %-thread tap drill chart (number, letter and fractional drills);
+# - clearance_in: close / normal / loose clearance holes after ASME B18.2.8, by rule: d + 1/64,
+#   + 1/32, + 3/64 in up to 3/8 in, else d + 1/32, + 1/16, + 3/32 in (4 decimals);
+# - counterbore_in: [diameter, depth] for ASME B18.3 socket head cap screws (head height = d),
+#   dialog defaults only.
+
+[[row]]
+designation = "#1-64 UNC"
+nominal_in = 0.073
+tpi = 64.0
+tap_drill_in = 0.0595
+clearance_in = [0.0886, 0.1042, 0.1199]
+counterbore_in = [0.15625, 0.073]
+
+[[row]]
+designation = "#2-56 UNC"
+nominal_in = 0.086
+tpi = 56.0
+tap_drill_in = 0.07
+clearance_in = [0.1016, 0.1172, 0.1329]
+counterbore_in = [0.1875, 0.086]
+
+[[row]]
+designation = "#3-48 UNC"
+nominal_in = 0.099
+tpi = 48.0
+tap_drill_in = 0.0785
+clearance_in = [0.1146, 0.1303, 0.1459]
+counterbore_in = [0.21875, 0.099]
+
+[[row]]
+designation = "#4-40 UNC"
+nominal_in = 0.112
+tpi = 40.0
+tap_drill_in = 0.089
+clearance_in = [0.1276, 0.1432, 0.1589]
+counterbore_in = [0.21875, 0.112]
+
+[[row]]
+designation = "#5-40 UNC"
+nominal_in = 0.125
+tpi = 40.0
+tap_drill_in = 0.1015
+clearance_in = [0.1406, 0.1562, 0.1719]
+counterbore_in = [0.25, 0.125]
+
+[[row]]
+designation = "#6-32 UNC"
+nominal_in = 0.138
+tpi = 32.0
+tap_drill_in = 0.1065
+clearance_in = [0.1536, 0.1693, 0.1849]
+counterbore_in = [0.28125, 0.138]
+
+[[row]]
+designation = "#8-32 UNC"
+nominal_in = 0.164
+tpi = 32.0
+tap_drill_in = 0.136
+clearance_in = [0.1796, 0.1953, 0.2109]
+counterbore_in = [0.3125, 0.164]
+
+[[row]]
+designation = "#10-24 UNC"
+nominal_in = 0.19
+tpi = 24.0
+tap_drill_in = 0.1495
+clearance_in = [0.2056, 0.2213, 0.2369]
+counterbore_in = [0.375, 0.19]
+
+[[row]]
+designation = "#12-24 UNC"
+nominal_in = 0.216
+tpi = 24.0
+tap_drill_in = 0.177
+clearance_in = [0.2316, 0.2472, 0.2629]
+
+[[row]]
+designation = "1/4-20 UNC"
+nominal_in = 0.25
+tpi = 20.0
+tap_drill_in = 0.201
+clearance_in = [0.2656, 0.2812, 0.2969]
+counterbore_in = [0.4375, 0.25]
+
+[[row]]
+designation = "5/16-18 UNC"
+nominal_in = 0.3125
+tpi = 18.0
+tap_drill_in = 0.257
+clearance_in = [0.3281, 0.3438, 0.3594]
+counterbore_in = [0.53125, 0.3125]
+
+[[row]]
+designation = "3/8-16 UNC"
+nominal_in = 0.375
+tpi = 16.0
+tap_drill_in = 0.3125
+clearance_in = [0.3906, 0.4062, 0.4219]
+counterbore_in = [0.625, 0.375]
+
+[[row]]
+designation = "7/16-14 UNC"
+nominal_in = 0.4375
+tpi = 14.0
+tap_drill_in = 0.368
+clearance_in = [0.4688, 0.5, 0.5312]
+counterbore_in = [0.71875, 0.4375]
+
+[[row]]
+designation = "1/2-13 UNC"
+nominal_in = 0.5
+tpi = 13.0
+tap_drill_in = 0.421875
+clearance_in = [0.5312, 0.5625, 0.5938]
+counterbore_in = [0.8125, 0.5]
+
+[[row]]
+designation = "9/16-12 UNC"
+nominal_in = 0.5625
+tpi = 12.0
+tap_drill_in = 0.484375
+clearance_in = [0.5938, 0.625, 0.6562]
+
+[[row]]
+designation = "5/8-11 UNC"
+nominal_in = 0.625
+tpi = 11.0
+tap_drill_in = 0.53125
+clearance_in = [0.6562, 0.6875, 0.7188]
+counterbore_in = [1.0, 0.625]
+
+[[row]]
+designation = "3/4-10 UNC"
+nominal_in = 0.75
+tpi = 10.0
+tap_drill_in = 0.65625
+clearance_in = [0.7812, 0.8125, 0.8438]
+counterbore_in = [1.1875, 0.75]
+
+[[row]]
+designation = "7/8-9 UNC"
+nominal_in = 0.875
+tpi = 9.0
+tap_drill_in = 0.765625
+clearance_in = [0.9062, 0.9375, 0.9688]
+counterbore_in = [1.375, 0.875]
+
+[[row]]
+designation = "1-8 UNC"
+nominal_in = 1.0
+tpi = 8.0
+tap_drill_in = 0.875
+clearance_in = [1.0312, 1.0625, 1.0938]
+counterbore_in = [1.625, 1.0]
+
+[[row]]
+designation = "1 1/8-7 UNC"
+nominal_in = 1.125
+tpi = 7.0
+tap_drill_in = 0.984375
+clearance_in = [1.1562, 1.1875, 1.2188]
+
+[[row]]
+designation = "1 1/4-7 UNC"
+nominal_in = 1.25
+tpi = 7.0
+tap_drill_in = 1.109375
+clearance_in = [1.2812, 1.3125, 1.3438]
+counterbore_in = [2.0, 1.25]
+
+[[row]]
+designation = "1 3/8-6 UNC"
+nominal_in = 1.375
+tpi = 6.0
+tap_drill_in = 1.21875
+clearance_in = [1.4062, 1.4375, 1.4688]
+
+[[row]]
+designation = "1 1/2-6 UNC"
+nominal_in = 1.5
+tpi = 6.0
+tap_drill_in = 1.34375
+clearance_in = [1.5312, 1.5625, 1.5938]
+counterbore_in = [2.375, 1.5]
+
+[[row]]
+designation = "1 3/4-5 UNC"
+nominal_in = 1.75
+tpi = 5.0
+tap_drill_in = 1.5625
+clearance_in = [1.7812, 1.8125, 1.8438]
+
+[[row]]
+designation = "2-4.5 UNC"
+nominal_in = 2.0
+tpi = 4.5
+tap_drill_in = 1.78125
+clearance_in = [2.0312, 2.0625, 2.0938]

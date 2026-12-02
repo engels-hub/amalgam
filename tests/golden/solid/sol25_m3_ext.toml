@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol25_m3_ext (S04 SOL-25). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 34.43580583654491
+area = 94.52511162051897
+faces = 55
+edges = 135
+vertices = 82
+bbox_min = [-1.500000098045107, -1.5000001, -0.0000001]
+bbox_max = [1.5000001000000003, 1.5000001000000003, 6.0000001]

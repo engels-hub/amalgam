@@ -418,19 +418,21 @@ crate::register_tool!(Hole, "solid.hole");
 pub struct CosmeticThread {
     /// The body.
     pub body: BodyId,
-    /// The threaded face (the hole's bore).
+    /// The threaded face (the hole's bore, or a `solid.thread` face).
     pub face: FaceId,
     /// The thread.
     pub size: ThreadSize,
     /// Threaded length along the axis (mm).
     pub length: f64,
-    /// The hole feature.
+    /// The hole or thread feature.
     pub feature: FeatureId,
 }
 
 /// The cosmetic threads of `eval`: every bore face of a tapped (not modeled) or taper-tapped
-/// hole that is still in a body. The length is the bore face's extent along its axis, or the
-/// hole's thread depth when that is shorter.
+/// hole that is still in a body (the length is the bore face's extent along its axis, or the
+/// hole's thread depth when that is shorter), then every face of a cosmetic `solid.thread`
+/// (SOL-25) that still resolves (its size, inferred from the face when not set, and its
+/// threaded length).
 #[must_use]
 pub fn cosmetic_threads(design: &Design, eval: &Evaluated) -> Vec<CosmeticThread> {
     let mut holes: Vec<(FeatureId, &Hole)> = Vec::new();
@@ -485,5 +487,6 @@ pub fn cosmetic_threads(design: &Design, eval: &Evaluated) -> Vec<CosmeticThread
             }
         }
     }
+    crate::solid::thread::cosmetic(design, eval, &mut out);
     out
 }

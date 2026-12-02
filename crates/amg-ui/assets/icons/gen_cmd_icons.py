@@ -354,6 +354,8 @@ icon("solid-web", poly([(3, 3), (21, 3), (21, 21), (3, 21)]), poly([(6, 6), (18,
 # Hole (SOL-12): a block with a drilled hole (bore dashed inside, drill point at its bottom).
 icon("solid-hole", box(2, 11, 14, 10, 6), ellipse(12, 8, 3.2, 1.3, RES),
      P("M8.8 8v7.5l3.2 2.5 3.2-2.5V8", DASH))
+# Thread (SOL-25): a rod with helical thread lines over its lower part.
+icon("solid-thread", cyl(12, 5, 20, 5, 2), P("M7 10.5l10 2M7 13.5l10 2M7 16.5l10 2", RES))
 icon("solid-boundary-fill", circle(9, 12, 6, DASH), circle(15, 12, 6, DASH),
      P("M12 6.8A6 6 0 0 1 12 17.2A6 6 0 0 1 12 6.8Z", RES))
 icon("solid-box", box(3, 9, 12, 12, 6, RES))

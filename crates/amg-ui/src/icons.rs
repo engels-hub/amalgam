@@ -386,6 +386,7 @@ command_icons! {
         SOLID_STITCH = "solid-stitch",
         SOLID_SWEEP = "solid-sweep",
         SOLID_THICKEN = "solid-thicken",
+        SOLID_THREAD = "solid-thread",
         SOLID_TORUS = "solid-torus",
         SOLID_UNSTITCH = "solid-unstitch",
         SOLID_WEB = "solid-web",

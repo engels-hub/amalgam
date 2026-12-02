@@ -485,8 +485,12 @@ pub struct Hole { pub placement: HolePlacement, pub hole: HoleType, pub tap: Tap
                   pub extent: Extent /* Distance | ToObject | All */, pub flip: bool, pub participants: Vec<BodyId> }
 /// solid.thread (SOL-25) on cylindrical faces; Tapped holes reuse its geometry code.
 pub struct Thread { pub faces: Vec<TopoRef>, pub size: Option<ThreadSize> /* None = from the face diameter */,
+                    pub standard: Option<ThreadStandard> /* SOL-25: table to infer from; None = all */,
                     pub modeled: bool, pub full_length: bool, pub length: Expr, pub offset: Expr, pub right_handed: bool,
-                    pub clearance: Expr /* radial mm, default 0 (QUESTIONS #53) */ }
+                    pub clearance: Expr /* radial mm, default 0 (QUESTIONS #53) */,
+                    pub flip: bool /* SOL-25: start at the face's other end */ }
+impl Thread { pub fn new(faces: Vec<TopoRef>) -> Thread /* cosmetic, full, right, inferred */; pub fn modeled(self) -> Thread; }
+// thread::{FaceAxis, face_axis}: a cylindrical face's axis, radius, axial extent and side (hole or rod).
 
 /// solid.rib / solid.web (SOL-13).
 pub enum RibDepth { ToNext, Distance(Expr) }
@@ -531,6 +535,12 @@ pub mod standards {
     }
     pub fn rows(std: ThreadStandard) -> &'static [ThreadRow];
     pub fn lookup(size: &ThreadSize) -> Option<&'static ThreadRow>;
+    /// SOL-25: the size that fits a cylinder (rod: by d; hole: D1..D2, else nearest D1 / tap drill).
+    pub fn infer(diameter: f64, internal: bool, standard: Option<ThreadStandard>) -> Option<ThreadSize>;
+    pub fn unr_minor(nominal: f64, pitch: f64) -> f64;                      // UNR d3 = d − 11/8 H
+    impl ThreadStandard { pub const ALL: [ThreadStandard; 4]; pub fn is_unified(self) -> bool;
+                          pub fn classes(self, internal: bool) -> &'static [&'static str]; pub fn default_class(self, internal: bool) -> &'static str; }
+    impl ThreadSize { pub fn find(designation: &str, internal: bool) -> Option<ThreadSize>; }
     /// ISO 68-1 basic-profile check used by the table test.
     pub fn iso68_derived(nominal: f64, pitch: f64) -> (f64 /* D1 */, f64 /* D2 */, f64 /* d3 */);
 }
@@ -693,7 +703,7 @@ note §5.2 checked by at least one edit-and-resolve test per feature.
 | SOL-22 | Silhouette split (R-S04-4): faces split along the silhouette for a view direction, optional body split | SOL-07 | P1 | Todo | 1. A sphere r 10 split for +Z gives two faces of area 2π·100 within 1e-6 relative. 2. A cylinder seen side-on splits into two half-cylinders; with `split_body` the body splits into two solids of equal volume within 1e-9. 3. A B-spline face split matches the sampled silhouette within 1e-4 mm. |
 | SOL-23 | Pattern on path (spacing/extent, start, orientation), face pattern (boss/pocket on a planar support), adjust compute type | SOL-08, CON-03 | P0 | Done | 1. 8 instances along a spline path with path-direction orientation: instance frames within 1e-9 of `CurveEval` frames. 2. A face pattern of a boss (6 faces) on a plate gives the analytic volume; a pocket the same. 3. Adjust compute of a to-object extrude seed across a sloped target gives per-instance heights matching the reference within 1e-6. |
 | SOL-24 | Component operations: "New component" body op (`new_component`, S11 request), component pattern and mirror (occurrences), cross-component participants | SOL-08, ASM-02 | P0 | Done | 1. Extrude with "New component" creates one component and one body in one undo entry. 2. A circular pattern of an occurrence creates 6 occurrences with the right transforms; mirror creates a mirrored occurrence. 3. A cut whose participant is in a sub-component (assembly context) works and is undone in one step. |
-| SOL-25 | Thread feature on cylindrical faces (cosmetic/modeled, full length or length+offset, handedness), shared geometry with tapped holes; ISO metric + UNC/UNF tables (BSP/NPT only on request; QUESTIONS #54); per-feature `clearance` (QUESTIONS #53) | SOL-12 | P1 | Todo | 1. ISO M3, M6, M10, M20 external modeled threads on cylinders: crest pitch within 1e-6 mm and diameters within 1e-4 mm of ISO 68-1 (BREP-11 checks reused). 2. A thread size is inferred from the face diameter (Ø6 → M6×1). 3. ¼-20 UNC and ¼-28 UNF pass the same checks. 4. `clearance` on a modeled thread shifts diameters by the given radial amount. |
+| SOL-25 | Thread feature on cylindrical faces (cosmetic/modeled, full length or length+offset, handedness), shared geometry with tapped holes; ISO metric + UNC/UNF tables (BSP/NPT only on request; QUESTIONS #54); per-feature `clearance` (QUESTIONS #53) | SOL-12 | P1 | Review | 1. ISO M3, M6, M10, M20 external modeled threads on cylinders: crest pitch within 1e-6 mm and diameters within 1e-4 mm of ISO 68-1 (BREP-11 checks reused). 2. A thread size is inferred from the face diameter (Ø6 → M6×1). 3. ¼-20 UNC and ¼-28 UNF pass the same checks. 4. `clearance` on a modeled thread shifts diameters by the given radial amount. |
 | SOL-26 | Emboss / deboss of profiles and text on planar faces (project) and on cylindrical and conical faces (wrap by unrolling) | SOL-02, SK-10 | P1 | Done | 1. Text "AgB" embossed 1 mm on a plane: volume = text area × 1 within 1e-6. 2. A 10 mm square wrapped on a cylinder r 20 and debossed 1 mm: volume within 1e-4 relative of the analytic value. 3. Editing the depth keeps glyph lateral names. 4. A freeform target face fails with `NotYet { what: "emboss on freeform faces" }`. |
 | SOL-27 | Surface repair tools (QUESTIONS #1, P1): patch (planar and N-sided, R-S04-9), stitch (sew to a solid when closed), unstitch, reverse normal | SOL-01, BREP-10 | P1 | Done | 1. Stitching the 6 faces of an imported cube with 1e-4 mm gaps gives a valid solid with volume within 1e-6. 2. A planar patch closes a hole in a sheet; an N-sided G1 patch on a 4-sided curved gap is valid with boundary G1 deviation ≤ 0.5°. 3. Unstitch then stitch round-trips volume and face count. 4. Reverse normal flips the chosen faces (face orientation test). |
 | SOL-28 | Ruled, extend, trim, untrim surfaces | SOL-27 | P2 | Todo | Refine before Phase 5 (needs S02 requests for `BRepLib::ExtendFace` and ruled surfaces between edges). |
@@ -2806,6 +2816,94 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
 - Overlapping holes go through `fuse_group` (with unify) before the cut; touching hole tools are
   only detected by box overlap.
 
+### 2026-12-02 - SOL-25 thread feature, UNC/UNF tables (lane A)
+**Landed.**
+- `amg_features::solid::standards`: the Unified tables `data/threads/{unc,unf}.toml` (ASME B1.1,
+  25 UNC sizes #1-64 … 2-4.5, 24 UNF sizes #0-80 … 1 1/2-12; designations `"1/4-20 UNC"`). They hold
+  the published inch values (nominal, threads per inch, 75 % tap drill, close / normal / loose
+  clearance holes, ASME B18.3 counterbores); the code converts to mm and derives `D1`/`D2` from
+  `iso68_derived` (same 60° basic form) and `d3` from the UNR root (`unr_minor`, d − 11/8 H), so
+  nothing derived is rounded. Clearance holes follow ASME B18.2.8 by rule (d + 1/64, 1/32, 3/64 in
+  up to 3/8 in, else + 1/32, 1/16, 3/32 in), stated in the file header. New: `ThreadStandard::{ALL,
+  is_unified, classes, default_class}`, `ThreadSize::find`, `EXTERNAL_CLASSES`,
+  `UNIFIED_{INTERNAL,EXTERNAL}_CLASSES`, `MM_PER_INCH`, `infer`, `INFER_REL`. Pipe threads
+  (BSP/NPT) not added (QUESTIONS #54).
+- `solid.thread` (`solid/thread/{mod,build,dialog}.rs`, kind v1, tool and dialog registrations),
+  the Interfaces' `Thread` plus `standard` and `flip` (Interface changes below):
+  - **Faces.** Any cylindrical face; its side comes from the face normal against the radial
+    direction: a rod gets an external thread, a hole an internal one. Several faces are one
+    feature; each face's thread cuts only its own body.
+  - **Size.** `None` = `standards::infer` from the face (in `standard`, or every table in the order
+    ISO coarse, UNC, ISO fine, UNF; a coarse series wins a tie): a rod by its nominal diameter, a
+    hole when it lies between D1 and D2 (tap-drill holes fit), else by the nearer of D1 and the tap
+    drill; nothing within 10 % → error "choose a size". The class defaults by side (6g / 6H,
+    2A / 2B).
+  - **Ends.** The thread starts at a free end (classify probes a quarter pitch past each end: a
+    rod's tip, a hole's entry), else at the face's upper end along its axis; `flip` takes the
+    other end. A free end is `Through` (the groove runs out); a closed end (a shoulder, a blind
+    bottom) or an offset makes it `Blind`, and at a closed face end the groove stops half a pitch
+    short so nothing beyond the face is cut. Length + offset run from the start end; a length past
+    the face is clamped with a warning.
+  - **Geometry.** BREP-11's `thread_tool` (the same helper tapped holes use), cut with
+    `apply_body_op` per body. When the face is not at the blank diameter (a rod larger than the
+    major diameter, a hole smaller than D1, or any clearance), a revolved "blank" tool (a ring for a
+    rod, a cylinder for a hole) is fused with the groove first, so the crests are the standard's;
+    a larger hole / thinner rod keeps its own diameter (truncated crests, as a real tap gives).
+  - **Clearance** (QUESTIONS #53): `ThreadSpec::offset` = +c internal, −c external.
+  - **Cosmetic** (default): no geometry; `cosmetic_threads` now also lists every face of a
+    cosmetic `solid.thread` that resolves in the evaluated design (size inferred if unset; length
+    = the face's extent or the clamped length).
+  - **Names:** `Thread#k` (groove profile edge k, caps 4/5) and `ThreadBlank#k`, from
+    `Selection(key)` of the face.
+- Dialog (Fusion's Thread): Faces, Modeled, Full length, Length / Offset / Start at other end
+  (partial only), Thread type (Any (from diameter) / ISO Metric coarse / fine / UNC / UNF), Size
+  per type with "From diameter" first, Class (ISO or Unified, "Default" first), Direction (Right /
+  Left hand), Print clearance. Command in Solid ▸ Create after Hole; pictogram `solid-thread`.
+- Hole dialog: Thread type also offers UNC / UNF (`size_unc`, `size_unf`, `class_unified`
+  2B/1B/3B); tapped and clearance holes use the Unified rows unchanged.
+
+**Measured** (dev profile = optimized + debuginfo, this machine shared with another worker):
+- Done-when 1 (`dw1_…`): modeled external threads on rods, size given, BREP-11's section checks:
+
+  | Size | crests | worst pitch error | major error | minor error | recompute |
+  |---|---|---|---|---|---|
+  | M3 × 6 | 12 | 2.2e-15 mm | 2.2e-6 | 1.0e-6 | 0.53 s |
+  | M6 × 10 | 10 | 1.8e-15 | 1.2e-6 | 1.0e-6 | 0.53 s |
+  | M10 × 12 | 8 | 8.9e-16 | 1.7e-6 | 3.0e-7 | 0.45 s |
+  | M20 × 20 | 8 | 3.6e-15 | 2.3e-6 | 6.2e-7 | 0.44 s |
+
+  All valid (`BRepCheck`); goldens `tests/golden/solid/sol25_m{3,6,10,20}_ext.toml` (rel 1e-6).
+- Done-when 2 (`dw2_…`): a cosmetic thread on a Ø6 rod is listed as `M6x1` class `6g` over 20 mm
+  (no geometry change); modeled with `size: None` it measures as M6 × 1 (same numbers as above,
+  golden `sol25_m6_inferred`); Ø6.35 → `1/4-20 UNC` (2A). Unit tests: Ø5 / Ø4.917 holes → M6,
+  Ø8.5 hole → M10, Ø20 → M20, Ø500 → none.
+- Done-when 3: ¼-20 UNC (inferred) 8 crests, pitch error 1.3e-15, major 1.2e-6, minor 1.2e-6,
+  0.41 s; ¼-28 UNF 11 crests, 2.1e-15, 1.3e-6, 1.1e-6, 0.57 s; goldens `sol25_un{c,f}_1_4_*`.
+  Table tests: every row against the ASME B1.1 size list (numbered sizes 0.060 + 0.013 N in),
+  D1/D2/d3 recomputed, tap drill in (D1, D2), close < normal < loose clearances above d.
+- Done-when 4 (`dw4_…`): external M6 with clearance 0.2: major Ø 5.6000025 (6 − 0.4), minor
+  4.5174673 (D1 − 0.4), crest pitch still exact; internal M6 in a Ø4.9 through hole (720 ray
+  casts at mid-depth): c = 0 → minor 4.9174682 / major 6.0000000; c = 0.2 → 5.3174682 / 6.4000000
+  (exactly + 0.4); 1.3–1.5 s per modeled internal M6 × 20 (blank fuse + cut). Golden
+  `sol25_m6_int_in_4_9_hole`.
+- Also: length 8 + offset 2 from the free end (and flipped) leaves the rod Ø6 outside the range;
+  left-hand crest shift +x → +y is 0.7500000 P (right 0.2500000 P); a rod on a disk stops before
+  the shoulder (disk uncut, golden `sol25_m6_ext_to_shoulder`); two rods in one feature (M6 and
+  M5 inferred); a planar face and a Ø200 rod fail with clear messages.
+- UI: see the kittest numbers in the handoff report (`amg-ui/tests/solid_thread.rs`).
+
+**Deviations / leftovers.**
+- `Thread` gains `standard` and `flip` (additive, serde default).
+- No "cylindrical face" selection filter yet (`EntityFilter::FACE`; a planar face fails in
+  compute with "select cylindrical faces").
+- No manipulators (a length arrow needs the axis the compute picks).
+- The class does not change geometry (basic profile, as for holes); "Default" class is stored as
+  the external default when a size is picked in the dialog.
+- Modeled threads cost BREP-11's time (~0.5 s per M6 × 10 external; 1.3–1.5 s internal with a
+  blank); BREP-21 is the fast path. Previews and commits run as jobs with the busy feedback.
+- Rod ends with chamfers count as free; a thread is not trimmed to a chamfer (the groove runs out
+  through it).
+
 ## Interface changes
 
 ### 2026-11-30: UI-26 (lane D, S11) - additive change in `amg_features::dialog`
@@ -2874,3 +2972,17 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
     as `feature_dialog::option_icon(kind, field, option)` (`opt-<kind>-<field>-<option>`).
   - UI-24: pictogram `solid-hole` (`gen_cmd_icons.py`, `assets/icons/cmd/solid-hole.svg`,
     `icons::cmd::SOLID_HOLE` in `FEATURE_SET`).
+
+### 2026-12-02: SOL-25 (lane A) - thread feature, UNC/UNF
+- New public items in `amg_features::solid` (S04-owned): `thread::{Thread, FaceAxis, face_axis,
+  thread_faces}` (`Thread` re-exported from `solid`), `Thread::{new, modeled}`; `Thread` has
+  `standard: Option<ThreadStandard>` and `flip: bool` beyond the Interfaces (serde default).
+  `standards::{infer, unr_minor, INFER_REL, MM_PER_INCH, EXTERNAL_CLASSES,
+  UNIFIED_INTERNAL_CLASSES, UNIFIED_EXTERNAL_CLASSES}`, `ThreadStandard::{ALL, is_unified,
+  classes, default_class}`, `ThreadSize::find`. `rows(Unc | Unf)` is no longer empty.
+  `cosmetic_threads` also lists cosmetic `solid.thread` faces. Kind `solid.thread` (v1), tool and
+  dialog registrations. Hole dialog gains the fields `size_unc`, `size_unf`, `class_unified`.
+  No `amg-brep`, `amg-doc` or dependency change.
+- S11 / lane D (`amg-ui` framework, additive): UI-24 pictogram `solid-thread`
+  (`gen_cmd_icons.py`, `assets/icons/cmd/solid-thread.svg`, `icons::cmd::SOLID_THREAD` in
+  `FEATURE_SET`).

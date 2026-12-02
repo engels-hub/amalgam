@@ -20,7 +20,9 @@ use crate::solid::extent::Extent;
 use crate::solid::extrude::dialog::{
     choice, expr, is, not, one_ref, take_choice, take_expr, target_filter,
 };
-use crate::solid::standards::{self, INTERNAL_CLASSES, ThreadSize, ThreadStandard};
+use crate::solid::standards::{
+    self, INTERNAL_CLASSES, ThreadSize, ThreadStandard, UNIFIED_INTERNAL_CLASSES,
+};
 
 const PLACEMENT: &str = "placement";
 const POINTS: &str = "points";
@@ -48,7 +50,10 @@ const DIAMETER: &str = "diameter";
 const THREAD_TYPE: &str = "thread_type";
 const SIZE: &str = "size";
 const SIZE_FINE: &str = "size_fine";
+const SIZE_UNC: &str = "size_unc";
+const SIZE_UNF: &str = "size_unf";
 const CLASS: &str = "class";
+const CLASS_UNIFIED: &str = "class_unified";
 const FIT: &str = "fit";
 const MODELED: &str = "modeled";
 const FULL: &str = "full_thread";
@@ -60,6 +65,8 @@ const DEFAULT_DIAMETER: &str = "5 mm";
 const DEFAULT_DEPTH: &str = "10 mm";
 const DEFAULT_SIZE: &str = "M6x1";
 const DEFAULT_FINE: &str = "M8x1";
+const DEFAULT_UNC: &str = "1/4-20 UNC";
+const DEFAULT_UNF: &str = "1/4-28 UNF";
 const ZERO_MM: &str = "0 mm";
 
 // ---- option icons (24x24 sections, the UI-24 style: result filled at 35 %) ---------------------
@@ -163,10 +170,22 @@ const TAPS: [(&str, &str, &[u8]); 4] = [
 ];
 const DRILLS: [(&str, &str, &[u8]); 2] =
     [("flat", "Flat", ICON_FLAT), ("angle", "Angle", ICON_ANGLE)];
-const THREAD_TYPES: [(&str, ThreadStandard); 2] = [
+const THREAD_TYPES: [(&str, ThreadStandard); 4] = [
     ("coarse", ThreadStandard::IsoMetricCoarse),
     ("fine", ThreadStandard::IsoMetricFine),
+    ("unc", ThreadStandard::Unc),
+    ("unf", ThreadStandard::Unf),
 ];
+
+/// The size field and default size of a thread type.
+fn size_field(std: ThreadStandard) -> (&'static str, &'static str) {
+    match std {
+        ThreadStandard::IsoMetricCoarse => (SIZE, DEFAULT_SIZE),
+        ThreadStandard::IsoMetricFine => (SIZE_FINE, DEFAULT_FINE),
+        ThreadStandard::Unc => (SIZE_UNC, DEFAULT_UNC),
+        ThreadStandard::Unf => (SIZE_UNF, DEFAULT_UNF),
+    }
+}
 const FITS: [(&str, Fit, &str); 3] = [
     ("close", Fit::Close, "Close (fine)"),
     ("normal", Fit::Normal, "Normal (medium)"),
@@ -302,8 +321,9 @@ fn fields() -> Vec<FieldSpec> {
     }
     let mut tap = icon_row(TAP, "Hole tap type", &TAPS);
     tap.tooltip = Some(
-        "Simple: a typed diameter. Clearance: the ISO 273 hole for a screw. Tapped: an ISO \
-         metric thread (cosmetic, or modeled). Taper tapped: a 1:16 tapered thread (cosmetic)."
+        "Simple: a typed diameter. Clearance: the clearance hole for a screw (ISO 273, or \
+         ASME B18.2.8 for UNC/UNF). Tapped: an ISO metric or Unified thread (cosmetic, or \
+         modeled). Taper tapped: a 1:16 tapered thread (cosmetic)."
             .into(),
     );
     v.push(tap);
@@ -335,9 +355,18 @@ fn fields() -> Vec<FieldSpec> {
         "Fine size",
         &sizes(ThreadStandard::IsoMetricFine),
     );
-    fine.visible_if = Some(all(vec![threaded, is(THREAD_TYPE, "fine")]));
+    fine.visible_if = Some(all(vec![threaded.clone(), is(THREAD_TYPE, "fine")]));
     v.push(fine);
+    for (key, label, std, id) in [
+        (SIZE_UNC, "UNC size", ThreadStandard::Unc, "unc"),
+        (SIZE_UNF, "UNF size", ThreadStandard::Unf, "unf"),
+    ] {
+        let mut s = choice(key, label, &sizes(std));
+        s.visible_if = Some(all(vec![threaded.clone(), is(THREAD_TYPE, id)]));
+        v.push(s);
+    }
     let tapped_or_taper = any(vec![is(TAP, "tapped"), is(TAP, "taper")]);
+    let unified = any(vec![is(THREAD_TYPE, "unc"), is(THREAD_TYPE, "unf")]);
     let mut class = choice(
         CLASS,
         "Class",
@@ -346,8 +375,18 @@ fn fields() -> Vec<FieldSpec> {
             .map(|c| (*c, *c))
             .collect::<Vec<_>>(),
     );
-    class.visible_if = Some(tapped_or_taper);
+    class.visible_if = Some(all(vec![tapped_or_taper.clone(), not(unified.clone())]));
     v.push(class);
+    let mut class_u = choice(
+        CLASS_UNIFIED,
+        "Unified class",
+        &UNIFIED_INTERNAL_CLASSES
+            .iter()
+            .map(|c| (*c, *c))
+            .collect::<Vec<_>>(),
+    );
+    class_u.visible_if = Some(all(vec![tapped_or_taper, unified]));
+    v.push(class_u);
     let mut fit = choice(
         FIT,
         "Fit",
@@ -425,22 +464,22 @@ fn size_id(std: ThreadStandard, designation: &str) -> &'static str {
     standards::rows(std)
         .iter()
         .find(|r| r.designation == designation)
-        .map_or(
-            if std == ThreadStandard::IsoMetricFine {
-                DEFAULT_FINE
-            } else {
-                DEFAULT_SIZE
-            },
-            |r| r.designation,
-        )
+        .map_or(size_field(std).1, |r| r.designation)
 }
 
-fn class_id(class: &str) -> &'static str {
-    INTERNAL_CLASSES
+/// The class field and choice id of `class` (the default class when unknown).
+fn class_id(std: ThreadStandard, class: &str) -> (&'static str, &'static str) {
+    let (key, list, default): (_, &[&'static str], _) = if std.is_unified() {
+        (CLASS_UNIFIED, &UNIFIED_INTERNAL_CLASSES, "2B")
+    } else {
+        (CLASS, &INTERNAL_CLASSES, "6H")
+    };
+    let id = list
         .iter()
         .find(|c| **c == class)
         .copied()
-        .unwrap_or("6H")
+        .unwrap_or(default);
+    (key, id)
 }
 
 #[allow(clippy::too_many_lines, reason = "one block per dialog field")]
@@ -546,23 +585,28 @@ fn values_of(h: &Hole, design: &Design) -> FieldValues {
         .with(THREAD_TYPE, FieldValue::Choice("coarse"))
         .with(SIZE, FieldValue::Choice(DEFAULT_SIZE))
         .with(SIZE_FINE, FieldValue::Choice(DEFAULT_FINE))
+        .with(SIZE_UNC, FieldValue::Choice(DEFAULT_UNC))
+        .with(SIZE_UNF, FieldValue::Choice(DEFAULT_UNF))
         .with(CLASS, FieldValue::Choice("6H"))
+        .with(CLASS_UNIFIED, FieldValue::Choice("2B"))
         .with(FIT, FieldValue::Choice("normal"))
         .with(MODELED, FieldValue::Bool(false))
         .with(FULL, FieldValue::Bool(true))
         .with(TAP_DEPTH, FieldValue::expr(DEFAULT_DEPTH));
     if let Some(size) = h.tap.size() {
-        let (tt, key) = match size.standard {
-            ThreadStandard::IsoMetricFine => ("fine", SIZE_FINE),
-            _ => ("coarse", SIZE),
-        };
+        let tt = THREAD_TYPES
+            .iter()
+            .find(|(_, s)| *s == size.standard)
+            .map_or("coarse", |(id, _)| id);
+        let (key, _) = size_field(size.standard);
+        let (class_key, class) = class_id(size.standard, &size.class);
         v = v
             .with(THREAD_TYPE, FieldValue::Choice(tt))
             .with(
                 key,
                 FieldValue::Choice(size_id(size.standard, &size.designation)),
             )
-            .with(CLASS, FieldValue::Choice(class_id(&size.class)));
+            .with(class_key, FieldValue::Choice(class));
     }
     let tap = match &h.tap {
         TapType::Simple { diameter } => {
@@ -730,14 +774,21 @@ fn placement(v: &FieldValues, errs: &mut FieldErrors) -> Option<HolePlacement> {
 }
 
 fn thread_size(v: &FieldValues, errs: &mut FieldErrors) -> ThreadSize {
-    let (std, key, default) = match take_choice(v, THREAD_TYPE, "coarse", errs) {
-        "fine" => (ThreadStandard::IsoMetricFine, SIZE_FINE, DEFAULT_FINE),
-        _ => (ThreadStandard::IsoMetricCoarse, SIZE, DEFAULT_SIZE),
+    let tt = take_choice(v, THREAD_TYPE, "coarse", errs);
+    let std = THREAD_TYPES
+        .iter()
+        .find(|(id, _)| *id == tt)
+        .map_or(ThreadStandard::IsoMetricCoarse, |(_, s)| *s);
+    let (key, default) = size_field(std);
+    let (class_key, class_default) = if std.is_unified() {
+        (CLASS_UNIFIED, "2B")
+    } else {
+        (CLASS, "6H")
     };
     ThreadSize {
         standard: std,
         designation: take_choice(v, key, default, errs).to_owned(),
-        class: take_choice(v, CLASS, "6H", errs).to_owned(),
+        class: take_choice(v, class_key, class_default, errs).to_owned(),
     }
 }
 

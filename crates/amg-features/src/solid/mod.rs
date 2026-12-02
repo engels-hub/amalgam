@@ -59,6 +59,7 @@ pub mod split;
 pub mod standards;
 pub mod surface;
 pub mod sweep;
+pub mod thread;
 pub mod transform;
 
 pub use boundary_fill::{BoundaryFill, CellRef};
@@ -98,6 +99,7 @@ pub use split::{SplitBody, SplitFace, SplitFaceTool};
 pub use standards::ThreadSize;
 pub use surface::{Patch, PatchContinuity, ReverseNormal, Stitch, Unstitch};
 pub use sweep::{RailScaling, Sweep, SweepMode, SweepOrientation};
+pub use thread::Thread;
 pub use transform::{Scale, ScaleKind};
 
 /// Forces this module's feature, tool and dialog registrations to be linked.
