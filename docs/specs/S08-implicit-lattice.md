@@ -1825,3 +1825,10 @@ None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-1
   ≥ 2; values at the corners, x fastest). GEN-07 passes `GridKind::Distance` with distances
   in mm. Additive: `bake_mesh`, `with_baked_meshes`, `Node::Grid`, `GridKind`, accessors,
   `Tape::grids`, `OpCode::Grid`, `AMGI` tag 8. No other lane's code changed.
+
+### 2026-12-02: from IO-20 (lane G; test change in `amg-features/tests/implicit_lattice.rs`)
+- `io.import_brep` now names imported bodies by index (S12 IO-20, QUESTIONS #106 option a), so
+  the IMP-15 test-only feature `NameFaces` (`test.imp15_name_faces`) is removed:
+  `lattice_open_faces_and_solid_regions_on_a_step_part` picks the open face and the solid-region
+  face straight on the `io.import_brep` body of `filleted_box.step`. No change in
+  `amg-features::implicit` or `amg-implicit`; the IMP-15 leftover (1) is done.

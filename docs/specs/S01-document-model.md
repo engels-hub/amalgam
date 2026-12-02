@@ -2277,3 +2277,20 @@ Small changes in `recompute.rs`; no change to `Dependency`, `design.json` or `EN
 - Designs without blob-carrying records behave exactly as before (all DOC-14 recovery tests
   unchanged). New test `crates/amg-doc/tests/recovery_blobs.rs`. `amg-ui` hands every document
   blob to its session (`DocTab::add_blob`).
+
+### 2026-12-02 - IO-20 (lane G, S12 imported-body naming) - additive, `amg_doc::Feature`
+- New defaulted trait method `Feature::output_revision(&self) -> u32` (default 0): the revision
+  of what `compute` makes from unchanged data, folded into the cache key only (never stored).
+  `node_key` hashes it (tag `0xfa`) only when it is non-zero, so every existing key keeps its
+  layout and value; a non-zero revision also changes the keys of the features that read the
+  feature's bodies.
+- Why: `io.import_brep` now names its bodies (`BodyNaming::for_import`). A document saved by an
+  older build with its geometry cache (DOC-14) would otherwise reopen with the cached, unnamed
+  import outputs under the same key, so the imported faces stayed unpickable until the import
+  was edited. `ImportBrepFeature` returns 1, so those entries miss once and the import
+  computes with names on the first recompute after open. Use it the same way whenever a newer
+  build computes a different output from the same feature data and a feature `v` bump (which
+  changes stored files) is not wanted.
+- No other code in `amg-doc` changed. Test: `crates/amg-doc/tests/output_revision.rs` (an older
+  build's saved cache is used by that build and recomputed by the newer one; revision 0 hashes
+  nothing).

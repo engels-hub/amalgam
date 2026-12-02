@@ -730,45 +730,6 @@ fn lattice_on_a_corpus_mesh() {
 
 // ----------------------------------------------------------------------------- corpus STEP
 
-/// Names the faces of an imported solid by B-rep face index (`BodyNaming::for_import`, design
-/// note §4.6): what `io.import_brep` would do. Its bodies carry no naming yet, so faces of
-/// imported solids cannot be referenced (an S12 leftover, see the IMP-15 refinement log).
-#[cfg(feature = "occt")]
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct NameFaces {
-    body: BodyId,
-}
-
-#[cfg(feature = "occt")]
-impl Feature for NameFaces {
-    fn inputs(&self) -> Vec<Dependency> {
-        vec![Dependency::Body(self.body)]
-    }
-
-    fn compute(&self, ctx: &mut RecomputeCtx<'_>) -> Result<FeatureOutput, FeatureError> {
-        let geom = ctx.body(self.body)?.clone();
-        let shape = match &geom {
-            BodyGeom::Solid(s) => s.brep().expect("a B-rep solid").clone(),
-            other => panic!("{other:?}"),
-        };
-        let naming = BodyNaming::for_import(ctx.feature_id(), &shape)
-            .map_err(|e| FeatureError::Kernel(e.to_string()))?;
-        Ok(FeatureOutput {
-            bodies: vec![BodyChange {
-                id: self.body,
-                change: BodyChangeKind::Modified {
-                    geom,
-                    naming: Some(naming),
-                },
-            }],
-            ..FeatureOutput::default()
-        })
-    }
-}
-
-#[cfg(feature = "occt")]
-amg_doc::register_feature!(NameFaces, "test.imp15_name_faces", version = 1);
-
 /// `filleted_box.step` imported through `io.import_brep` into a new document: (document, the
 /// import feature, the solid body, its BREP-08 tessellation with one group per B-rep face).
 #[cfg(feature = "occt")]
@@ -874,17 +835,15 @@ fn lattice_on_a_corpus_step_part() {
     check_undo_parametric_serialise(&mut fx, lat, b, tm, other, &new_cell, "step_part");
 }
 
-/// The same STEP part with its faces named: the top face open, the -X face kept solid; the
-/// sampled open-face / skin / region checks on B-rep face picks.
+/// The same STEP part, its faces picked straight on the `io.import_brep` body (named by
+/// index, S12 IO-20): the top face open, the -X face kept solid; the sampled open-face / skin /
+/// region checks on B-rep face picks.
 #[cfg(feature = "occt")]
 #[test]
 fn lattice_open_faces_and_solid_regions_on_a_step_part() {
     let Some((mut fx, _, b, m)) = import_step_part() else {
         return;
     };
-    let named = fx.add(NameFaces { body: b });
-    fx.recompute();
-    assert_eq!(fx.health(named), Health::Ok);
     let bb = m.aabb();
     let stats = group_stats(&m);
     let largest = |pick: &dyn Fn(Vec3, f64) -> bool| {

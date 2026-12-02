@@ -103,6 +103,15 @@ pub trait Feature: FeatureMeta + Send + Sync + fmt::Debug + Any {
         Vec::new()
     }
 
+    /// Revision of what [`compute`](Feature::compute) makes from unchanged data, folded into
+    /// the cache key only (never stored). A feature kind bumps it when a newer build computes a
+    /// different output from the same data (S12 IO-20: imported bodies gained their naming),
+    /// so outputs cached by an older build, also those in a saved file's `cache/`, are computed
+    /// again. The default 0 adds nothing to the key, so every other key keeps its layout.
+    fn output_revision(&self) -> u32 {
+        0
+    }
+
     /// Checks field values (finite, in range). Called before a feature enters a design and
     /// when a design is loaded, so an invalid feature is never stored.
     fn validate(&self) -> Result<(), FeatureError> {

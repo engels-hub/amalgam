@@ -13,7 +13,8 @@
 //!   [`ExportRefinement`] preset through a [`TessCache`] (IO-09; needs the `occt` feature);
 //!   [`scene_from_document_with_report`] also returns the [`DeviationReport`].
 //! - STEP (IO-06): [`ImportBrepFeature`] (`io.import_brep` v1) holds imported B-rep parts as
-//!   baked shapes; [`import_brep_commands`] maps an `amg_io::brep::BrepImport` to components
+//!   baked shapes, named by face index so their faces, edges and vertices can be referenced
+//!   (IO-20); [`import_brep_commands`] maps an `amg_io::brep::BrepImport` to components
 //!   and occurrences (ASM-01) or plain bodies, applied as one undo entry by
 //!   [`BrepImportPlan::apply`]; [`brep_scene_from_document`] maps the component tree back for
 //!   `amg_io::brep::export_step`.
@@ -31,8 +32,8 @@ mod import;
 mod tessellate;
 
 pub use brep::{
-    BrepFaceColors, BrepImportOutcome, BrepImportPlan, IMPORT_BREP_KIND, ImportBrepFeature,
-    brep_scene_from_document, import_brep_commands,
+    BrepFaceColors, BrepImportOutcome, BrepImportPlan, IMPORT_BREP_KIND,
+    IMPORT_BREP_OUTPUT_REVISION, ImportBrepFeature, brep_scene_from_document, import_brep_commands,
 };
 pub use export::{
     BodyDeviation, DeviationReport, ExportPrep, ExportRefinement, ExportSelection,
