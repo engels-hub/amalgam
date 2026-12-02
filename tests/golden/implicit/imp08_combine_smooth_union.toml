@@ -1,0 +1,28 @@
+# Golden metrics for implicit/imp08_combine_smooth_union. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 8141.746667430126
+area = 2227.0168312356664
+vertices = 1043
+triangles = 2082
+boundary_edges = 0
+non_manifold_edges = 0
+euler = 2
+
+[metrics.bbox]
+min = [
+    -9.998743597361077,
+    -10.012848637895106,
+    -10.001756657093962,
+]
+max = [
+    25.99876803771657,
+    10.023664834152317,
+    10.005507942871885,
+]

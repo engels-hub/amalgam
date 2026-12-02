@@ -1,0 +1,28 @@
+# Golden metrics for implicit/imp08_shell_distance_torus. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 3244.7757194767714
+area = 5166.632547914314
+vertices = 1505
+triangles = 3010
+boundary_edges = 0
+non_manifold_edges = 0
+euler = 0
+
+[metrics.bbox]
+min = [
+    -19.993972508488525,
+    -19.993972508488532,
+    -5.033220492657397,
+]
+max = [
+    19.98743666150291,
+    19.98743666150292,
+    5.02504901705392,
+]

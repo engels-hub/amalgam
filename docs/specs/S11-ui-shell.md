@@ -4016,3 +4016,11 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
   picks a quality (the default follows the Graphics page, Normal).
 - `amg-app`: `--theme` is optional; `prefs.toml` is read at start-up (backend, MSAA, recovery
   interval).
+
+### 2026-12-02: from IMP-08 (lane C; `amg-ui` framework, five lines, additive)
+- Five UI-24 pictograms in `icons::cmd::FEATURE_SET` for the implicit modeling commands (UI-05
+  generic dialogs in Design > Solid > Modify, dropdown): `IMPLICIT_COMBINE`,
+  `IMPLICIT_FROM_BODY`, `IMPLICIT_OFFSET`, `IMPLICIT_SHELL`, `IMPLICIT_TO_MESH`, assets
+  `assets/icons/cmd/implicit-{combine,from-body,offset,shell,to-mesh}.svg` (24 px mono,
+  `currentColor`, filled result at 0.35, dashed ghost). No other framework change: the dialogs
+  use the existing preview driver, busy gate and status-bar activity indicator.

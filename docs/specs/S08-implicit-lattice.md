@@ -550,6 +550,30 @@ pub fn mesh_for_export(g: &Arc<SdfGraph>, q: ExportQuality, ctx: &JobCtx) -> Res
 //   pub fn emit_created(ctx, slot: u32, graph: SdfGraph, out: &mut FeatureOutput);
 //   impl From<ImplicitFeatureError> for FeatureError; impl amg_core::Diagnostic for ImplicitFeatureError
 //   amg_implicit: impl Default for SdfGraph (the empty solid; the legacy `stub:implicit` placeholder)
+// IMP-08 as built (amg_features::implicit; all registered, version 1, with UI-05 dialogs in
+// Design > Solid > Modify):
+//   (every single body field below is Option<BodyId>: None while unpicked)
+//   pub struct ImplicitFromBodyFeature { pub body, pub band: Option<Expr> /* None = auto_band */, pub output }
+//   pub struct ImplicitCombineFeature { pub target, pub tools, pub op: BoolOp, pub blend: Expr, pub keep_tools }
+//       // operands left to right; result replaces the target; tools deleted unless keep_tools
+//   pub struct ImplicitShellFeature { pub body, pub thickness: ThicknessParam, pub side: ShellSide, pub output }
+//   pub struct ImplicitOffsetFeature { pub body, pub distance: ThicknessParam, pub output }
+//   pub struct ImplicitToMeshFeature { pub body, pub cell_size: Expr, pub sharp_features: bool,
+//       pub decimate: bool /* serde default true; IMP-08 addition */, pub output }
+//   pub enum ThicknessParam { Uniform(Expr), Graded { field: FieldParam, ramp: RampParams } }
+//       // fn exprs / exprs_mut / inputs; fn scalar(ctx, &mut GraphBuilder, field, domain) -> Result<Scalar, FeatureError>
+//   #[non_exhaustive] pub enum FieldParam { DistanceToBody(BodyId), Expression(String) }
+//       // IMP-15 / IMP-07 add DistanceToFaces, Image, StudyResult
+//   pub struct RampParams { pub input: [Expr; 2], pub output: [Expr; 2], pub curve: RampCurve }   // lengths, mm
+//   pub fn operand_graph(ctx, body, band: Band) -> Result<Operand, FeatureError>;   // implicit as is,
+//       // mesh / solid (BREP-08 tessellation) as one MeshSdf node; Operand { graph, source, notes }
+//   pub enum Band { Auto { min: f64 }, Fixed(f64) }; pub fn auto_band(&Aabb3) -> f64 /* max(diag / 4, 5 mm) */;
+//   pub fn mesh_graph(&Arc<IndexedMesh>, Band, &JobCtx) -> Result<(SdfGraph, Vec<String>), ImplicitFeatureError>;
+//   pub fn mesh_band(&SdfGraph) -> Option<f64>;   // smallest MeshSdf band of a graph
+//   pub fn parse_expression(&str) -> Result<FieldExpr, FeatureError>;   // InvalidValue on "expression"
+//   pub fn check_expression(&str) -> Option<String>; pub fn describe_expr_error(&str, &FieldExprError) -> String;
+//   consts MAX_IMPLICIT_TOOLS (255), MAX_MESH_CELLS (4096 per side), MIN_AUTO_BAND (5 mm)
+//   From<ImplicitFeatureError> for FeatureError: ImplicitError::FieldExpr -> InvalidValue { field: "expression" }
 #[derive(Debug, thiserror::Error)]
 pub enum ImplicitFeatureError {
     #[error(transparent)] Implicit(#[from] amg_implicit::ImplicitError),
@@ -596,7 +620,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 | IMP-06 | Lattices: TPMS (5 kinds × sheet/network), periodic struts (6 built-in cells + custom `UnitCell`), round-cone beams, `BeamGraph` + `from_periodic` clipping, `InBody` node (lattice ∩ body + skin + solid regions, open faces) | IMP-02, IMP-04 | P1 | Done | Network mode at `c = 0` for gyroid, Schwarz P and diamond gives volume fraction 0.5 ± 0.005 (1e6 Monte Carlo samples). Sheet wall thickness measured on the mesh (MESH-11) within ±5 % of target or ±1 cell. Strut lattice volume matches Monte Carlo of the explicit capsule union within 1 %. `from_periodic` on a cell-aligned box gives the analytic beam count, and every kept beam end lies in the region within 1e-4 mm. R2 full pipeline (sample + mesh at 0.2 mm) < 30 s; output watertight and manifold. Golden tests for each cell type. |
 | IMP-16 | Fields and grading: `FieldNode` (distance, `FieldExpr`, projected image, grid), `Ramp`, field-driven `Scalar` in offset/shell/lattice thickness, Lipschitz bounds for fields | IMP-06, IMP-12 | P1 | Done | A gyroid with thickness ramped linearly in z (0.5 → 1.5 mm over 40 mm): measured wall thickness per 5 mm slab within ±5 % of the ramp. Graded strut radii equal the ramp at the beam end nodes exactly. `FieldExpr` table tests (≥ 60 cases, including errors with spans). Image field equals pixel values at pixel centres. Finite-difference test: no field-driven graph exceeds its Lipschitz bound. |
 | IMP-13 | Implicit display and export plumbing: `BodyTessellator` for `BodyGeom::Implicit` in `amg-ui::implicit`, `mesh_for_export` with a (graph hash, cell size) cache | IMP-04, IMP-11, UI-20 | P1 | Done | Implicit bodies show in the viewport at Preview/Normal/Fine quality without blocking the UI (latest-wins). A second `mesh_for_export` call for the same graph and quality returns the cached `Arc` in < 1 ms. An implicit body exported through IO-11 gives a watertight 3MF that the IO-02 reader loads back with the same triangle count. |
-| IMP-08 | Implicit modeling features: `implicit.from_body`, `implicit.combine` (smooth booleans), `implicit.shell` (variable thickness), `implicit.offset`, `implicit.to_mesh`; their generic dialogs | IMP-11, IMP-12, IMP-13, IMP-16, UI-05 | P1 | Todo | Each is a registered feature: undoable, parametric, serialises round-trip, reports health. Smooth union of two r = 10 mm spheres (blend 2 mm) matches a Monte Carlo volume of the analytic field within 0.5 %. A field-driven shell has measured thickness within ±1 cell of the field. `implicit.to_mesh` gives a watertight `BodyGeom::Mesh`. Golden tests for each. Cross-type inputs (QUESTIONS #63, decided): a solid or mesh combined with an implicit body gives an implicit result (the other operand enters as a `MeshSdf`); test: lattice minus a solid cylinder stays `BodyGeom::Implicit`, no mesh is built until `implicit.to_mesh` or export, and the result volume matches a Monte Carlo reference within 1 %. |
+| IMP-08 | Implicit modeling features: `implicit.from_body`, `implicit.combine` (smooth booleans), `implicit.shell` (variable thickness), `implicit.offset`, `implicit.to_mesh`; their generic dialogs | IMP-11, IMP-12, IMP-13, IMP-16, UI-05 | P1 | Review | Each is a registered feature: undoable, parametric, serialises round-trip, reports health. Smooth union of two r = 10 mm spheres (blend 2 mm) matches a Monte Carlo volume of the analytic field within 0.5 %. A field-driven shell has measured thickness within ±1 cell of the field. `implicit.to_mesh` gives a watertight `BodyGeom::Mesh`. Golden tests for each. Cross-type inputs (QUESTIONS #63, decided): a solid or mesh combined with an implicit body gives an implicit result (the other operand enters as a `MeshSdf`); test: lattice minus a solid cylinder stays `BodyGeom::Implicit`, no mesh is built until `implicit.to_mesh` or export, and the result volume matches a Monte Carlo reference within 1 %. |
 | IMP-15 | Volumetric Lattice feature (`implicit.lattice`) on solid/mesh/implicit bodies: cell library, cell size, rotation, uniform/graded thickness, skin with open faces, solid regions, min-feature warning; Lattice dialog in `amg-ui::implicit` with ray-march preview | IMP-06, IMP-16, IMP-08, IMP-05, BREP-08, UI-05 | P1 | Todo | Lattice on a corpus STEP bracket (via BREP-08) and on a corpus mesh: undoable, parametric (cell-size edit recomputes only the lattice and dependents), serialises round-trip. No skin within 1 cell of an open face; solid within `distance` of a solid-region face. A thickness below `min_feature` gives a warning. R3 completes (bake + lattice + mesh) < 45 s, watertight. Golden tests `lattice_*`. |
 | IMP-07 | FEA-driven variation: `FieldParam::StudyResult` (von Mises, displacement, safety factor) via `SampledGrid::from_dense`, out-of-date when the study changes | IMP-16, IMP-15, FEM-06 | P2 | Todo | On the S13 plate-with-hole study, strut radius follows the von Mises ramp: in the top-decile stress region the mean measured radius is ≥ 90 % of the ramp maximum, in the bottom decile ≤ 110 % of the ramp minimum. Re-solving the study marks the lattice out of date, and recompute picks up the new field. |
 | IMP-14 | Stochastic (Voronoi foam) lattice: jittered-grid seeds, own Bowyer–Watson 3D Delaunay (`robust` predicates), Voronoi edges → `BeamGraph::stochastic`, `LatticeCellParam::Stochastic` | IMP-06, IMP-15 | P2 | Todo | Delaunay of 10 k jittered seeds passes the empty-circumsphere check with exact predicates. Same seed gives a bit-identical beam graph. Mean beam length within ±15 % of the target cell size. A 100 mm part at 5 mm mean cell builds its beam graph in < 5 s. Meshed result watertight and manifold. |
@@ -1582,6 +1606,67 @@ Reference cases (generators and data in `amg-implicit` tests and `testdata/`):
 
 ## Interface changes
 None yet (the spec has not reached `Ready`). IMP-05 (2026-12-02) changed `amg-render` (additive `ExternalLayerSource` per-view hook; recorded in S10) and the `amg-ui` framework (`LayerOut::external_source`, `SceneAdapter::set_external_source`, `SceneOp::SetExternalSource`; recorded in S11). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code. IMP-13 (2026-12-02) changed `amg-features::io::export` (recorded in S12) and the `amg-ui` framework (module line, one pictogram; recorded in S11). IMP-16 (2026-12-02) changed no other lane's code (additive `amg-implicit` API only; `ImplicitError` gains a `FieldExpr` variant, which `amg_features::implicit`'s `From<ImplicitFeatureError>` maps to `FeatureError::Kernel` until IMP-08 / IMP-15 map it to an input error).
+
+### 2026-12-02 - IMP-08 Implicit modeling features (lane C)
+- **Landed** in `crates/amg-features/src/implicit/`: `operand.rs` (any body as an implicit
+  operand: implicit as is, mesh or solid (BREP-08 tessellation, `TessQuality::export`) as one
+  `MeshSdf` node over `MeshSpatial` + winding numbers; `Band`, `auto_band`, `mesh_band`),
+  `params.rs` (`ThicknessParam`, `FieldParam`, `RampParams`, `parse_expression`,
+  `describe_expr_error`, `check_expression`), `from_body.rs`, `combine.rs`, `shell.rs`
+  (shell + offset), `to_mesh.rs`, `modeling_dialog.rs` (five UI-05 dialogs, Design > Solid >
+  Modify, orders 91-95: Implicit from Body, Implicit Combine, Implicit Shell, Implicit
+  Offset, Implicit to Mesh); `error.rs` maps `ImplicitError::FieldExpr` to
+  `FeatureError::InvalidValue { field: "expression" }` (the IMP-16 leftover). Signatures under
+  "IMP-08 as built" in Interfaces. Tests: `crates/amg-features/tests/implicit_modeling.rs`
+  (10), unit tests in the modules, `crates/amg-ui/tests/implicit_modeling_dialogs.rs` (5
+  kittests); goldens `tests/golden/implicit/imp08_*.toml` (7). In `amg-ui`: five pictograms
+  `cmd/implicit-{from-body,combine,shell,offset,to-mesh}.svg` (framework, see Interface
+  changes) and a module doc note in `amg_ui::implicit`.
+- **Design.** Every feature accepts implicit, mesh and solid bodies (cross-type, QUESTIONS #63):
+  non-implicit operands become a `MeshSdf` node inside the feature's graph, so the result stays
+  `BodyGeom::Implicit` and no mesh is built until `implicit.to_mesh` or export. The mesh's
+  distance band is `max(diag / 4, 5 mm)`, raised to what the feature needs (combine: 2 blend +
+  1 mm; shell / offset / distance fields: reach + 1 mm); `implicit.from_body` stores an optional
+  fixed band. A shell / offset on an implicit body whose `MeshSdf` band is narrower than its
+  reach is an input error naming the band. `implicit.combine` chains `Bool` nodes left to right
+  (target op tool1 op tool2 ...), replaces the target and consumes the tools unless
+  `keep_tools`. Graded values are `Scalar::Field` through a `Ramp`; formulas are clamped to the
+  feature's domain (`FieldExpr::with_domain`). Dialog field errors: a formula is checked while
+  typing and the error names the 1-based characters (`unknown variable (characters 9-9: "q")`).
+- **Evidence** (debug test build, this machine): smooth union r = 10 + r = 10 at 16 mm, blend 2
+  mm: graph vs analytic `smin` sign mismatches 0 / 4 M points; `to_mesh` volume 8141.7 mm³ vs
+  Monte Carlo 8164.3 ± 4.6 mm³ (4 M samples), 0.28 % (< 0.5 %). Field-driven shell (sphere r 20,
+  inside, 1 -> 3 mm along z, `to_mesh` 0.25 mm undecimated): 98 044 inner-wall vertices, worst
+  |measured - t(field)| 0.0013 mm (0.005 cell; ±1 cell required), mean 0.0006 mm. Lattice (cubic
+  struts, cell 5, d 1.6, box ±10) minus mesh cylinder r 6: stays implicit, mesh cache untouched,
+  MC volume 1073.9 ± 1.4 vs reference 1075.3 ± 1.4 mm³ (0.13 % < 1 %), `to_mesh` 0.25 mm
+  watertight, 0.18 % off; the same with an OCCT solid cylinder under `--features occt`.
+  From body -> to mesh round trip 0.03 %; uniform +2 mm offset 0.03 %; sharp box bbox exact
+  (3.6e-15 mm). Slow steps: from_body of an 81 920-triangle mesh 63 ms; to_mesh of the r 50
+  result at 0.5 mm 1.8 s raw (376 764 tris) / 5.0 s decimated (2 122 tris), in the recompute
+  job; in the app the status-bar "Recompute" spinner shows 158 ms into a 3.5 s commit with the
+  slowest frame 33 ms; dialog previews settle in 0.15-0.9 s with frames <= 25 ms.
+- **Deviations.** (1) `ImplicitToMeshFeature` gains `decimate: bool` (serde default `true`):
+  the MESH-17 decimation to 0.5 cell is too coarse to measure a wall within a cell
+  (decimated round trip 1.4 % off); the dialog shows it as "Reduce triangles". (2)
+  `FieldParam` has only `DistanceToBody` and `Expression` (`#[non_exhaustive]`); faces, image
+  and study-result fields come with IMP-15 / IMP-07. (3) `implicit.combine` always replaces the
+  target (no `output` choice); the tools are kept with `keep_tools`. (4) The raw extraction of
+  a thin graded shell can keep a few self-intersecting triangle pairs (IMP-04 behaviour); the
+  feature reports them as a Warning ("N intersecting triangle pairs remain; use a smaller cell
+  size"), the mesh stays watertight. (5) The to_mesh dialog's preview arrived within the busy
+  grace in the kittest, so its busy feedback is the status-bar recompute spinner on commit.
+  (6) The single-body fields (`body`, combine `target`) are `Option<BodyId>` (`None` while
+  unpicked) so the dialogs build and validate with an empty pick, like solid combine and
+  fillet; `compute` reports "select a body". (7) Command names are "Implicit from Body" and
+  "Implicit to Mesh" (not "Convert ..."), so the S-key search for "Convert Mesh" still finds
+  MESH-13's Convert Mesh first.
+- **Leftovers.** GPU baking of `MeshSdf` operands for the interactive preview (CPU only now);
+  a self-intersection repair option for thin shells; IMP-15 / IMP-07 add the other
+  `FieldParam` variants and their dialog options.
+
+## Interface changes
+None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code. IMP-13 (2026-12-02) changed `amg-features::io::export` (recorded in S12) and the `amg-ui` framework (module line, one pictogram; recorded in S11). IMP-16 (2026-12-02) changed no other lane's code (additive `amg-implicit` API only; `ImplicitError` gains a `FieldExpr` variant, which `amg_features::implicit`'s `From<ImplicitFeatureError>` maps to `FeatureError::Kernel` until IMP-08 / IMP-15 map it to an input error). IMP-08 (2026-12-02) maps it to `FeatureError::InvalidValue { field: "expression" }` and changed the `amg-ui` framework additively: five `FEATURE_SET` entries in `crates/amg-ui/src/icons.rs` (`IMPLICIT_COMBINE`, `IMPLICIT_FROM_BODY`, `IMPLICIT_OFFSET`, `IMPLICIT_SHELL`, `IMPLICIT_TO_MESH`) with their SVGs in `assets/icons/cmd/` (recorded in S11); no other lane's code changed.
 ### 2026-12-01: IMP-11 (lane C; amg-doc, additive, recorded in S01 Interface changes)
 - `amg_doc::stub::SdfGraph` is `pub use amg_implicit::SdfGraph`; `StubBodyCodec` writes implicit
   bodies as `AMGI` (`SdfGraph::write_binary`) and reads them with `read_binary`; the legacy

@@ -12,6 +12,11 @@
 //!
 //! IMP-05: [`preview`] ray-marches implicit bodies into the S10 external layer while they are
 //! edited (dialog previews) or not yet meshed; see [`preview::RayMarchLayer`].
+//! IMP-08: the modeling commands Implicit from Body, Implicit Combine, Implicit Shell,
+//! Implicit Offset and Implicit to Mesh (Design > Solid > Modify) are generic dialogs
+//! registered in `amg_features::implicit`; their pictograms are `cmd/implicit-*.svg` in
+//! [`crate::icons::cmd::FEATURE_SET`]. Their slow steps run in the dialog's preview job (busy
+//! spinner after the grace) and in the recompute job.
 
 use amg_core::{Aabb3, Cancelled, Point3};
 use amg_doc::BodyGeom;
