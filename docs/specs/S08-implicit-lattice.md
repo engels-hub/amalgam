@@ -342,6 +342,33 @@ impl BeamGraph {
                       radius: f64, seed: u64, ctx: &JobCtx) -> ImplicitResult<BeamGraph>;
     pub fn content_hash(&self) -> u64;
 }
+// IMP-06 as built (amg_implicit::lattice; re-exported at the crate root: Beam, BeamGraph,
+// LatticeKind, LatticeNode, Skin, SolidRegion, StrutCell, TpmsKind, TpmsMode, UnitCell):
+// - `Node::Lattice(LatticeNode)` and `Node::InBody { lattice, body, skin, solid_regions }`
+//   exist; `AMGI` node tags 6 and 7, no version change (older files decode unchanged).
+// - `LatticeNode` is #[non_exhaustive] with pub fields `kind, cell, frame, thickness` (no `map`
+//   yet: IMP-09 adds it). Build it with `LatticeNode::tpms(kind, mode, cell, thickness)`,
+//   `::strut(Arc<UnitCell>, cell, diameter)`, `::beams(Arc<BeamGraph>)`, then
+//   `.with_cell(Vec3)` / `.with_frame(Transform)`. Validation: rigid frame, cell > 0 and at
+//   most 16 : 1, sheet / strut thickness > 0 everywhere; beams normalise cell to 1 and
+//   thickness to `Const(0)` (ignored).
+// - TPMS values: `Sheet` `|d̃| − t/2`; `Network` `d̃ − c` with `thickness` = `c` (mm, any
+//   sign; `c = 0` is half the volume for gyroid / Schwarz P / diamond); `NetworkInverse`
+//   `−d̃ − c`. `d̃`: Newton foot distance near the surface for gyroid, Schwarz P, diamond;
+//   first order `f / max(|∇f|, floor)` otherwise and for Neovius, Lidinoid; clamped to
+//   ±1.5 / k_min. `TpmsKind::{ALL, lipschitz()}` (cubic-cell bound; ×(k_max/k_min)²).
+// - Struts: exact distance to the periodic skeleton minus `thickness / 2`; a field-driven
+//   diameter is `skeleton − ramp(field)/2` (IMP-16 replaces it with per-node radii).
+//   `StrutCell::ALL`; `UnitCell::builtin` beam counts: cubic 12, BCC 8, FCC 24, octet 36,
+//   Kelvin 36, diamond 16.
+// - `BeamGraph::{content_hash, len, is_empty}`; `from_periodic` needs a strut lattice with a
+//   constant diameter; consts `lattice::{CLIP_TOLERANCE (1e-4), MIN_BEAM_LENGTH (1e-3),
+//   MAX_BEAMS (5e7)}`. `lattice::round_cone_distance(p, a, b, r_a, r_b)` (the exact kernel).
+// - `InBody`: face groups (open faces, solid regions) need `body` to be a `Node::MeshSdf`
+//   node; group lists are sorted and deduplicated; a group without faces is `InvalidValue`.
+//   Open faces cut the skin by `max(skin, d_closed − d_open)` (Lipschitz 2).
+// - Tape: `OpCode::{Tpms, Strut, Beams, MeshUnsigned}`. Lattice ops run on the CPU only:
+//   `GpuEvaluator::supports` is false, `Backend::Auto` falls back, `Backend::Gpu` errors.
 /// IMP-09: world point → lattice coordinates (cell units). Must be Lipschitz with bound `lipschitz()`.
 pub trait UvwMap: Send + Sync + std::fmt::Debug {
     fn map(&self, p: Point3) -> Vec3;
@@ -470,7 +497,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 | IMP-12 | Sampled grids: `SampledGrid` (bake, `from_dense`, trilinear value + interval), `Grid` node on CPU and GPU, baked `MeshSdf` for GPU use | IMP-02, IMP-03 | P1 | Todo | A baked corpus mesh SDF at cell h differs from the exact `MeshSdf` by ≤ 0.5 h inside the band. Grid interval evaluation is conservative (property test). Baking a 1 M-tri, 100 mm part at 0.25 mm, band 1 mm < 5 s. A graph with a `Grid` node gives the same `sample()` result on GPU and CPU within the IMP-02 tolerance. |
 | IMP-04 | Dual contouring mesher `to_mesh`: one vertex per MC patch, QEF with mass-point bias clamped to cell, edge refinement on the f64 tape, MESH-02 check with MESH-17 fallback, SI relaxation + count (MESH-19), optional MESH-07 decimation | IMP-02, MESH-02, MESH-07, MESH-17, MESH-19 | P1 | Done | Fuzz over 1 000 random CSG graphs (including surfaces through grid points and touching the bounds): output always closed, oriented and manifold; MESH-17 fallback used in ≤ 1 % of cases. Primitive corpus has 0 self-intersections. Sphere and torus: Hausdorff to analytic ≤ 0.1 cell. 20 mm box at 0.5 mm cells: edges and corners within 0.01 mm. Box via `MeshSdf` (from a tessellated cube): corners within 0.02 mm. Golden tests (volume, area, bbox, Hausdorff). Output identical across thread counts. |
 | IMP-05 | Viewport ray-march preview: `RayMarcher` over `SdfBricks` (brick DDA, sphere tracing, bisection, grid normals, S10 lights), `ExternalLayer` output, coarse/fine rebuild; wiring in `amg-ui::implicit` | IMP-02, RND-03, UI-20 | P1 | Todo | R2 at 1920×1080: ray-march pass ≤ 8 ms GPU time on the reference machine. Coarse rebuild after a parameter edit < 300 ms. A WARP golden image (S10 §15 thresholds) of R2 passes. Silhouettes of the ray-march and of the IMP-04 mesh drawn by S10 differ in ≤ 0.5 % of pixels. Never blocks the UI thread (rebuilds are jobs). |
-| IMP-06 | Lattices: TPMS (5 kinds × sheet/network), periodic struts (6 built-in cells + custom `UnitCell`), round-cone beams, `BeamGraph` + `from_periodic` clipping, `InBody` node (lattice ∩ body + skin + solid regions, open faces) | IMP-02, IMP-04 | P1 | Todo | Network mode at `c = 0` for gyroid, Schwarz P and diamond gives volume fraction 0.5 ± 0.005 (1e6 Monte Carlo samples). Sheet wall thickness measured on the mesh (MESH-11) within ±5 % of target or ±1 cell. Strut lattice volume matches Monte Carlo of the explicit capsule union within 1 %. `from_periodic` on a cell-aligned box gives the analytic beam count, and every kept beam end lies in the region within 1e-4 mm. R2 full pipeline (sample + mesh at 0.2 mm) < 30 s; output watertight and manifold. Golden tests for each cell type. |
+| IMP-06 | Lattices: TPMS (5 kinds × sheet/network), periodic struts (6 built-in cells + custom `UnitCell`), round-cone beams, `BeamGraph` + `from_periodic` clipping, `InBody` node (lattice ∩ body + skin + solid regions, open faces) | IMP-02, IMP-04 | P1 | Review | Network mode at `c = 0` for gyroid, Schwarz P and diamond gives volume fraction 0.5 ± 0.005 (1e6 Monte Carlo samples). Sheet wall thickness measured on the mesh (MESH-11) within ±5 % of target or ±1 cell. Strut lattice volume matches Monte Carlo of the explicit capsule union within 1 %. `from_periodic` on a cell-aligned box gives the analytic beam count, and every kept beam end lies in the region within 1e-4 mm. R2 full pipeline (sample + mesh at 0.2 mm) < 30 s; output watertight and manifold. Golden tests for each cell type. |
 | IMP-16 | Fields and grading: `FieldNode` (distance, `FieldExpr`, projected image, grid), `Ramp`, field-driven `Scalar` in offset/shell/lattice thickness, Lipschitz bounds for fields | IMP-06, IMP-12 | P1 | Todo | A gyroid with thickness ramped linearly in z (0.5 → 1.5 mm over 40 mm): measured wall thickness per 5 mm slab within ±5 % of the ramp. Graded strut radii equal the ramp at the beam end nodes exactly. `FieldExpr` table tests (≥ 60 cases, including errors with spans). Image field equals pixel values at pixel centres. Finite-difference test: no field-driven graph exceeds its Lipschitz bound. |
 | IMP-13 | Implicit display and export plumbing: `BodyTessellator` for `BodyGeom::Implicit` in `amg-ui::implicit`, `mesh_for_export` with a (graph hash, cell size) cache | IMP-04, IMP-11, UI-20 | P1 | Todo | Implicit bodies show in the viewport at Preview/Normal/Fine quality without blocking the UI (latest-wins). A second `mesh_for_export` call for the same graph and quality returns the cached `Arc` in < 1 ms. An implicit body exported through IO-11 gives a watertight 3MF that the IO-02 reader loads back with the same triangle count. |
 | IMP-08 | Implicit modeling features: `implicit.from_body`, `implicit.combine` (smooth booleans), `implicit.shell` (variable thickness), `implicit.offset`, `implicit.to_mesh`; their generic dialogs | IMP-11, IMP-12, IMP-13, IMP-16, UI-05 | P1 | Todo | Each is a registered feature: undoable, parametric, serialises round-trip, reports health. Smooth union of two r = 10 mm spheres (blend 2 mm) matches a Monte Carlo volume of the analytic field within 0.5 %. A field-driven shell has measured thickness within ±1 cell of the field. `implicit.to_mesh` gives a watertight `BodyGeom::Mesh`. Golden tests for each. Cross-type inputs (QUESTIONS #63, decided): a solid or mesh combined with an implicit body gives an implicit result (the other operand enters as a `MeshSdf`); test: lattice minus a solid cylinder stays `BodyGeom::Implicit`, no mesh is built until `implicit.to_mesh` or export, and the result volume matches a Monte Carlo reference within 1 %. |
@@ -1010,6 +1037,113 @@ Reference cases (generators and data in `amg-implicit` tests and `testdata/`):
   < 45 s) will time it inside their pipelines. (5) Decimation is ~10× the extraction on big
   meshes (above); for R2 the MESH-10 chunked parallel decimation pattern (or a cheaper first
   tolerance) is the obvious lever.
+
+### 2026-12-02 - IMP-06 Lattices (lane C)
+- **Landed** in `crates/amg-implicit`: `src/lattice/` (`mod.rs` types and constructors,
+  `tpms.rs` formulas / distance estimate / Lipschitz constants, `strut.rs` built-in cells and
+  the exact periodic skeleton distance, `beams.rs` round cones and the beam grid,
+  `periodic.rs` `BeamGraph::from_periodic`); `Node::Lattice` and `Node::InBody` in
+  `src/graph/mod.rs` (validation, bounds, Lipschitz, a shared `Node::remap` now used by
+  `import` and `finish`), tape ops `Tpms`, `Strut`, `Beams`, `MeshUnsigned` in
+  `src/graph/tape.rs` (value, batch, gradient and interval interpreters; `Real::ext_fn` in
+  `real.rs`), `AMGI` tags 6 / 7 in `src/graph/codec.rs`, the GPU op table (`eval/gpu.rs`,
+  lattice ops unsupported). Tests `tests/lattice.rs` (22, 2 of them ignored measurements; unit tests in `tpms.rs`),
+  `common::r2_lattice_bracket`; goldens `tests/golden/implicit/lattice_*.toml` (14); bench
+  `benches/lattice.rs`. No new dependency, no change outside `amg-implicit`.
+- **Design as built:**
+  - TPMS: `u = k ⊙ p` (`k = 2π / cell`) in the lattice frame. Near the surface (first-order
+    `|d₁| < 0.5 / k_max`, blended by a smoothstep up to `0.8 / k_max`) the gyroid, Schwarz P
+    and diamond use the distance to the foot of 4 damped Newton steps (step ≤ `0.8 / k_max`):
+    the first-order `f / |∇f|` made 1.6 mm walls in a 10 mm cell 8–16 % thin, the Newton foot
+    reads within 1.5 %. Neovius and Lidinoid stay first order (their Newton foot jumps between
+    sheets near critical points: slopes > 100). Gradient floor 0.9 × the smallest surface
+    gradient; clamp ±1.5 / k_min. Lipschitz bounds (cubic cells, measured on 3 M random pairs
+    plus local refinement, ~15 % margin): gyroid 2.75, Schwarz P 2.45, diamond 3.05, Neovius
+    10.5, Lidinoid 18.5; anisotropic cells × (k_max / k_min)² (measured ≤ 1.24 × that).
+    Intervals: `v(c) ± L·r` clipped to the clamp. Gradients (mesher normals) by central
+    differences of the f64 value (`Real::ext_fn`), values bit-identical to `eval`.
+  - Struts: params hold the beams in mm; the own cell's beams give `d`, every neighbour cell
+    whose box is closer than `d` is searched (≤ 16 rings), so the value is the exact distance
+    to the infinite skeleton. Constant diameter: `SubC(t/2)`; field-driven:
+    `skeleton − ramp/2` (L = 1 + L_field/2).
+  - Beams: Quilez's exact round cone (a ball when one end ball contains the other), balls of
+    `ball_radius` at the nodes, binned into a uniform grid (≈ one cone per cell, ≤ 256 per
+    axis); queries search Chebyshev rings until the unvisited cells are farther than the best
+    value (exact, any query point).
+  - `from_periodic`: cells overlapping the bounds in the lattice frame, nodes merged on a
+    2⁻²⁰-cell key, beams deduplicated by node pair, region values in one `values` batch,
+    crossing beams bisected in parallel (keep the inside end, so every kept end has `d ≤ 0`),
+    unused nodes dropped; deterministic order; progress + cancel through the `JobCtx`.
+  - `InBody`: `min(max(L, s), skin, regions)`, skin `max(s, −(s + t))` (the inside shell op);
+    with open faces `max(skin, d_closed − d_open)` (unsigned distances to the closed and open
+    face sub-meshes, built in lowering with band `2·max(t, distance) + 1`); all faces open = no
+    skin. Region `max(d_faces − distance, s)`. Bounds = the body's.
+- **Evidence** (16-thread dev machine; optimised test build unless noted):
+  - Done-when 1 (`tpms_network_at_zero_offset_fills_half_the_volume`, 1e6 samples over
+    3 × 3 × 3 cells, rotated frame): gyroid 0.50016, Schwarz P 0.50008, diamond 0.50058
+    (limit 0.5 ± 0.005); `NetworkInverse` never overlaps `Network`.
+  - Done-when 2 (`tpms_sheet_wall_thickness_on_the_mesh`, MESH-11 CPU, 9 rays, vertices ≥ a
+    wall + 2 cells from the cut faces): 1.6 mm target, 10 mm cell, 0.08 mm mesh cells (tol 5 %
+    = 1 cell): gyroid median 1.5805 (p5 1.5766, p95 1.5911), Schwarz P 1.5762, diamond 1.5836,
+    100 % of vertices within tolerance. Neovius and Lidinoid, 1.0 mm in a 20 mm cell at 0.1 mm
+    (tol 1 cell): 1.0102 and 0.9787, 100 % within. (In a 10 mm cell the first-order Lidinoid
+    reads 0.919, 60 % within 1 cell; Neovius at 1.6 mm / 10 mm reads 1.686, +5.3 %.)
+  - Done-when 3 (`strut_lattice_matches_explicit_capsules`; 5 mm cell, 1.0 mm struts,
+    10 mm box off the grid, rotated frame for 3 cells): value = brute-force min over explicit
+    capsules within 1e-12 mm (3 000 points per cell); meshed volume (raw, 0.1 mm) vs a
+    1e6-sample Monte Carlo of the explicit capsule union ∩ box: cubic 0.54 %, BCC 0.07 %,
+    FCC 0.10 %, octet 0.27 %, Kelvin 0.30 %, diamond 0.05 % (limit 1 %).
+  - Done-when 4 (`from_periodic_gives_the_analytic_beam_count_on_a_cell_aligned_box`):
+    3 × 2 × 2, 1 × 1 × 1 and 2 × 3 × 1 cells of 4 mm, all 6 cells equal the closed forms
+    (e.g. 3 × 2 × 2: cubic 75, BCC 96, FCC 208, octet 352, Kelvin 352, diamond 192), every
+    end has `d ≤ 1e-4`, no repeated beam, no unused node. Sphere clip in a rotated lattice
+    (`from_periodic_clips_at_the_region_boundary`): every end `d ≤ 0`, cut ends within
+    4.9e-5–9.5e-5 mm of the surface, beams ≥ 1e-3 mm, equal content hash on a rerun; the
+    clipped octet graph meshes watertight.
+  - Done-when 5 (`budget_r2_lattice_bracket_pipeline`, `AMG_STRICT_TIMING=1`, release, CPU
+    sampling, raw extraction): R2 at 0.2 mm in **15.5 s** (limit 30 s): 62 744 bricks,
+    13.86 M triangles, 6.93 M vertices, closed, manifold, oriented, no fallback, no pinch
+    flips, 64 self-intersecting pairs left (reported). Sampling alone 1.21 s. Quarter-scale
+    R2 through the default options is watertight in every test run.
+  - Done-when 6 (`goldens`): `lattice_strut_{cubic,bcc,fcc,octet,kelvin,diamond}`,
+    `lattice_tpms_{gyroid,schwarzp,diamond,neovius,lidinoid}_sheet`,
+    `lattice_tpms_gyroid_network` (volume 862.5 of 1 728 mm³ = 0.499), `lattice_beams`,
+    `lattice_in_body_skin`; all watertight, no fallback.
+  - Exactness and properties: round cone vs a ternary search over the ball family 8.9e-15 mm
+    (20 000 cases); beam graphs (150 tapered beams, with and without balls, rotated) equal the
+    brute force bit for bit; interval evaluation conservative on 15 lattice graphs (every
+    kind, field-driven sheet / strut / skin, the skin graph) × 400 boxes × 21 points; Lipschitz
+    ratios ≤ 1 on all of them and on 30 TPMS variants (anisotropic and rotated);
+    `eval_batch` / `eval_grad` values equal `eval` bit for bit; meshes bit-identical for 1 and
+    4 threads; `AMGI` round trip byte-identical with equal hashes and values, every parameter
+    changes the hash; GPU (`gpu_backend_falls_back_to_the_cpu_for_lattices`, RTX 5060 Ti):
+    `supports` false, `Auto` samples on the CPU, `Gpu` errors.
+  - `InBody` skin graph (20 mm cube mesh, 6 groups, 1.5 mm skin, top open, 3 mm region on −x):
+    point checks for skin, open top, the bisector at the top edge and the region; Lipschitz 2
+    holds; meshed watertight, 3 066 mm³.
+  - `cargo nextest run -p amg-implicit`: 104 passed, 2 skipped (the ignored measurements).
+    `cargo clippy --workspace --all-targets -- -D warnings`, `cargo clippy --workspace -- -D
+    warnings` (with `AMG_VCPKG_INSTALLED`) and `-p amg-implicit --all-targets --features
+    fidget-bench` clean; `cargo fmt -p amg-implicit --check` passes (`--all` still hits
+    os error 206 on Windows).
+- **Meshing cost / IMP-04 follow-up: needed.** Half-scale R2 (1.73 M triangles): raw 1.38 s,
+  default options 18.2 s, and MESH-07 decimation was rejected at all three tolerances (the
+  raw mesh was kept), so decimation costs 13× and gains nothing on lattices. Full R2 with
+  default options would take minutes. The R2 budget is met with `decimate_tolerance: None`;
+  IMP-13 / IMP-15 should mesh lattices raw until IMP-04 gets a cheaper, chunked decimation
+  that passes its acceptance test on thin walls (new WP suggested).
+- **Deviations:** `LatticeNode` has no `map` field yet (IMP-09) and is #[non_exhaustive] with
+  constructors. Network modes read `thickness` as the level offset `c`. TPMS distance is the
+  Newton foot near the surface (gyroid, P, diamond), not the design note's first order (which
+  missed the 5 % wall tolerance). Field-driven strut diameters use `skeleton − r(p)` rather
+  than per-node radii (IMP-16). `InBody` face groups need a direct `MeshSdf` body node.
+  Lattice ops have no GPU path.
+- **Leftovers:** (1) IMP-04 follow-up above (decimation of lattice meshes). (2) GPU ops for
+  TPMS / struts / beams (sampling is 1.2 s of R2's 15.5 s, so not urgent). (3) Neovius and
+  Lidinoid walls are first order (accurate for walls ≤ ~5 % of the cell). (4) Sub-meshes for
+  open faces and solid regions are rebuilt (BVH + winding) every time a graph is finished or
+  decoded. (5) The R2 mesh keeps 64 self-intersecting pairs after the one relaxation pass
+  (IMP-04 leftover 2).
 
 ## Interface changes
 None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code.

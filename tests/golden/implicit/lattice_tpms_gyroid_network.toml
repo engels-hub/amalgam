@@ -1,0 +1,28 @@
+# Golden metrics for implicit/lattice_tpms_gyroid_network. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 862.5229082292477
+area = 1316.4840183999609
+vertices = 27360
+triangles = 54824
+boundary_edges = 0
+non_manifold_edges = 0
+euler = -52
+
+[metrics.bbox]
+min = [
+    -5.89,
+    -6.070000000000003,
+    -5.95,
+]
+max = [
+    6.109999999999998,
+    5.929999999999997,
+    6.049999999999997,
+]

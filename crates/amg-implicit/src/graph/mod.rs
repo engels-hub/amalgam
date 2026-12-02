@@ -30,6 +30,7 @@ use amg_mesh::iso::ScalarField;
 use amg_mesh::{BoolOp, ShellSide};
 
 use crate::interval::Interval;
+use crate::lattice::{BeamGraph, LatticeKind, LatticeNode, Skin, SolidRegion, TpmsMode, UnitCell};
 use crate::sdf::MeshSdf;
 use crate::{ImplicitError, ImplicitResult};
 
@@ -205,8 +206,7 @@ impl Similarity {
 
 /// A node of the graph. Children must be added before their parents.
 ///
-/// Lattices, bodies with skins, sampled grids and field nodes are added by IMP-06, IMP-12 and
-/// IMP-16, hence `non_exhaustive`.
+/// Sampled grids and field nodes are added by IMP-12 and IMP-16, hence `non_exhaustive`.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum Node {
@@ -251,6 +251,24 @@ pub enum Node {
     /// meshes the sign can jump away from the surface (winding number passing 0.5), where no
     /// finite bound holds. Interval evaluation stays conservative in both cases.
     MeshSdf(Arc<MeshSdf>),
+    /// An unbounded lattice (IMP-06; see [`crate::lattice`]). CPU only.
+    Lattice(LatticeNode),
+    /// A lattice inside a body, with an optional skin and solid regions (IMP-06; design
+    /// note §7.4). With `s` the body and `L` the lattice: infill `max(L, s)`; skin
+    /// `max(s, −(s + t))`, cut back where the closest body face is open
+    /// (`max(skin, d_closed − d_open)`, distances to the closed and open faces); each solid
+    /// region `max(d_faces − distance, s)`; the value is the minimum of these. Face groups
+    /// need `body` to be a [`Node::MeshSdf`] node. Bounded by the body.
+    InBody {
+        /// The lattice (any node; usually a [`Node::Lattice`]).
+        lattice: NodeId,
+        /// The body (negative inside).
+        body: NodeId,
+        /// Inward skin along the body surface.
+        skin: Option<Skin>,
+        /// Solid near chosen faces.
+        solid_regions: Vec<SolidRegion>,
+    },
 }
 
 impl Node {
@@ -270,6 +288,71 @@ impl Node {
             Node::Shell {
                 child, thickness, ..
             } => std::iter::once(*child).chain(field(thickness)).collect(),
+            Node::Lattice(l) => field(&l.thickness).into_iter().collect(),
+            Node::InBody {
+                lattice,
+                body,
+                skin,
+                ..
+            } => [*lattice, *body]
+                .into_iter()
+                .chain(skin.as_ref().and_then(|s| field(&s.thickness)))
+                .collect(),
+        }
+    }
+
+    /// The same node with its node references mapped by `re`.
+    fn remap(self, re: impl Fn(NodeId) -> NodeId) -> Node {
+        let re_s = |s: Scalar| match s {
+            Scalar::Const(v) => Scalar::Const(v),
+            Scalar::Field { field, ramp } => Scalar::Field {
+                field: re(field),
+                ramp,
+            },
+        };
+        match self {
+            Node::Prim(_) | Node::MeshSdf(_) => self,
+            Node::Xform { child, xf } => Node::Xform {
+                child: re(child),
+                xf,
+            },
+            Node::Bool { op, a, b, blend } => Node::Bool {
+                op,
+                a: re(a),
+                b: re(b),
+                blend,
+            },
+            Node::Offset { child, distance } => Node::Offset {
+                child: re(child),
+                distance: re_s(distance),
+            },
+            Node::Shell {
+                child,
+                thickness,
+                side,
+            } => Node::Shell {
+                child: re(child),
+                thickness: re_s(thickness),
+                side,
+            },
+            Node::Lattice(mut l) => {
+                l.thickness = re_s(l.thickness);
+                Node::Lattice(l)
+            }
+            Node::InBody {
+                lattice,
+                body,
+                skin,
+                solid_regions,
+            } => Node::InBody {
+                lattice: re(lattice),
+                body: re(body),
+                skin: skin.map(|s| Skin {
+                    thickness: re_s(s.thickness),
+                    open_groups: s.open_groups,
+                }),
+                solid_regions,
+            },
         }
     }
 }
@@ -319,40 +402,8 @@ impl GraphBuilder {
     pub fn import(&mut self, g: &SdfGraph) -> NodeId {
         let base = self.nodes.len() as u32;
         let re = |n: NodeId| NodeId(n.0 + base);
-        let re_s = |s: &Scalar| match s {
-            Scalar::Const(v) => Scalar::Const(*v),
-            Scalar::Field { field, ramp } => Scalar::Field {
-                field: re(*field),
-                ramp: *ramp,
-            },
-        };
         for n in g.nodes() {
-            let n = match n {
-                Node::Prim(_) | Node::MeshSdf(_) => n.clone(),
-                Node::Xform { child, xf } => Node::Xform {
-                    child: re(*child),
-                    xf: *xf,
-                },
-                Node::Bool { op, a, b, blend } => Node::Bool {
-                    op: *op,
-                    a: re(*a),
-                    b: re(*b),
-                    blend: *blend,
-                },
-                Node::Offset { child, distance } => Node::Offset {
-                    child: re(*child),
-                    distance: re_s(distance),
-                },
-                Node::Shell {
-                    child,
-                    thickness,
-                    side,
-                } => Node::Shell {
-                    child: re(*child),
-                    thickness: re_s(thickness),
-                    side: *side,
-                },
-            };
+            let n = n.clone().remap(re);
             let l = self.node_lipschitz(&n);
             self.nodes.push(n);
             self.lipschitz.push(l);
@@ -389,40 +440,7 @@ impl GraphBuilder {
             if !reach[i] {
                 continue;
             }
-            let re = |id: NodeId| NodeId(new_id[id.0 as usize]);
-            let re_s = |s: Scalar| match s {
-                Scalar::Const(v) => Scalar::Const(v),
-                Scalar::Field { field, ramp } => Scalar::Field {
-                    field: re(field),
-                    ramp,
-                },
-            };
-            let node = match node {
-                Node::Prim(_) | Node::MeshSdf(_) => node,
-                Node::Xform { child, xf } => Node::Xform {
-                    child: re(child),
-                    xf,
-                },
-                Node::Bool { op, a, b, blend } => Node::Bool {
-                    op,
-                    a: re(a),
-                    b: re(b),
-                    blend,
-                },
-                Node::Offset { child, distance } => Node::Offset {
-                    child: re(child),
-                    distance: re_s(distance),
-                },
-                Node::Shell {
-                    child,
-                    thickness,
-                    side,
-                } => Node::Shell {
-                    child: re(child),
-                    thickness: re_s(thickness),
-                    side,
-                },
-            };
+            let node = node.remap(|id: NodeId| NodeId(new_id[id.0 as usize]));
             new_id[i] = b.nodes.len() as u32;
             b.lipschitz.push(self.lipschitz[i]);
             b.nodes.push(node);
@@ -535,6 +553,73 @@ impl GraphBuilder {
                 }
                 Node::MeshSdf(m)
             }
+            Node::Lattice(l) => Node::Lattice(validate_lattice_node(l, Some(self))?),
+            Node::InBody {
+                lattice,
+                body,
+                skin,
+                solid_regions,
+            } => {
+                self.get(lattice, "lattice")?;
+                self.get(body, "body")?;
+                let mesh = match &self.nodes[body.0 as usize] {
+                    Node::MeshSdf(m) => Some(m.clone()),
+                    _ => None,
+                };
+                let groups = |gs: Vec<amg_mesh::FaceGroupId>,
+                              field: &'static str|
+                 -> ImplicitResult<Vec<amg_mesh::FaceGroupId>> {
+                    let mut gs = gs;
+                    gs.sort_unstable();
+                    gs.dedup();
+                    if gs.is_empty() {
+                        return Ok(gs);
+                    }
+                    let Some(m) = &mesh else {
+                        return Err(invalid(field, "face groups need a mesh SDF body node"));
+                    };
+                    let per_face = &m.spatial().mesh().groups.per_face();
+                    for g in &gs {
+                        if !per_face.contains(g) {
+                            return Err(invalid(
+                                field,
+                                format!("face group {} has no faces in the body", g.0),
+                            ));
+                        }
+                    }
+                    Ok(gs)
+                };
+                let skin = match skin {
+                    None => None,
+                    Some(s) => {
+                        let thickness = self.scalar(s.thickness, "skin")?;
+                        if scalar_range(&thickness).lo <= 0.0 {
+                            return Err(invalid("skin", "thickness must be > 0 everywhere"));
+                        }
+                        Some(Skin {
+                            thickness,
+                            open_groups: groups(s.open_groups, "open_groups")?,
+                        })
+                    }
+                };
+                let mut regions = Vec::with_capacity(solid_regions.len());
+                for r in solid_regions {
+                    let gs = groups(r.groups, "solid_regions")?;
+                    if gs.is_empty() {
+                        return Err(invalid("solid_regions", "a region needs face groups"));
+                    }
+                    regions.push(SolidRegion {
+                        groups: gs,
+                        distance: positive(r.distance, "solid_regions")?,
+                    });
+                }
+                Node::InBody {
+                    lattice,
+                    body,
+                    skin,
+                    solid_regions: regions,
+                }
+            }
         })
     }
 
@@ -557,8 +642,145 @@ impl GraphBuilder {
             Node::Shell {
                 child, thickness, ..
             } => l(child) + self.scalar_lipschitz(thickness),
+            Node::Lattice(lat) => {
+                let ls = self.scalar_lipschitz(&lat.thickness);
+                match &lat.kind {
+                    LatticeKind::Tpms { kind, mode } => {
+                        let p = crate::lattice::tpms::params(*kind, lat.cell.to_array());
+                        p[6] + if *mode == TpmsMode::Sheet {
+                            0.5 * ls
+                        } else {
+                            ls
+                        }
+                    }
+                    LatticeKind::Strut(_) => 1.0 + 0.5 * ls,
+                    LatticeKind::Beams(_) => 1.0,
+                }
+            }
+            Node::InBody {
+                lattice,
+                body,
+                skin,
+                solid_regions,
+            } => {
+                let s = l(body);
+                let mut v = l(lattice).max(s);
+                if let Some(sk) = skin {
+                    v = v.max(s + self.scalar_lipschitz(&sk.thickness));
+                    if !sk.open_groups.is_empty() {
+                        // d_closed − d_open: two 1-Lipschitz distances.
+                        v = v.max(2.0);
+                    }
+                }
+                if !solid_regions.is_empty() {
+                    v = v.max(s.max(1.0));
+                }
+                v
+            }
         }
     }
+}
+
+/// Validates and normalises a lattice node (`b`: the builder holding its field drivers;
+/// `None` refuses field-driven values).
+pub(crate) fn validate_lattice_node(
+    l: LatticeNode,
+    b: Option<&GraphBuilder>,
+) -> ImplicitResult<LatticeNode> {
+    let mut l = l;
+    let xf = validate_similarity(Similarity {
+        rigid: l.frame,
+        scale: 1.0,
+    })?;
+    if (xf.scale - 1.0).abs() > 1e-9 {
+        return Err(invalid(
+            "frame",
+            "the lattice frame must be rigid (no scale)",
+        ));
+    }
+    l.frame = xf.rigid;
+    if let LatticeKind::Beams(g) = &l.kind {
+        validate_beam_graph(g)?;
+        l.cell = Vec3::ONE;
+        l.thickness = Scalar::Const(0.0);
+        return Ok(l);
+    }
+    let cell = Vec3::new(
+        positive(l.cell.x, "cell")?,
+        positive(l.cell.y, "cell")?,
+        positive(l.cell.z, "cell")?,
+    );
+    if cell.max_element() > 16.0 * cell.min_element() {
+        return Err(invalid("cell", "more than 16 : 1 between cell sizes"));
+    }
+    l.cell = cell;
+    l.thickness = match (b, l.thickness) {
+        (Some(b), t) => b.scalar(t, "thickness")?,
+        (None, Scalar::Const(v)) => Scalar::Const(finite(v, "thickness")?),
+        (None, Scalar::Field { .. }) => {
+            return Err(invalid("thickness", "a field-driven value needs a graph"));
+        }
+    };
+    let needs_positive = match &l.kind {
+        LatticeKind::Tpms { mode, .. } => *mode == TpmsMode::Sheet,
+        LatticeKind::Strut(u) => {
+            validate_unit_cell(u)?;
+            true
+        }
+        LatticeKind::Beams(_) => false,
+    };
+    if needs_positive && scalar_range(&l.thickness).lo <= 0.0 {
+        return Err(invalid("thickness", "must be > 0 everywhere"));
+    }
+    Ok(l)
+}
+
+/// Most beams per unit cell.
+const MAX_CELL_BEAMS: usize = 4096;
+
+fn validate_unit_cell(u: &UnitCell) -> ImplicitResult<()> {
+    if u.beams.is_empty() || u.beams.len() > MAX_CELL_BEAMS {
+        return Err(invalid(
+            "unit_cell",
+            format!("needs 1 to {MAX_CELL_BEAMS} beams"),
+        ));
+    }
+    let tol = 1e-12;
+    for n in &u.nodes {
+        if !(n.is_finite()
+            && n.cmpge(Vec3::splat(-tol)).all()
+            && n.cmple(Vec3::splat(1.0 + tol)).all())
+        {
+            return Err(invalid("unit_cell", "nodes must lie in [0, 1]³"));
+        }
+    }
+    for [a, b] in &u.beams {
+        if *a as usize >= u.nodes.len() || *b as usize >= u.nodes.len() {
+            return Err(invalid("unit_cell", "beam refers to a missing node"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_beam_graph(g: &BeamGraph) -> ImplicitResult<()> {
+    if g.beams.is_empty() {
+        return Err(invalid("beams", "beam graph is empty"));
+    }
+    if g.nodes.iter().any(|n| !n.is_finite()) {
+        return Err(invalid("beams", "node positions must be finite"));
+    }
+    for b in &g.beams {
+        if b.a as usize >= g.nodes.len() || b.b as usize >= g.nodes.len() {
+            return Err(invalid("beams", "beam refers to a missing node"));
+        }
+        if !(b.r_a.is_finite() && b.r_a > 0.0 && b.r_b.is_finite() && b.r_b > 0.0) {
+            return Err(invalid("beams", "beam radii must be finite and > 0"));
+        }
+    }
+    if g.ball_radius.is_some_and(|r| !(r.is_finite() && r > 0.0)) {
+        return Err(invalid("ball_radius", "must be finite and > 0"));
+    }
+    Ok(())
 }
 
 struct Inner {
@@ -1000,6 +1222,9 @@ fn level_bounds(nodes: &[Node], root: NodeId, level: f64) -> Aabb3 {
                 };
                 vec![(*child, l2)]
             }
+            Node::Lattice(_) => vec![],
+            // Every term is ≥ the body's value, so `d ≤ l` implies `s ≤ l`.
+            Node::InBody { body, .. } => vec![(*body, l)],
         }
     };
     while let Some((id, l, expanded)) = stack.pop() {
@@ -1038,7 +1263,8 @@ fn level_bounds(nodes: &[Node], root: NodeId, level: f64) -> Aabb3 {
                 BoolOp::Intersection => intersect_box(&get(0), &get(1)),
                 BoolOp::Difference => get(0),
             },
-            Node::Offset { .. } | Node::Shell { .. } => get(0),
+            Node::Offset { .. } | Node::Shell { .. } | Node::InBody { .. } => get(0),
+            Node::Lattice(_) => INF_BOX,
         };
         memo.insert(key(id, l), b);
     }

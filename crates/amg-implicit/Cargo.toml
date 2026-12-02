@@ -48,5 +48,9 @@ harness = false
 name = "to_mesh"
 harness = false
 
+[[bench]]
+name = "lattice"
+harness = false
+
 [lints]
 workspace = true

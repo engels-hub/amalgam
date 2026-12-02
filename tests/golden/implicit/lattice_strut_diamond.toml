@@ -1,0 +1,28 @@
+# Golden metrics for implicit/lattice_strut_diamond. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 310.5880814171097
+area = 1028.3143186302352
+vertices = 22960
+triangles = 46052
+boundary_edges = 0
+non_manifold_edges = 0
+euler = -66
+
+[metrics.bbox]
+min = [
+    -5.890000000000002,
+    -6.070000000000003,
+    -5.950000000000003,
+]
+max = [
+    6.109999999999998,
+    5.929999999999997,
+    6.049999999999997,
+]

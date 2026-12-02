@@ -1,0 +1,28 @@
+# Golden metrics for implicit/lattice_tpms_schwarzp_sheet. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 647.9611818022842
+area = 1471.8319938228858
+vertices = 34368
+triangles = 68864
+boundary_edges = 0
+non_manifold_edges = 0
+euler = -64
+
+[metrics.bbox]
+min = [
+    -5.890000000000002,
+    -6.070000000000003,
+    -5.950000000000003,
+]
+max = [
+    6.109999999999998,
+    5.929999999999997,
+    6.049999999999997,
+]

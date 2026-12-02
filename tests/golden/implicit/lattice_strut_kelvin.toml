@@ -1,0 +1,28 @@
+# Golden metrics for implicit/lattice_strut_kelvin. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 361.1928270630338
+area = 1299.0396707681184
+vertices = 26160
+triangles = 52704
+boundary_edges = 0
+non_manifold_edges = 0
+euler = -192
+
+[metrics.bbox]
+min = [
+    -5.890000000000002,
+    -6.070000000000003,
+    -5.950000000000003,
+]
+max = [
+    6.109999999999998,
+    5.929999999999997,
+    6.049999999999997,
+]

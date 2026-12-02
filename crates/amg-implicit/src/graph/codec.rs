@@ -9,7 +9,8 @@
 //!             hash: band f64, MeshSdf::content_hash u64
 //! n_nodes     u32
 //! root        u32   (always n_nodes − 1)
-//! nodes       n_nodes × (tag u8, fields; see `put_node`)
+//! nodes       n_nodes × (tag u8, fields; see `put_node`); IMP-06 added tags 6 (lattice) and
+//!             7 (lattice in a body) without a version change (older files decode unchanged)
 //! checksum    32 B  blake3 of every preceding byte (file only)
 //! ```
 //! Node ids are arena indices; the arena is the canonical one produced by
@@ -20,9 +21,12 @@ use std::sync::Arc;
 
 use amg_core::{Mat3, Point3, Transform, Vec3};
 use amg_jobs::JobCtx;
-use amg_mesh::{BoolOp, BvhOpts, MeshBody, MeshSpatial, ShellSide};
+use amg_mesh::{BoolOp, BvhOpts, FaceGroupId, MeshBody, MeshSpatial, ShellSide};
 
 use super::{GraphBuilder, Node, NodeId, Primitive, Ramp, RampCurve, Scalar, SdfGraph, Similarity};
+use crate::lattice::{
+    Beam, BeamGraph, LatticeKind, LatticeNode, Skin, SolidRegion, TpmsKind, TpmsMode, UnitCell,
+};
 use crate::sdf::MeshSdf;
 use crate::{ImplicitError, ImplicitResult};
 
@@ -63,6 +67,67 @@ impl W {
     }
     fn id(&mut self, n: NodeId) {
         self.u32(n.0);
+    }
+    fn transform(&mut self, t: &Transform) {
+        for v in t.matrix3.to_cols_array() {
+            self.f64(v);
+        }
+        self.vec3(t.translation);
+    }
+    fn groups(&mut self, gs: &[FaceGroupId]) {
+        self.u32(gs.len() as u32);
+        for g in gs {
+            self.u32(g.0);
+        }
+    }
+    fn lattice(&mut self, l: &LatticeNode) {
+        match &l.kind {
+            LatticeKind::Tpms { kind, mode } => {
+                self.u8(0);
+                self.u8(kind.code());
+                self.u8(match mode {
+                    TpmsMode::Sheet => 0,
+                    TpmsMode::Network => 1,
+                    TpmsMode::NetworkInverse => 2,
+                });
+            }
+            LatticeKind::Strut(u) => {
+                self.u8(1);
+                self.u32(u.nodes.len() as u32);
+                for n in &u.nodes {
+                    self.vec3(*n);
+                }
+                self.u32(u.beams.len() as u32);
+                for [a, b] in &u.beams {
+                    self.u32(*a);
+                    self.u32(*b);
+                }
+            }
+            LatticeKind::Beams(g) => {
+                self.u8(2);
+                self.u32(g.nodes.len() as u32);
+                for n in &g.nodes {
+                    self.vec3(*n);
+                }
+                self.u32(g.beams.len() as u32);
+                for b in &g.beams {
+                    self.u32(b.a);
+                    self.u32(b.b);
+                    self.f64(b.r_a);
+                    self.f64(b.r_b);
+                }
+                match g.ball_radius {
+                    Some(r) => {
+                        self.u8(1);
+                        self.f64(r);
+                    }
+                    None => self.u8(0),
+                }
+            }
+        }
+        self.vec3(l.cell);
+        self.transform(&l.frame);
+        self.scalar(&l.thickness);
     }
     fn scalar(&mut self, s: &Scalar) {
         match s {
@@ -218,6 +283,33 @@ fn put_node(w: &mut W, n: &Node, payload: &HashMap<*const MeshSdf, u32>) {
             w.u8(5);
             w.u32(payload[&Arc::as_ptr(m)]);
         }
+        Node::Lattice(l) => {
+            w.u8(6);
+            w.lattice(l);
+        }
+        Node::InBody {
+            lattice,
+            body,
+            skin,
+            solid_regions,
+        } => {
+            w.u8(7);
+            w.id(*lattice);
+            w.id(*body);
+            match skin {
+                Some(s) => {
+                    w.u8(1);
+                    w.scalar(&s.thickness);
+                    w.groups(&s.open_groups);
+                }
+                None => w.u8(0),
+            }
+            w.u32(solid_regions.len() as u32);
+            for r in solid_regions {
+                w.groups(&r.groups);
+                w.f64(r.distance);
+            }
+        }
     }
 }
 
@@ -258,6 +350,88 @@ impl<'a> R<'a> {
     }
     fn id(&mut self) -> ImplicitResult<NodeId> {
         Ok(NodeId(self.u32()?))
+    }
+    /// A count of items of at least `item` bytes each, checked against the bytes left.
+    fn count(&mut self, item: usize) -> ImplicitResult<usize> {
+        let n = self.u32()? as usize;
+        if n.saturating_mul(item) > self.b.len() - self.pos {
+            return Err(enc_err("truncated AMGI data"));
+        }
+        Ok(n)
+    }
+    fn transform(&mut self) -> ImplicitResult<Transform> {
+        let mut m = [0.0; 9];
+        for v in &mut m {
+            *v = self.f64()?;
+        }
+        Ok(Transform {
+            matrix3: Mat3::from_cols_array(&m),
+            translation: self.vec3()?,
+        })
+    }
+    fn groups(&mut self) -> ImplicitResult<Vec<FaceGroupId>> {
+        let n = self.count(4)?;
+        (0..n).map(|_| Ok(FaceGroupId(self.u32()?))).collect()
+    }
+    fn lattice(&mut self) -> ImplicitResult<LatticeNode> {
+        let kind = match self.u8()? {
+            0 => {
+                let k = self.u8()?;
+                let kind = TpmsKind::from_code(k)
+                    .ok_or_else(|| enc_err(format!("unknown TPMS kind {k}")))?;
+                let mode = match self.u8()? {
+                    0 => TpmsMode::Sheet,
+                    1 => TpmsMode::Network,
+                    2 => TpmsMode::NetworkInverse,
+                    t => return Err(enc_err(format!("unknown TPMS mode {t}"))),
+                };
+                LatticeKind::Tpms { kind, mode }
+            }
+            1 => {
+                let n = self.count(24)?;
+                let nodes = (0..n).map(|_| self.vec3()).collect::<ImplicitResult<_>>()?;
+                let n = self.count(8)?;
+                let beams = (0..n)
+                    .map(|_| Ok([self.u32()?, self.u32()?]))
+                    .collect::<ImplicitResult<_>>()?;
+                LatticeKind::Strut(Arc::new(UnitCell { nodes, beams }))
+            }
+            2 => {
+                let n = self.count(24)?;
+                let nodes = (0..n).map(|_| self.vec3()).collect::<ImplicitResult<_>>()?;
+                let n = self.count(24)?;
+                let beams = (0..n)
+                    .map(|_| {
+                        Ok(Beam {
+                            a: self.u32()?,
+                            b: self.u32()?,
+                            r_a: self.f64()?,
+                            r_b: self.f64()?,
+                        })
+                    })
+                    .collect::<ImplicitResult<_>>()?;
+                let ball_radius = match self.u8()? {
+                    0 => None,
+                    1 => Some(self.f64()?),
+                    t => return Err(enc_err(format!("unknown ball tag {t}"))),
+                };
+                LatticeKind::Beams(Arc::new(BeamGraph {
+                    nodes,
+                    beams,
+                    ball_radius,
+                }))
+            }
+            t => return Err(enc_err(format!("unknown lattice tag {t}"))),
+        };
+        let cell = self.vec3()?;
+        let frame = self.transform()?;
+        let thickness = self.scalar()?;
+        Ok(LatticeNode {
+            kind,
+            cell,
+            frame,
+            thickness,
+        })
     }
     fn scalar(&mut self) -> ImplicitResult<Scalar> {
         Ok(match self.u8()? {
@@ -405,6 +579,34 @@ pub(crate) fn decode(bytes: &[u8]) -> ImplicitResult<SdfGraph> {
                     .get(k)
                     .ok_or_else(|| enc_err(format!("payload {k} does not exist")))?;
                 Node::MeshSdf(m.clone())
+            }
+            6 => Node::Lattice(r.lattice()?),
+            7 => {
+                let lattice = r.id()?;
+                let body = r.id()?;
+                let skin = match r.u8()? {
+                    0 => None,
+                    1 => Some(Skin {
+                        thickness: r.scalar()?,
+                        open_groups: r.groups()?,
+                    }),
+                    t => return Err(enc_err(format!("unknown skin tag {t}"))),
+                };
+                let n = r.count(12)?;
+                let solid_regions = (0..n)
+                    .map(|_| {
+                        Ok(SolidRegion {
+                            groups: r.groups()?,
+                            distance: r.f64()?,
+                        })
+                    })
+                    .collect::<ImplicitResult<_>>()?;
+                Node::InBody {
+                    lattice,
+                    body,
+                    skin,
+                    solid_regions,
+                }
             }
             t => return Err(enc_err(format!("unknown node tag {t}"))),
         };

@@ -16,6 +16,10 @@
 //! - [`meshing`] (IMP-04): [`to_mesh`], dual contouring with one vertex per marching-cubes
 //!   patch, QEF sharp features, a MESH-02 check with a MESH-17 fallback, MESH-19
 //!   self-intersection relaxation and count, and optional MESH-07 decimation.
+//! - [`lattice`] (IMP-06): TPMS (5 kinds, sheet / network), periodic strut lattices from
+//!   [`UnitCell`]s (6 built-ins and custom), explicit [`BeamGraph`]s of round cones with
+//!   [`BeamGraph::from_periodic`] clipping, and [`Node::InBody`] (lattice ∩ body, skin with open
+//!   faces, solid regions).
 //!
 //! With the `fidget-bench` feature, `tests/fidget_oracle.rs` and `benches/graph_eval.rs`
 //! compare the evaluator with [fidget](https://github.com/mkeeter/fidget) (dev only).
@@ -26,6 +30,7 @@
 pub mod eval;
 pub mod graph;
 pub mod interval;
+pub mod lattice;
 pub mod meshing;
 pub mod sdf;
 
@@ -36,6 +41,10 @@ pub use graph::{
     GraphBuilder, GraphHash, Node, NodeId, Primitive, Ramp, RampCurve, Scalar, SdfGraph, Similarity,
 };
 pub use interval::Interval;
+pub use lattice::{
+    Beam, BeamGraph, LatticeKind, LatticeNode, Skin, SolidRegion, StrutCell, TpmsKind, TpmsMode,
+    UnitCell,
+};
 pub use meshing::{MeshFallback, MeshOpts, MeshReport, to_mesh};
 pub use sdf::MeshSdf;
 

@@ -118,3 +118,39 @@ pub fn r1_request(g: &SdfGraph, res: u32) -> SampleRequest {
         band: 2.0 * h,
     }
 }
+
+/// R2 "lattice-bracket" (S08 Performance targets), scaled by `s` (1 = the reference case):
+/// rounded box 100 × 60 × 40 mm (corner radius 5 mm) centred at the origin, gyroid sheet with
+/// an 8 mm cell and a 0.8 mm wall, 1.5 mm skin. Cell, wall and skin are not scaled.
+pub fn r2_lattice_bracket(s: f64) -> SdfGraph {
+    use amg_implicit::{
+        GraphBuilder, LatticeNode, Node, Primitive, Scalar, Skin, TpmsKind, TpmsMode,
+    };
+    let mut b = GraphBuilder::new();
+    let body = b
+        .add(Node::Prim(Primitive::Box {
+            half: Vec3::new(50.0, 30.0, 20.0) * s,
+            corner_r: 5.0 * s.min(1.0),
+        }))
+        .expect("box");
+    let lat = b
+        .add(Node::Lattice(LatticeNode::tpms(
+            TpmsKind::Gyroid,
+            TpmsMode::Sheet,
+            8.0,
+            Scalar::Const(0.8),
+        )))
+        .expect("gyroid");
+    let root = b
+        .add(Node::InBody {
+            lattice: lat,
+            body,
+            skin: Some(Skin {
+                thickness: Scalar::Const(1.5),
+                open_groups: Vec::new(),
+            }),
+            solid_regions: Vec::new(),
+        })
+        .expect("in body");
+    b.finish(root).expect("bounded")
+}

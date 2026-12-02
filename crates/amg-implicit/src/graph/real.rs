@@ -33,6 +33,25 @@ fn mesh_grad(m: &MeshSdf, p: Vec3, d: f64) -> Vec3 {
 /// Relative distance below which a point counts as on the mesh for [`mesh_grad`].
 const ON_SURFACE: f64 = 1e-9;
 
+/// Gradient of a mesh's unsigned distance `d` at `p` (IMP-06 open faces and solid regions):
+/// the unit vector from the closest point; zero beyond the band; the closest face's normal on
+/// the surface.
+pub(crate) fn mesh_unsigned_grad(m: &MeshSdf, p: Vec3, d: f64) -> Vec3 {
+    if d.is_nan() || d >= m.band() {
+        return Vec3::ZERO;
+    }
+    match m.spatial().closest_point(p, m.band()) {
+        Some(c) => {
+            let off = p - c.point;
+            if off.length() <= ON_SURFACE * (1.0 + p.abs().max_element()) {
+                return m.spatial().mesh().face_normal(c.face);
+            }
+            off.normalize_or_zero()
+        }
+        None => Vec3::ZERO,
+    }
+}
+
 /// The arithmetic the tape needs.
 pub(crate) trait Real:
     Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> + Neg<Output = Self>
@@ -58,6 +77,36 @@ pub(crate) trait Real:
     fn clamp01(self) -> Self {
         self.max(Self::c(0.0)).min(Self::c(1.0))
     }
+
+    /// An f64 function of the point (lattice ops, IMP-06). Values call `f` once, exactly as
+    /// the f64 path does; gradients use central differences of `f` (step [`FD_STEP`] relative)
+    /// unless `grad` gives one analytically.
+    fn ext_fn(
+        p: &[Self; 3],
+        f: impl Fn([f64; 3]) -> f64,
+        grad: impl Fn([f64; 3], f64) -> Option<Vec3>,
+    ) -> Self {
+        let q = [p[0].val(), p[1].val(), p[2].val()];
+        let v = f(q);
+        let g = grad(q, v).unwrap_or_else(|| fd_grad(&f, q));
+        Self::ext(v, g, p)
+    }
+}
+
+/// Relative step of the central differences in [`Real::ext_fn`].
+pub(crate) const FD_STEP: f64 = 1e-6;
+
+/// Central-difference gradient of `f` at `q`.
+fn fd_grad(f: &impl Fn([f64; 3]) -> f64, q: [f64; 3]) -> Vec3 {
+    let h = FD_STEP * (1.0 + q[0].abs().max(q[1].abs()).max(q[2].abs()));
+    let mut g = Vec3::ZERO;
+    for i in 0..3 {
+        let (mut a, mut b) = (q, q);
+        a[i] += h;
+        b[i] -= h;
+        g[i] = (f(a) - f(b)) / (a[i] - b[i]);
+    }
+    if g.is_finite() { g } else { Vec3::ZERO }
 }
 
 impl Real for f64 {
@@ -95,6 +144,14 @@ impl Real for f64 {
     }
     fn mesh(m: &MeshSdf, p: &[Self; 3]) -> Self {
         m.signed(Vec3::new(p[0], p[1], p[2]))
+    }
+    #[inline(always)]
+    fn ext_fn(
+        p: &[Self; 3],
+        f: impl Fn([f64; 3]) -> f64,
+        _grad: impl Fn([f64; 3], f64) -> Option<Vec3>,
+    ) -> Self {
+        f(*p)
     }
 }
 

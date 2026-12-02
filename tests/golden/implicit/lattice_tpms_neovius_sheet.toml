@@ -1,0 +1,28 @@
+# Golden metrics for implicit/lattice_tpms_neovius_sheet. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 957.4044651163496
+area = 1989.7934974791735
+vertices = 38792
+triangles = 78048
+boundary_edges = 0
+non_manifold_edges = 0
+euler = -232
+
+[metrics.bbox]
+min = [
+    -5.89,
+    -6.07,
+    -5.95,
+]
+max = [
+    6.109999999999998,
+    5.929999999999997,
+    6.049999999999997,
+]

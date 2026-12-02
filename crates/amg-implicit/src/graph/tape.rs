@@ -13,9 +13,11 @@ use amg_mesh::{BoolOp, ShellSide};
 use rayon::prelude::*;
 
 use super::prim;
-use super::real::{Dual, Real};
+use super::real::{Dual, Real, mesh_unsigned_grad};
 use super::{Node, NodeId, Primitive, Scalar};
 use crate::interval::Interval;
+use crate::lattice::beams::BeamIndex;
+use crate::lattice::{BeamGraph, LatticeKind, TpmsMode, strut, tpms};
 use crate::sdf::MeshSdf;
 use crate::{ImplicitError, ImplicitResult};
 
@@ -64,6 +66,18 @@ pub enum OpCode {
     Shell,
     /// `S[dst] = ramp(S[a])`; params `[i0, i1, o0, o1, curve]` (curve 0 linear, 1 smoothstep).
     Ramp,
+    /// `S[dst] = tpms(P[a])` (IMP-06), the normalised TPMS value; params
+    /// `[kind, kx, ky, kz, floor, clamp, lipschitz]`.
+    Tpms,
+    /// `S[dst] = strut_skeleton(P[a])` (IMP-06), the distance to a periodic beam skeleton;
+    /// params `[ax, ay, az, n, n × (a, b − a, 1/|b − a|²)]` (mm).
+    Strut,
+    /// `S[dst] = beams(P[a])` (IMP-06), the distance to a beam graph; `param` indexes the
+    /// tape's beam payloads.
+    Beams,
+    /// `S[dst] = mesh_unsigned(P[a])` (IMP-06, open faces and solid regions); `param` indexes
+    /// [`Tape::meshes`].
+    MeshUnsigned,
 }
 
 /// One tape instruction. Unused operands are 0.
@@ -87,6 +101,7 @@ pub struct Tape {
     ops: Vec<TapeOp>,
     params: Vec<f64>,
     meshes: Vec<Arc<MeshSdf>>,
+    beams: Vec<Arc<BeamIndex>>,
     scalar_regs: u16,
     point_regs: u16,
     out: u16,
@@ -244,6 +259,32 @@ impl Tape {
                         s[d][i] = m.signed(Point3::new(q[0][i], q[1][i], q[2][i]));
                     }
                 }
+                OpCode::MeshUnsigned => {
+                    let m = &self.meshes[o];
+                    let q = &pt[a];
+                    for i in 0..n {
+                        s[d][i] = m.unsigned(Point3::new(q[0][i], q[1][i], q[2][i]));
+                    }
+                }
+                OpCode::Tpms => {
+                    let q = &pt[a];
+                    for i in 0..n {
+                        s[d][i] = tpms::value(&k[o..], [q[0][i], q[1][i], q[2][i]]);
+                    }
+                }
+                OpCode::Strut => {
+                    let q = &pt[a];
+                    for i in 0..n {
+                        s[d][i] = strut::value(&k[o..], [q[0][i], q[1][i], q[2][i]]);
+                    }
+                }
+                OpCode::Beams => {
+                    let bi = &self.beams[o];
+                    let q = &pt[a];
+                    for i in 0..n {
+                        s[d][i] = bi.dist(Point3::new(q[0][i], q[1][i], q[2][i]));
+                    }
+                }
                 _ => {
                     let (x, y) = (s[a], s[b]);
                     let sd = &mut s[d];
@@ -323,6 +364,24 @@ impl Tape {
                     s[d] = (s[a] + t * T::c(k[o])).abs() - t * T::c(0.5);
                 }
                 OpCode::Ramp => s[d] = prim::ramp(&k[o..], s[a]),
+                OpCode::Tpms => {
+                    s[d] = T::ext_fn(&pt[a], |q| tpms::value(&k[o..], q), |_, _| None);
+                }
+                OpCode::Strut => {
+                    s[d] = T::ext_fn(&pt[a], |q| strut::value(&k[o..], q), |_, _| None);
+                }
+                OpCode::Beams => {
+                    let bi = &self.beams[o];
+                    s[d] = T::ext_fn(&pt[a], |q| bi.dist(Point3::from_array(q)), |_, _| None);
+                }
+                OpCode::MeshUnsigned => {
+                    let m = &self.meshes[o];
+                    s[d] = T::ext_fn(
+                        &pt[a],
+                        |q| m.unsigned(Point3::from_array(q)),
+                        |q, v| Some(mesh_unsigned_grad(m, Point3::from_array(q), v)),
+                    );
+                }
             }
         }
         s[self.out as usize]
@@ -397,6 +456,33 @@ impl Tape {
                     s[d] = prim_iv(prim::half_space(&k[o..], &arr(pt[a].0)), pt[a], pscale(4));
                 }
                 OpCode::MeshSdf => s[d] = mesh_interval(&self.meshes[o], pt[a]),
+                OpCode::MeshUnsigned => {
+                    let (c, r) = pt[a];
+                    let m = &self.meshes[o];
+                    let e = 1e-9 * (1.0 + c.abs().max_element() + r);
+                    let v = m.unsigned(c);
+                    s[d] = Interval::new((v - r).max(0.0), (v + r).min(m.band())).widened(e);
+                }
+                OpCode::Tpms => {
+                    let (c, r) = pt[a];
+                    let kk = &k[o..o + tpms::PARAMS];
+                    let v = tpms::value(kk, arr(c));
+                    let e = 1e-11 * (1.0 + c.abs().max_element() + r + v.abs());
+                    let lr = kk[6] * r;
+                    s[d] = Interval::new((v - lr).max(-kk[5]), (v + lr).min(kk[5])).widened(e);
+                }
+                OpCode::Strut => {
+                    let (c, r) = pt[a];
+                    let v = strut::value(&k[o..], arr(c));
+                    let e = 1e-12 * (1.0 + c.abs().max_element() + r + v.abs() + pscale(3));
+                    s[d] = Interval::new((v - r).max(0.0), v + r).widened(e);
+                }
+                OpCode::Beams => {
+                    let (c, r) = pt[a];
+                    let v = self.beams[o].dist(c);
+                    let e = 1e-12 * (1.0 + c.abs().max_element() + r + v.abs());
+                    s[d] = Interval::new(v - r, v + r).widened(e);
+                }
                 OpCode::Scale => s[d] = s[a].scale(k[o]),
                 OpCode::Min => s[d] = s[a].min(s[b]),
                 OpCode::Max => s[d] = s[a].max(s[b]),
@@ -473,9 +559,8 @@ impl OpCode {
         use OpCode::*;
         match self {
             Xform => (true, true, false),
-            Sphere | Box | Cylinder | Capsule | Cone | Torus | HalfSpace | MeshSdf => {
-                (false, true, false)
-            }
+            Sphere | Box | Cylinder | Capsule | Cone | Torus | HalfSpace | MeshSdf | Tpms
+            | Strut | Beams | MeshUnsigned => (false, true, false),
             Scale | Neg | SubC | ShellC | Ramp => (false, false, false),
             Min | Max | SMin | SMax | Sub | Shell => (false, false, true),
         }
@@ -487,6 +572,8 @@ struct Lower {
     params: Vec<f64>,
     meshes: Vec<Arc<MeshSdf>>,
     mesh_index: HashMap<*const MeshSdf, u32>,
+    beams: Vec<Arc<BeamIndex>>,
+    beam_index: HashMap<*const BeamGraph, u32>,
     n_scalar: u32,
     n_point: u32,
 }
@@ -511,6 +598,50 @@ impl Lower {
         });
         dst
     }
+
+    /// Emits an op whose `param` is a payload index rather than a params offset.
+    fn emit_payload(&mut self, code: OpCode, a: u32, index: u32) -> u32 {
+        let dst = self.emit(code, a, 0, &[]);
+        if let Some(last) = self.insts.last_mut() {
+            last.param = index;
+        }
+        dst
+    }
+
+    /// An unsigned-distance op on a new mesh payload.
+    fn emit_unsigned(&mut self, m: Arc<MeshSdf>, a: u32) -> u32 {
+        self.meshes.push(m);
+        let idx = self.meshes.len() as u32 - 1;
+        self.emit_payload(OpCode::MeshUnsigned, a, idx)
+    }
+}
+
+/// The faces of `m` whose group satisfies `keep`, as an (open) mesh SDF with band `band`;
+/// `None` when no face is kept.
+fn sub_mesh(
+    m: &MeshSdf,
+    keep: impl Fn(amg_mesh::FaceGroupId) -> bool,
+    band: f64,
+) -> ImplicitResult<Option<Arc<MeshSdf>>> {
+    let mesh = m.spatial().mesh();
+    let tris: Vec<[u32; 3]> = mesh
+        .tris
+        .iter()
+        .zip(mesh.groups.per_face())
+        .filter(|(_, g)| keep(**g))
+        .map(|(t, _)| *t)
+        .collect();
+    if tris.is_empty() {
+        return Ok(None);
+    }
+    let mut sub = amg_mesh::IndexedMesh::new(mesh.positions.clone(), tris)?;
+    sub.compact();
+    let spatial = amg_mesh::MeshSpatial::build(
+        Arc::new(sub),
+        &amg_mesh::BvhOpts::default(),
+        &amg_jobs::JobCtx::detached(),
+    )?;
+    Ok(Some(Arc::new(MeshSdf::new(Arc::new(spatial), band))))
 }
 
 /// Lowers the graph at `root` to a tape.
@@ -530,6 +661,8 @@ pub(crate) fn lower(nodes: &[Node], root: NodeId) -> ImplicitResult<Tape> {
         params: Vec::new(),
         meshes: Vec::new(),
         mesh_index: HashMap::new(),
+        beams: Vec::new(),
+        beam_index: HashMap::new(),
         n_scalar: 0,
         n_point: 1, // point vreg 0 = the query point
     };
@@ -609,11 +742,113 @@ pub(crate) fn lower(nodes: &[Node], root: NodeId) -> ImplicitResult<Tape> {
                     lw.meshes.push(m.clone());
                 }
                 // MeshSdf's `param` is the payload index, not a params offset.
-                let dst = lw.emit(OpCode::MeshSdf, ctx, 0, &[]);
-                if let Some(last) = lw.insts.last_mut() {
-                    last.param = idx;
+                lw.emit_payload(OpCode::MeshSdf, ctx, idx)
+            }
+            Node::Lattice(lat) => {
+                let pc = if lat.frame == amg_core::Transform::IDENTITY {
+                    ctx
+                } else {
+                    let inv = lat.frame.inverse();
+                    let mut p = Vec::with_capacity(13);
+                    p.extend_from_slice(&inv.matrix3.to_cols_array());
+                    p.extend_from_slice(&inv.translation.to_array());
+                    p.push(1.0);
+                    lw.emit(OpCode::Xform, ctx, 0, &p)
+                };
+                let cell = lat.cell.to_array();
+                match &lat.kind {
+                    LatticeKind::Tpms { kind, mode } => {
+                        let v = lw.emit(OpCode::Tpms, pc, 0, &tpms::params(*kind, cell));
+                        let v = if *mode == TpmsMode::NetworkInverse {
+                            lw.emit(OpCode::Neg, v, 0, &[])
+                        } else {
+                            v
+                        };
+                        match (mode, scalar(&memo, &mut lw, &lat.thickness)) {
+                            (TpmsMode::Sheet, (None, t)) => {
+                                lw.emit(OpCode::ShellC, v, 0, &[0.0, 0.5 * t])
+                            }
+                            (TpmsMode::Sheet, (Some(t), _)) => lw.emit(OpCode::Shell, v, t, &[0.0]),
+                            (_, (None, c)) => lw.emit(OpCode::SubC, v, 0, &[c]),
+                            (_, (Some(c), _)) => lw.emit(OpCode::Sub, v, c, &[]),
+                        }
+                    }
+                    LatticeKind::Strut(u) => {
+                        let v = lw.emit(OpCode::Strut, pc, 0, &strut::params(u, cell));
+                        match scalar(&memo, &mut lw, &lat.thickness) {
+                            (None, t) => lw.emit(OpCode::SubC, v, 0, &[0.5 * t]),
+                            (Some(t), _) => {
+                                let r = lw.emit(OpCode::Scale, t, 0, &[0.5]);
+                                lw.emit(OpCode::Sub, v, r, &[])
+                            }
+                        }
+                    }
+                    LatticeKind::Beams(g) => {
+                        let next = lw.beams.len() as u32;
+                        let idx = *lw.beam_index.entry(Arc::as_ptr(g)).or_insert(next);
+                        if idx == next {
+                            lw.beams.push(Arc::new(BeamIndex::new(g)));
+                        }
+                        lw.emit_payload(OpCode::Beams, pc, idx)
+                    }
                 }
-                dst
+            }
+            Node::InBody {
+                lattice,
+                body,
+                skin,
+                solid_regions,
+            } => {
+                let s = val(&memo, *body, ctx);
+                let l = val(&memo, *lattice, ctx);
+                let mut res = lw.emit(OpCode::Max, l, s, &[]);
+                let body_mesh = match &nodes[body.0 as usize] {
+                    Node::MeshSdf(m) => Some(m.clone()),
+                    _ => None,
+                };
+                let reach = skin
+                    .as_ref()
+                    .map_or(0.0, |sk| super::scalar_range(&sk.thickness).hi)
+                    .max(solid_regions.iter().fold(0.0, |a, r| a.max(r.distance)));
+                let band = 2.0 * reach + 1.0;
+                if let Some(sk) = skin {
+                    let wall = match scalar(&memo, &mut lw, &sk.thickness) {
+                        (None, t) => lw.emit(OpCode::ShellC, s, 0, &[0.5 * t, 0.5 * t]),
+                        (Some(t), _) => lw.emit(OpCode::Shell, s, t, &[0.5]),
+                    };
+                    let wall = match (&body_mesh, sk.open_groups.is_empty()) {
+                        (Some(m), false) => {
+                            let open = |g| sk.open_groups.binary_search(&g).is_ok();
+                            match (sub_mesh(m, open, band)?, sub_mesh(m, |g| !open(g), band)?) {
+                                // Every face is open: no skin.
+                                (_, None) => None,
+                                (None, Some(_)) => Some(wall),
+                                (Some(om), Some(cm)) => {
+                                    let d_o = lw.emit_unsigned(om, ctx);
+                                    let d_c = lw.emit_unsigned(cm, ctx);
+                                    let diff = lw.emit(OpCode::Sub, d_c, d_o, &[]);
+                                    Some(lw.emit(OpCode::Max, wall, diff, &[]))
+                                }
+                            }
+                        }
+                        _ => Some(wall),
+                    };
+                    if let Some(w) = wall {
+                        res = lw.emit(OpCode::Min, res, w, &[]);
+                    }
+                }
+                for r in solid_regions {
+                    let Some(m) = &body_mesh else { continue };
+                    let Some(sm) = sub_mesh(m, |g| r.groups.binary_search(&g).is_ok(), band)?
+                    else {
+                        continue;
+                    };
+                    let dg = lw.emit_unsigned(sm, ctx);
+                    let x = lw.emit(OpCode::SubC, dg, 0, &[r.distance]);
+                    let y = lw.emit(OpCode::Max, x, s, &[]);
+                    res = lw.emit(OpCode::Min, res, y, &[]);
+                }
+                res
             }
             Node::Xform { child, xf } => {
                 let pc = xctx[&(id.0, ctx)];
@@ -750,6 +985,7 @@ fn allocate(lw: Lower, out: u32) -> ImplicitResult<Tape> {
         ops,
         params: lw.params,
         meshes: lw.meshes,
+        beams: lw.beams,
         scalar_regs: used_s.max(1) as u16,
         point_regs: used_p as u16,
         out: phys_s[out as usize] as u16,

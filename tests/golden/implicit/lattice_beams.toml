@@ -1,0 +1,28 @@
+# Golden metrics for implicit/lattice_beams. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 461.53222216760156
+area = 1136.4552195415663
+vertices = 24368
+triangles = 48888
+boundary_edges = 0
+non_manifold_edges = 0
+euler = -76
+
+[metrics.bbox]
+min = [
+    3.999999999999998,
+    0.9999999999999981,
+    -0.36240049923929973,
+]
+max = [
+    15.999999999999998,
+    12.999999999999998,
+    10.730452547945626,
+]
