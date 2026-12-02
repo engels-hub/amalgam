@@ -607,6 +607,14 @@ impl<'a> Pass<'a> {
         // keeps its layout.
         self.hash_foreign_placements(&mut h, &inputs, node.context);
 
+        // Only features that declare an output revision hash it, so every other key keeps its
+        // layout (S12 IO-20).
+        let rev = f.output_revision();
+        if rev != 0 {
+            h.tag(0xfa);
+            h.u64(u64::from(rev));
+        }
+
         h.u64(node.context.0);
         h.tag(match self.mode {
             ComputeMode::Full => 0,

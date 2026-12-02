@@ -21,9 +21,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use amg_brep::Shape;
 use amg_core::Transform;
 use amg_doc::{
-    BodyChange, BodyChangeKind, BodyGeom, BodyId, BodyProps, Command, ComponentId, CreatedId,
-    Dependency, Design, Document, Evaluated, Feature, FeatureBox, FeatureError, FeatureId,
-    FeatureOutput, OccurrenceId, RecomputeCtx,
+    BodyChange, BodyChangeKind, BodyGeom, BodyId, BodyNaming, BodyProps, Command, ComponentId,
+    CreatedId, Dependency, Design, Diagnostic, Document, Evaluated, Feature, FeatureBox,
+    FeatureError, FeatureId, FeatureOutput, OccurrenceId, RecomputeCtx,
 };
 use amg_io::brep::{BrepContent, BrepImport, BrepNode, BrepObject, BrepScene, HealthReport};
 use amg_mesh::Rgba8;
@@ -37,6 +37,13 @@ use super::import::ImportChoices;
 /// Registered kind of [`ImportBrepFeature`].
 pub const IMPORT_BREP_KIND: &str = "io.import_brep";
 
+/// [`Feature::output_revision`] of [`ImportBrepFeature`] (cache key only, never stored).
+///
+/// 1 (IO-20): the bodies carry index naming. Outputs an older build cached without names,
+/// also in a saved file's `cache/`, are computed again on open, so imports in existing
+/// documents get their names on their next recompute.
+pub const IMPORT_BREP_OUTPUT_REVISION: u32 = 1;
+
 /// Face colours of one body of an [`ImportBrepFeature`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,7 +56,11 @@ pub struct BrepFaceColors {
 
 /// Timeline feature `io.import_brep` v1: imported B-rep parts as baked shapes (units already
 /// mm). Body slot `i` is baked payload `i`; `compute` places it by
-/// `placement · body.transform`.
+/// `placement · body.transform` and names it by index (IO-20, [`BodyNaming::for_import`],
+/// naming note §4.6): face `i` is `Gen { feature, Imported#i }`, edges and vertices are
+/// derived from their faces (by index where several share the same faces). The baked shape is frozen and a rigid placement keeps every
+/// sub-shape index, so the names, and references to faces, edges and vertices of an imported
+/// part, survive save / load, recompute and moving the part.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportBrepFeature {
@@ -107,6 +118,10 @@ impl Feature for ImportBrepFeature {
         Vec::new()
     }
 
+    fn output_revision(&self) -> u32 {
+        IMPORT_BREP_OUTPUT_REVISION
+    }
+
     fn validate(&self) -> Result<(), FeatureError> {
         if !finite(&self.placement) {
             return Err(bad("placement", "must be finite"));
@@ -150,6 +165,7 @@ impl Feature for ImportBrepFeature {
 
     fn compute(&self, ctx: &mut RecomputeCtx<'_>) -> Result<FeatureOutput, FeatureError> {
         let mut out = FeatureOutput::default();
+        let mut unnamed = Vec::new();
         let n = self.bodies.len().max(1);
         for (i, b) in self.bodies.iter().enumerate() {
             ctx.check_cancelled()?;
@@ -175,12 +191,32 @@ impl Feature for ImportBrepFeature {
                     .transformed(&t)
                     .map_err(|e| FeatureError::Kernel(e.to_string()))?
             };
+            // Index naming (note §4.6). A body that can't be named still imports; only its
+            // faces, edges and vertices can't be referenced, which the warning says.
+            let naming = match shape.brep().map(|s| import_naming(ctx.feature_id(), s)) {
+                Some(Ok(n)) => Some(n),
+                Some(Err(e)) => {
+                    unnamed.push(format!("{} ({e})", b.name));
+                    None
+                }
+                None => None,
+            };
             out.bodies.push(BodyChange {
                 id: ctx.new_body_id(b.slot),
                 change: BodyChangeKind::Created {
                     geom: BodyGeom::Solid(shape),
-                    naming: None,
+                    naming,
                 },
+            });
+        }
+        if !unnamed.is_empty() {
+            out.warnings.push(Diagnostic {
+                message: format!(
+                    "faces, edges and vertices of {} can't be referenced: naming failed",
+                    unnamed.join(", ")
+                ),
+                cause: None,
+                entities: Vec::new(),
             });
         }
         Ok(out)
@@ -188,6 +224,50 @@ impl Feature for ImportBrepFeature {
 }
 
 amg_doc::register_feature!(ImportBrepFeature, "io.import_brep", version = 1);
+
+/// Index naming of an imported body (IO-20): [`BodyNaming::for_import`] (naming note §4.6:
+/// face `i` is `Gen { feature, Imported#i }`, edges and vertices `Bound` by their faces), except
+/// that an edge or vertex that shares its faces with others (`Bound { count > 1 }`: the poles of
+/// a sphere, two edges between the same two faces) is named by its own index,
+/// `Gen { feature, ImportedEdge#i }` / `Gen { feature, ImportedVertex#i }`.
+///
+/// The resolver tells the members of such a group apart by their fingerprints, and moving the
+/// part (`placement`) moves every member, so a reference to one became ambiguous. The imported
+/// shape is frozen, so an edge or vertex index is as stable as a face index (S02 keeps every
+/// sub-shape index across `.brep` round trips and rigid placements).
+fn import_naming(
+    feature: FeatureId,
+    shape: &Shape,
+) -> Result<BodyNaming, amg_doc::naming::NamingError> {
+    use amg_doc::naming::{NameSeg, Role, TopoName};
+    let n = BodyNaming::for_import(feature, shape)?;
+    let own = |names: Vec<TopoName>, tag: &'static str| -> Vec<TopoName> {
+        (0u32..)
+            .zip(names)
+            .map(|(i, name)| match name.origin() {
+                Some(NameSeg::Bound { count, .. }) if *count > 1 => {
+                    TopoName::new(vec![NameSeg::Gen {
+                        feature,
+                        role: Role::new(tag, i),
+                        from: None,
+                    }])
+                }
+                _ => name,
+            })
+            .collect()
+    };
+    let BodyNaming {
+        faces,
+        edges,
+        vertices,
+        ..
+    } = n;
+    Ok(BodyNaming::new(
+        faces,
+        own(edges, "ImportedEdge"),
+        own(vertices, "ImportedVertex"),
+    ))
+}
 
 // ---------------------------------------------------------------- import plan
 
