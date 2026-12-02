@@ -1,12 +1,15 @@
-//! The STEP import dialog (S12 §8, IO-21): Fusion's Open / Insert of a STEP file.
+//! The STEP / IGES import dialog (S12 §8, IO-21, IO-07): Fusion's Open / Insert of a STEP or
+//! IGES file.
 //!
-//! The file is read **once**, on a job ([`amg_io::brep::import_step_with`]: parse, transfer,
+//! The file is read **once**, on a job ([`amg_io::brep::import_step_with`] or
+//! [`amg_io::brep::import_iges_with`]: parse, transfer,
 //! healing and the check, with progress and Cancel), and hashed for the feature's source. The
 //! dialog then shows the plan before anything enters the document:
 //!
 //! - the product tree (assemblies, part instances, names, colour swatches, face counts);
 //! - body, part and assembly counts;
-//! - the unit the file declares (STEP units always apply: the geometry is already mm) and the
+//! - the unit the file declares (STEP and IGES units always apply: the geometry is already mm)
+//!   and the
 //!   overall size in mm and inches;
 //! - the structure: *Components* keeps the assembly tree (one component per assembly and part,
 //!   ASM-01), *Bodies* puts every part instance as a body into the active component (one
@@ -15,12 +18,12 @@
 //!   warnings.
 //!
 //! OK builds the plan on a second job ([`amg_features::io::import_brep_commands`]) and applies
-//! it as one undo entry ("Insert <file>"). IGES (`.iges`, `.igs`) takes the same path once IO-07
-//! lands; until then its read ends in an [`IoError::Unsupported`] toast.
+//! it as one undo entry ("Insert <file>"). IGES (`.iges`, `.igs`, IO-07) takes the same path:
+//! it has no assemblies, so every part becomes a body of one `io.import_brep` feature.
 //!
 //! [`ImportPicker`] is File ▸ Import ▸ Import…: one Open dialog for every importable format,
-//! which hands a mesh file to the unchanged mesh dialog ([`super::ImportDialog`]) and a STEP
-//! file to [`BrepImportDialog`]. [`brep_format`] decides, for drag and drop too.
+//! which hands a mesh file to the unchanged mesh dialog ([`super::ImportDialog`]) and a STEP or
+//! IGES file to [`BrepImportDialog`]. [`brep_format`] decides, for drag and drop too.
 
 use std::borrow::Cow;
 use std::io::Read as _;
@@ -48,11 +51,34 @@ use crate::file::{FileDialogKind, FileDialogRequest, FileFilter};
 use crate::notify::Notification;
 use crate::widgets::{DialogAction, DialogFrame};
 
-/// Title of the dialog and its progress window.
+/// Title of the dialog and its progress window (STEP; IGES: [`IGES_IMPORT_TITLE`]).
 pub const BREP_IMPORT_TITLE: &str = "Insert STEP";
 
-/// Accessible label of the dialog's spinner while a job runs.
+/// Accessible label of the dialog's spinner while a job runs (STEP; IGES:
+/// [`IGES_IMPORT_BUSY`]).
 pub const BREP_IMPORT_BUSY: &str = "Reading STEP file";
+
+/// Title of the dialog and its progress window for an IGES file (IO-07).
+pub const IGES_IMPORT_TITLE: &str = "Insert IGES";
+
+/// Accessible label of the dialog's spinner while an IGES job runs (IO-07).
+pub const IGES_IMPORT_BUSY: &str = "Reading IGES file";
+
+/// The dialog title for a B-rep `format`.
+pub fn brep_import_title(format: Format) -> &'static str {
+    match format {
+        Format::Iges => IGES_IMPORT_TITLE,
+        _ => BREP_IMPORT_TITLE,
+    }
+}
+
+/// The spinner label for a B-rep `format`.
+fn brep_import_busy(format: Format) -> &'static str {
+    match format {
+        Format::Iges => IGES_IMPORT_BUSY,
+        _ => BREP_IMPORT_BUSY,
+    }
+}
 
 /// Rows a group shows before "… and N more" (a huge assembly must not cost a long frame).
 const MAX_ROWS_PER_GROUP: usize = 200;
@@ -176,7 +202,7 @@ enum Stage {
     Done,
 }
 
-/// The STEP import dialog.
+/// The STEP / IGES import dialog.
 pub struct BrepImportDialog {
     path: Option<PathBuf>,
     format: Format,
@@ -239,7 +265,7 @@ impl BrepImportDialog {
         self.path.as_deref()
     }
 
-    /// The format being read (STEP, or IGES once IO-07 lands).
+    /// The format being read (STEP or IGES).
     pub fn format(&self) -> Format {
         self.format
     }
@@ -424,13 +450,13 @@ impl BrepImportDialog {
             _ => (0.0, None),
         };
         let mut cancel = false;
-        egui::Window::new(BREP_IMPORT_TITLE)
+        egui::Window::new(brep_import_title(self.format))
             .id(egui::Id::new("amg_io_brep_import_window"))
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    spinner_labeled(ui, BREP_IMPORT_BUSY);
+                    spinner_labeled(ui, brep_import_busy(self.format));
                     ui.label(format!("{what} {}", self.file_title()));
                 });
                 ui.add(
@@ -471,7 +497,7 @@ impl BrepImportDialog {
         ui.strong(plan_counts(summary));
         ui.separator();
 
-        // Unit and size: STEP units always apply, the geometry is already mm.
+        // Unit and size: STEP and IGES units always apply, the geometry is already mm.
         let unit = match import.report.declared_unit {
             Some(u) if u != LengthUnit::Millimetre => {
                 format!("Unit: {} (from the file, converted to mm)", unit_name(u))
@@ -545,7 +571,7 @@ impl BrepImportDialog {
 
 impl AppDialog for BrepImportDialog {
     fn title(&self) -> Cow<'static, str> {
-        BREP_IMPORT_TITLE.into()
+        brep_import_title(self.format).into()
     }
 
     fn show(&mut self, ctx: &egui::Context, cx: &mut AppCx<'_>) -> bool {
@@ -761,11 +787,14 @@ fn read_brep(path: &Path, format: Format, ctx: &JobCtx) -> Result<BrepLoaded, Io
         Format::Step => {
             amg_io::brep::import_step_with(path, &BrepImportOptions::default(), &ctx.sub(0.0, 0.9))?
         }
+        Format::Iges => {
+            amg_io::brep::import_iges_with(path, &BrepImportOptions::default(), &ctx.sub(0.0, 0.9))?
+        }
         _ => {
             return Err(IoError::Unsupported {
                 format,
                 direction: "import",
-                reason: "this format cannot be read yet; save the part as STEP instead",
+                reason: "this format cannot be read as B-rep; save the part as STEP instead",
             }
             .into());
         }
@@ -790,7 +819,7 @@ fn read_brep(path: &Path, format: Format, ctx: &JobCtx) -> Result<BrepLoaded, Io
 // ---------------------------------------------------------------- File ▸ Import ▸ Import…
 
 /// File ▸ Import ▸ Import…: the Open dialog for every importable format; the chosen file goes
-/// to the mesh dialog or the STEP dialog, which opens in its place.
+/// to the mesh dialog or the STEP / IGES dialog, which opens in its place.
 pub struct ImportPicker {
     rx: Receiver<Option<PathBuf>>,
 }
@@ -822,7 +851,7 @@ pub fn import_filters() -> Vec<FileFilter> {
     let cad = exts(Some(GeometryKind::Brep));
     if !cad.is_empty() {
         filters.push(FileFilter {
-            name: "CAD files (STEP)".to_owned(),
+            name: "CAD files (STEP, IGES)".to_owned(),
             extensions: cad,
         });
     }
@@ -853,8 +882,9 @@ impl ImportPicker {
     }
 }
 
-/// Opens the dialog that imports `path`: the STEP dialog for a B-rep file ([`brep_format`]),
-/// else the unchanged mesh dialog (which sniffs the format and reports a file it cannot read).
+/// Opens the dialog that imports `path`: the STEP / IGES dialog for a B-rep file
+/// ([`brep_format`]), else the unchanged mesh dialog (which sniffs the format and reports a
+/// file it cannot read).
 pub fn open_import(cx: &mut AppCx<'_>, path: &Path) {
     match brep_format(path) {
         Some(format) => {
@@ -961,7 +991,21 @@ mod tests {
         assert!(f[0].extensions.iter().any(|e| e == "step"));
         assert!(f[0].extensions.iter().any(|e| e == "stp"));
         assert!(f.iter().any(|f| f.name == "Mesh files"));
-        // IGES is listed once IO-07 sets `can_import`.
-        assert!(!f[0].extensions.iter().any(|e| e == "igs"));
+        // IGES (IO-07) is listed with STEP, in "all supported" and in the CAD filter.
+        assert!(f[0].extensions.iter().any(|e| e == "igs"));
+        assert!(f[0].extensions.iter().any(|e| e == "iges"));
+        let cad = f
+            .iter()
+            .find(|f| f.name == "CAD files (STEP, IGES)")
+            .unwrap();
+        assert_eq!(cad.extensions, ["step", "stp", "iges", "igs"]);
+        assert!(f.iter().any(|f| f.name == "IGES"));
+    }
+
+    #[test]
+    fn titles_follow_the_format() {
+        assert_eq!(brep_import_title(Format::Step), BREP_IMPORT_TITLE);
+        assert_eq!(brep_import_title(Format::Iges), IGES_IMPORT_TITLE);
+        assert_eq!(brep_import_busy(Format::Iges), IGES_IMPORT_BUSY);
     }
 }

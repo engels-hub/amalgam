@@ -12,6 +12,9 @@
 //! [`brep_scene_from_document`] (components become assemblies, shared part components shared
 //! parts, imported colours come back) and [`amg_io::brep::export_step`] in the chosen
 //! application protocol, always in mm. Mesh bodies are not written to STEP.
+//!
+//! IGES (IO-07): the same scene goes through [`amg_io::brep::export_iges`] (IGES 5.3 B-rep
+//! solids in mm; IGES has no assemblies, so components are flattened into placed bodies).
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -119,20 +122,42 @@ pub fn export_formats() -> Vec<Format> {
         .collect()
 }
 
-/// Every format the dialog offers: the mesh formats, then STEP (IO-21) when this build can write
-/// it (cargo feature `brep`; the writer also needs the geometry kernel, see
-/// [`step_available`]).
+/// Every format the dialog offers: the mesh formats, then STEP (IO-21) and IGES (IO-07) when
+/// this build can write them (cargo feature `brep`; the writers also need the geometry kernel,
+/// see [`brep_available`]).
 pub fn dialog_formats() -> Vec<Format> {
     let mut v = export_formats();
-    if Format::Step.info().can_export {
-        v.push(Format::Step);
-    }
+    v.extend(
+        [Format::Step, Format::Iges]
+            .into_iter()
+            .filter(|f| f.info().can_export),
+    );
     v
+}
+
+/// Whether the dialog writes `format` from the B-rep of the solid bodies (STEP, IGES) rather
+/// than from a tessellated scene.
+pub fn is_brep_format(format: Format) -> bool {
+    matches!(format, Format::Step | Format::Iges)
 }
 
 /// Whether STEP can be written in this build: the writer needs the OCCT kernel.
 pub fn step_available() -> bool {
-    Format::Step.info().can_export && kernel_available()
+    brep_available(Format::Step)
+}
+
+/// Whether the B-rep `format` (STEP, IGES) can be written in this build: the writers need the
+/// OCCT kernel.
+pub fn brep_available(format: Format) -> bool {
+    is_brep_format(format) && format.info().can_export && kernel_available()
+}
+
+/// The short name of a B-rep format in the dialog's messages.
+fn brep_name(format: Format) -> &'static str {
+    match format {
+        Format::Iges => "IGES",
+        _ => "STEP",
+    }
 }
 
 /// Whether the design has a solid body STEP can export (among `only`, if given).
@@ -482,7 +507,7 @@ impl ExportDialog {
             .path
             .as_deref()
             .map_or_else(String::new, |p| p.display().to_string());
-        let body = if self.format == Format::Step {
+        let body = if is_brep_format(self.format) {
             format!(
                 "{path}: {} bytes in {:.1} s",
                 report.bytes,
@@ -575,10 +600,13 @@ impl ExportDialog {
                 .selected_text(self.format.info().name)
                 .show_ui(ui, |ui| {
                     for f in &formats {
-                        if *f == Format::Step && !step_available() {
+                        if is_brep_format(*f) && !brep_available(*f) {
                             ui.add_enabled(
                                 false,
-                                egui::Button::new("STEP (needs the geometry kernel)"),
+                                egui::Button::new(format!(
+                                    "{} (needs the geometry kernel)",
+                                    brep_name(*f)
+                                )),
                             );
                             continue;
                         }
@@ -602,6 +630,10 @@ impl ExportDialog {
         });
         if self.format == Format::Step {
             step_form_ui(ui, &mut self.step_schema);
+            return;
+        }
+        if self.format == Format::Iges {
+            iges_form_ui(ui);
             return;
         }
         ui.horizontal(|ui| {
@@ -765,6 +797,16 @@ fn step_form_ui(ui: &mut egui::Ui, schema: &mut StepSchemaPref) {
     );
 }
 
+/// The IGES part of the form: unit, what is written.
+fn iges_form_ui(ui: &mut egui::Ui) {
+    ui.label("Unit: millimetres");
+    ui.weak(
+        "Writes the solid bodies as IGES 5.3 B-rep solids with their names and colours. IGES \
+         has no assemblies: components are written as placed bodies. Mesh bodies are not \
+         written to IGES.",
+    );
+}
+
 /// Short name of a preset.
 fn refinement_name(r: ExportRefinement) -> &'static str {
     match r {
@@ -922,12 +964,16 @@ fn run(job: Input, ctx: &JobCtx) -> Result<Outcome, IoJobError> {
         format,
         path,
     } = job;
-    if format == Format::Step {
+    if is_brep_format(format) {
         ctx.progress_msg(0.0, "Preparing the design");
         let scene = brep_scene_from_document(&design, &eval, &selection)?;
         ctx.checkpoint()?;
-        let report =
-            amg_io::brep::export_step(&scene, step_schema.schema(), &path, &ctx.sub(0.05, 1.0))?;
+        let write_ctx = ctx.sub(0.05, 1.0);
+        let report = if format == Format::Iges {
+            amg_io::brep::export_iges(&scene, &path, &write_ctx)?
+        } else {
+            amg_io::brep::export_step(&scene, step_schema.schema(), &path, &write_ctx)?
+        };
         return Ok(Outcome::Written(report));
     }
     let (scene, write_ctx) = match scene {
@@ -974,16 +1020,19 @@ impl AppDialog for ExportDialog {
             Stage::Form => {
                 let busy = !cx.doc_tab().document.is_evaluated();
                 let has_body = cx.doc_tab().document.evaluated().bodies().next().is_some();
-                let step = self.format == Format::Step;
+                let brep = is_brep_format(self.format);
+                let name = brep_name(self.format);
                 let only = self.selection_only.then(|| selected_bodies(cx));
                 let ok = if busy {
                     Enablement::disabled("The design is recomputing")
                 } else if !has_body {
                     Enablement::disabled("The design has no body to export")
-                } else if step && !step_available() {
-                    Enablement::disabled("STEP export needs the geometry kernel")
-                } else if step && !has_solid(cx, only.as_deref().filter(|o| !o.is_empty())) {
-                    Enablement::disabled("STEP writes solid bodies; there is none to export")
+                } else if brep && !brep_available(self.format) {
+                    Enablement::disabled(format!("{name} export needs the geometry kernel"))
+                } else if brep && !has_solid(cx, only.as_deref().filter(|o| !o.is_empty())) {
+                    Enablement::disabled(format!(
+                        "{name} writes solid bodies; there is none to export"
+                    ))
                 } else {
                     Enablement::Enabled
                 };

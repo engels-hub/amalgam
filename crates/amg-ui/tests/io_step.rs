@@ -16,8 +16,13 @@
 //! - Done-when 3 (`occt`): `dw3_export_selected_body_to_step_round_trips`,
 //!   `dw3_export_design_with_components_to_step_in_ap214`.
 //! - Done-when 4: `dw4_meshes_keep_the_mesh_dialog`, `dw4_import_command_routes_by_format`;
-//!   also `iges_drop_says_it_cannot_be_read_yet` and, without a kernel,
-//!   `step_without_kernel_shows_the_error`.
+//!   also, without a kernel, `step_without_kernel_shows_the_error`.
+//!
+//! IO-07 (IGES through the same dialogs): `iges_drop_opens_the_iges_dialog` (any build: the
+//! dialog is "Insert IGES"; without a kernel the read ends in the kernel error), and with the
+//! kernel `io07_iges_drop_inserts_named_bodies` (a dropped IGES file becomes one
+//! `io.import_brep` feature whose faces are picked as named references; the public samples
+//! too), `io07_iges_import_cancels` and `io07_export_selected_body_to_iges_round_trips`.
 
 #![allow(
     clippy::unwrap_used,
@@ -286,29 +291,66 @@ fn dw4_import_command_routes_by_format() {
     assert!(!h.app().notifications().items().is_empty());
 }
 
+/// `testdata/<rel>` (an IGES file), or `None` (with a SKIP line) for an un-fetched git-LFS
+/// pointer, unless `AMG_REQUIRE_TESTDATA=1`.
+#[cfg_attr(not(feature = "occt"), allow(dead_code))]
+fn corpus_iges(rel: &str) -> Option<PathBuf> {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata")
+        .join(rel);
+    let head = std::fs::read(&p)
+        .map(|b| b.into_iter().take(64).collect::<Vec<u8>>())
+        .unwrap_or_default();
+    if head.starts_with(b"version https://git-lfs") || head.is_empty() {
+        assert!(
+            !require_testdata(),
+            "{} is not fetched (git lfs pull)",
+            p.display()
+        );
+        eprintln!("SKIP {rel}: un-fetched git-LFS pointer");
+        return None;
+    }
+    Some(p)
+}
+
+/// IO-07: a dropped IGES file opens the B-rep dialog titled "Insert IGES" (the read job
+/// starts at once). Without the kernel the read ends in an error toast that says so and the
+/// document is unchanged.
 #[test]
-fn iges_drop_says_it_cannot_be_read_yet() {
+fn iges_drop_opens_the_iges_dialog() {
     let e = env("iges");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/brep/iges/box_iges.igs");
     let file = e.dir.join("part.igs");
-    std::fs::write(
-        &file,
-        "                                                                        S      1\n",
-    )
-    .unwrap();
+    std::fs::copy(&src, &file).unwrap();
     let (mut h, _) = harness();
     drop_file(&mut h, &file);
-    wait(&mut h, 30, "error toast", |h| {
-        h.app().dialog::<BrepImportDialog>().is_none()
-            && !h.app().notifications().items().is_empty()
-    });
-    let n = &h.app().notifications().items()[0].notification;
-    assert_eq!(n.severity, amg_core::Severity::Error);
+    let d = h
+        .app()
+        .dialog::<BrepImportDialog>()
+        .expect("the B-rep dialog");
+    assert_eq!(d.format(), Format::Iges);
     assert!(
-        n.body.contains("IGES import is not available"),
-        "{}",
-        n.body
+        h.app()
+            .dialog_titles()
+            .iter()
+            .any(|t| t == amg_ui::io::IGES_IMPORT_TITLE),
+        "{:?}",
+        h.app().dialog_titles()
     );
-    assert!(n.body.contains("STEP"), "{}", n.body);
+    if cfg!(feature = "occt") {
+        wait(&mut h, 60, "IGES plan", |h| brep_ready(h));
+        click(&mut h, "Cancel");
+        h.drive_until_idle();
+        assert!(h.app().dialog::<BrepImportDialog>().is_none());
+    } else {
+        wait(&mut h, 30, "error toast", |h| {
+            h.app().dialog::<BrepImportDialog>().is_none()
+                && !h.app().notifications().items().is_empty()
+        });
+        let n = &h.app().notifications().items()[0].notification;
+        assert_eq!(n.severity, amg_core::Severity::Error);
+        assert!(n.body.contains("geometry kernel"), "{}", n.body);
+    }
     assert!(timeline_kinds(&h).is_empty());
 }
 
@@ -881,6 +923,205 @@ mod kernel {
         let p = amg_ui::io::prefs::load();
         assert_eq!(p.last_export_format, Some(Format::Step));
         assert!(p.export_for(Format::Step).selection_only);
+        drop(e);
+    }
+
+    // ---- IO-07: IGES ------------------------------------------------------------------------
+
+    fn io_import_brep_bodies(h: &AppHarness) -> Vec<usize> {
+        h.document()
+            .design()
+            .timeline()
+            .nodes()
+            .filter_map(|n| n.feature.downcast_ref::<ImportBrepFeature>())
+            .map(|f| f.bodies.len())
+            .collect()
+    }
+
+    /// IO-07 (with IO-20): a dropped IGES file shows the plan in "Insert IGES" (bodies, unit,
+    /// no assembly choice), OK inserts exactly one `io.import_brep` feature in one undo entry,
+    /// and a face of the imported body is picked as a named `Topo` reference. The public
+    /// samples take the same path.
+    #[test]
+    fn io07_iges_drop_inserts_named_bodies() {
+        let e = env("io07-drop");
+        let Some(file) = corpus_iges("brep/iges/filleted_box_iges.igs") else {
+            return;
+        };
+        let (mut h, _) = harness();
+        let before = applied(&h);
+        let t = Instant::now();
+        drop_until_ready(&mut h, &file);
+        let read = t.elapsed();
+        assert!(
+            h.app()
+                .dialog_titles()
+                .iter()
+                .any(|t| t == amg_ui::io::IGES_IMPORT_TITLE)
+        );
+        assert!(shown(&mut h, "Format: IGES"));
+        assert!(shown(&mut h, "Unit: Millimetres (mm) (from the file)"));
+        let label = format!("1 body into {} (one feature)", root_name(&h));
+        assert!(shown(&mut h, &label), "{label}");
+        assert!(!shown(&mut h, "Components (keep the assembly tree)"));
+        let t = Instant::now();
+        ok_and_wait(&mut h);
+        println!(
+            "IO-07 UI: filleted_box_iges.igs read + plan {:.0} ms, insert + recompute {:.0} ms",
+            read.as_secs_f64() * 1e3,
+            t.elapsed().as_secs_f64() * 1e3
+        );
+        assert_eq!(timeline_kinds(&h), ["io.import_brep"]);
+        assert_eq!(io_import_brep_bodies(&h), [1]);
+        assert_eq!(applied(&h), before + 1, "one undo entry");
+        assert_eq!(
+            h.document().undo_label(),
+            Some("Insert filleted_box_iges.igs")
+        );
+        let s = solids(&h);
+        assert_eq!(s.len(), 1);
+        let bb = s[0].1.bbox();
+        let (cx, cy) = (0.5 * (bb.min.x + bb.max.x), 0.5 * (bb.min.y + bb.max.y));
+        look_down(&mut h, cx, cy, bb.max.z + 150.0);
+        let body = assert_face_pick(&mut h, Point3::new(cx, cy, bb.max.z));
+        assert_eq!(body, s[0].0);
+        let doc = h.app().active_document().id;
+        h.app_mut().request_undo(doc);
+        h.drive_until_idle();
+        assert!(timeline_kinds(&h).is_empty(), "undo removes the import");
+
+        // The public samples through the same dialog (bodies only, one feature each).
+        for name in ["example_45_faces.iges", "D150WithGuides_wing.igs"] {
+            let Some(file) = corpus_iges(&format!("io/iges/{name}")) else {
+                continue;
+            };
+            let (mut h, _) = harness();
+            let t = Instant::now();
+            drop_until_ready(&mut h, &file);
+            let n = h
+                .app()
+                .dialog::<BrepImportDialog>()
+                .and_then(BrepImportDialog::loaded)
+                .map(|l| l.summary.bodies)
+                .unwrap();
+            ok_and_wait(&mut h);
+            assert_eq!(timeline_kinds(&h), ["io.import_brep"], "{name}");
+            assert_eq!(io_import_brep_bodies(&h), [n], "{name}");
+            let bodies = h.document().evaluated().bodies().count();
+            assert_eq!(bodies, n, "{name}");
+            println!(
+                "IO-07 UI: {name}: {n} bodies inserted in {:.2} s",
+                t.elapsed().as_secs_f64()
+            );
+        }
+        drop(e);
+    }
+
+    /// IO-07: the IGES read is a job with the busy spinner and Cancel; Cancel closes the
+    /// dialog and inserts nothing.
+    #[test]
+    fn io07_iges_import_cancels() {
+        let e = env("io07-cancel");
+        let Some(file) = corpus_iges("io/iges/D150WithGuides_fuselage.igs") else {
+            return;
+        };
+        let (mut h, _) = harness();
+        drop_file(&mut h, &file);
+        wait(&mut h, 30, "reading", |h| {
+            h.app()
+                .dialog::<BrepImportDialog>()
+                .is_some_and(BrepImportDialog::is_reading)
+        });
+        h.kittest().step();
+        assert!(
+            h.kittest()
+                .query_by_label(amg_ui::io::brep_import::IGES_IMPORT_BUSY)
+                .is_some(),
+            "the busy spinner"
+        );
+        let t = Instant::now();
+        click(&mut h, "Cancel");
+        wait(&mut h, 30, "cancelled", |h| {
+            h.app().dialog::<BrepImportDialog>().is_none() && h.app().jobs().jobs().is_empty()
+        });
+        let latency = t.elapsed();
+        println!(
+            "IO-07 UI: IGES read cancelled, dialog and job gone {:.1} ms after the click",
+            latency.as_secs_f64() * 1e3
+        );
+        if strict_timing() {
+            assert!(latency < Duration::from_millis(500), "{latency:?}");
+        }
+        assert!(timeline_kinds(&h).is_empty());
+        assert!(h.app().notifications().items().is_empty(), "no toast");
+        drop(e);
+    }
+
+    /// IO-07: Export ▸ IGES of the selected imported body round-trips (volume within 1e-6).
+    #[test]
+    fn io07_export_selected_body_to_iges_round_trips() {
+        let e = env("io07-export");
+        let (Some(fillet), Some(boxf)) = (corpus_step("filleted_box"), corpus_step("box_ap242"))
+        else {
+            return;
+        };
+        let (mut h, fake) = harness();
+        drop_until_ready(&mut h, &fillet);
+        ok_and_wait(&mut h);
+        drop_until_ready(&mut h, &boxf);
+        ok_and_wait(&mut h);
+        let bodies = solids(&h);
+        let (id, shape) = bodies
+            .iter()
+            .find(|(_, s)| s.count(amg_brep::SubKind::Face) == 26)
+            .cloned()
+            .expect("the filleted box");
+        select_body(&mut h, id);
+        assert!(amg_ui::io::dialog_formats().contains(&Format::Iges));
+        let out = e.dir.join("selected");
+        fake.answer(Some(out.clone()));
+        h.app_mut().request_command(EXPORT_CMD);
+        h.kittest().step();
+        h.kittest().step();
+        {
+            let d = h.app_mut().dialog_mut::<ExportDialog>().unwrap();
+            d.set_format(Format::Iges);
+            d.set_selection_only(true);
+        }
+        h.kittest().step();
+        assert!(shown(&mut h, "Unit: millimetres"));
+        assert!(shown(&mut h, "IGES 5.3 B-rep solids"));
+        assert!(
+            h.kittest().query_by_label("Refinement").is_none(),
+            "no tessellation"
+        );
+        click(&mut h, "OK");
+        let t = Instant::now();
+        wait(&mut h, 120, "exported", export_gone);
+        let file = out.with_extension("iges");
+        assert!(file.exists(), "{}", file.display());
+        let toast = &h.app().notifications().items()[0].notification;
+        assert_eq!(toast.title, "Exported", "{toast:?}");
+        assert!(!toast.body.contains("triangles"), "{toast:?}");
+        let back = amg_io::brep::import_iges(&file, &amg_jobs::JobCtx::detached())
+            .unwrap()
+            .0;
+        assert_eq!(back.instances().len(), 1, "only the selected body");
+        let (v0, v1) = (volume(&shape), volume(&back.objects[0].shape));
+        let rel = (v1 - v0).abs() / v0;
+        println!(
+            "IO-07 UI: IGES export of the selected body in {:.0} ms: volume {v0} → {v1} \
+             ({rel:e} relative)",
+            t.elapsed().as_secs_f64() * 1e3
+        );
+        assert!(rel <= 1e-6, "{v0} vs {v1}");
+        assert_eq!(back.objects[0].shape.count(amg_brep::SubKind::Face), 26);
+        let p = amg_ui::io::prefs::load();
+        assert_eq!(p.last_export_format, Some(Format::Iges));
+        // The exported file comes back in through the IGES dialog.
+        drop_until_ready(&mut h, &file);
+        ok_and_wait(&mut h);
+        assert_eq!(solids(&h).len(), 3);
         drop(e);
     }
 

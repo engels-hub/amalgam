@@ -853,7 +853,7 @@ crates) passing.
 | IO-16 | Robustness: `fuzz/` cargo-fuzz project (targets `stl`, `obj`, `mtl`, `ply`, `threemf_package`, `threemf_model`, `paint_decode`, `roundtrip_scene`), seed corpora, scheduled Linux nightly CI job (5 min/target, `-rss_limit_mb=2048 -timeout=2`), minimised crash artifacts in `testdata/io/fuzz/<target>/`, stable regression-replay test | IO-02, IO-03, IO-05, IO-13 | P0 | Done (Done-when 4, 3 green CI nights, pending CI) | 1. Each target runs ≥ 1 h locally (or ≥ 10 M execs) with 0 crashes, 0 OOMs and 0 timeouts. The exec counts are in the PR. 2. `roundtrip_scene` holds for every generated scene (export→import equality as in IO-11 #1). 3. The replay test runs under `cargo nextest` on Windows stable and replays every artifact. 4. The CI job is green for 3 consecutive nights. 5. Every bug found has a fix plus a minimised artifact. |
 | IO-06 | STEP AP203/214/242 import/export with assemblies, names, colours: `amg_io::brep` (`scene_from_foreign`/`foreign_from_scene`, `import_step`/`export_step`), `ImportBrepFeature`, components via ASM-01, health report of healed shapes | BREP-13, ASM-01, IO-14 | P0 | Done | 1. The NIST MBE PMI STEP models (public, fetch-only) import with the right component tree, part names and colours (compared with the `ForeignModel` tree), and every body passes BRepCheck. 2. Round trip import → export AP242 → import keeps the component tree, names, colours, volumes (within 1e-9 relative; owner 2026-11-26: parts with edge tolerances above kernel precision are held to area × max edge tolerance) and bboxes (within 1e-6 mm). 3. The owner's Fusion STEP exports under `$AMG_TESTDATA_DIR/fusion/` (QUESTIONS #4) round-trip with the same checks (skipped when absent). 4. A 50 MB STEP imports with progress and cancels within 500 ms (OCCT progress range). |
 | IO-09 | Tessellated export quality: `ExportRefinement` presets Low/Medium/High/Custom per body (→ S02 `TessQuality`), tessellation cache by (body key, quality), solid bodies in `scene_from_document`, deviation report | BREP-08, IO-14 | P0 | Done (DW4 met on ordinary parts; 2 OCCT-bound cases -> BREP-18/lane A) | 1. For 10 golden solids (S02 corpus), the measured max deviation (`amg-testkit` Hausdorff against a High+ reference) is ≤ the preset's surface deviation. 2. Every closed solid's tessellation passes `check_export` (watertight) and IO-11 validation. 3. A second export of an unchanged body hits the cache (no tessellation call, counter test). 4. A 1000-face part exports to 3MF Medium in < 300 ms end-to-end. |
-| IO-07 | IGES import/export (bodies only, no assemblies): `import_iges`/`export_iges` | BREP-13, IO-06 | P1 | Todo | 1. 5 public IGES samples import, with bodies passing BRepCheck after healing (failures listed in the health report). 2. Export→import round trip preserves volume within 1e-6 relative for 10 golden solids. |
+| IO-07 | IGES import/export (bodies only, no assemblies): `import_iges`/`export_iges` | BREP-13, IO-06 | P1 | Review | 1. 5 public IGES samples import, with bodies passing BRepCheck after healing (failures listed in the health report). 2. Export→import round trip preserves volume within 1e-6 relative for 10 golden solids. |
 | IO-08 | DXF/SVG export of sketches and planar faces: `amg_io::drawing` (`write_dxf` R12/R2000 via `dxf`, `write_svg`), sketch and face sources (S02 BREP-17 `project_edges`) | SK-01, IO-01, BREP-17 | P1 | Done | 1. 10 test sketches (lines, arcs, circles, ellipses, splines; construction on a separate layer) export to DXF R2000 and R12. Re-reading them with the `dxf` crate gives the same entities within 1e-9 mm (R12 polylines within 1e-3 mm). 2. SVG output parsed by `usvg` has a bbox within 1e-6 mm of the sketch bbox and the correct Y orientation. 3. A planar face with 2 holes exports 3 closed loops. 4. `$INSUNITS` is correct for mm and inch. |
 | IO-10 | Canvas: `io.canvas` extension record (image blob, plane, placement, opacity, 2-point calibration), insert/calibrate UI in `amg-ui::io`, PNG/JPEG decode (`image`) | RND-03, RND-07, DOC-05, UI-04 | P1 | Done | 1. Inserting a PNG on the XY plane shows it at the expected size. After 2-point calibration (image distance → 50 mm), a measured distance on the canvas is within 0.1 % of 50 mm. 2. Opacity and calibration are undoable and survive save/load. 3. A 20 MP JPEG decodes in a job without frames > 16 ms. *Needs S10's textured quad.* |
 | IO-12 | 3MF Prusa flavour + per-object slicer settings: `slic3rpe:mmu_segmentation`, `Metadata/Slic3r_PE_model.config` (names, extruder per volume), re-checked against the then-current PrusaSlicer release (facets-JSON migration, note §3.2); optional per-object layer height / infill overrides for Orca and Prusa from S16 | IO-04 | P1 | Todo | 1. `prusa-slicer-console --info` on 5 scenes reports the expected object and facet counts. Manual check in the current PrusaSlicer release: per-object and per-face extruders are correct (screenshots). 2. Prusa-flavour output passes `validate_3mf.py`. 3. Per-object overrides appear in Orca/Prusa's object settings list (manual check). |
@@ -1486,6 +1486,58 @@ Status `Review`. All four Done-when items are met with kittests (`crates/amg-ui/
   5. *A file with an unknown extension is sniffed on the UI thread* (4 KiB read at drop / pick, once).
 - **Left over:** IGES once IO-07 lands (one match arm, `can_import`); File ▸ Open of a STEP file as a new design (the owner may want it; Import… inserts into the active design); the owner's GUI check of the dialog; per-occurrence colours (MAT-02).
 
+### 2026-12-02 - IO-07 IGES import / export, bodies only (implementing agent, worktree io-07)
+Status `Review`. Both Done-when items are met with tests. An IGES file can be dropped into the app and exported from the Export dialog, like STEP. Evidence: `D:/coding/amalgam-handoff/IO-07.md`.
+- **Landed (`amg-io::brep`):**
+  - `import_iges` / `export_iges` with the Interfaces signatures, plus `import_iges_with(path, &BrepImportOptions, &JobCtx) -> BrepImport`.
+  - IGES shares the IO-06 path: the file is read without healing, then each part is healed and checked, giving the `HealthReport` (fixes, heal errors, BRepCheck problems). Failures also become `IoWarning::ShapeInvalid` warnings.
+  - The import runs as a job: progress (read to 80 %, then heal and check) and cancel. The global-section unit is `declared_unit`; the geometry is mm.
+  - IGES has no assemblies, so every root is a body. `export_iges` writes IGES 5.3 MSBO solids in mm and is atomic (temp file + rename).
+  - New `BrepScene::flattened()`: one root per placed instance, with the instance name and the nearest colour. `export_iges` uses it for a scene with assemblies: OCCT's IGES writer turns an XCAF assembly into one compound entity, which reads back as one body holding every part.
+  - `Format::Iges.info().can_import` / `can_export` are true with feature `brep`. The sniff rule is unchanged; all 5 public samples and every exported file sniff as IGES.
+- **Landed (`amg-ui::io`, the hook IO-21 left):**
+  - Import: the IGES arm in `brep_import::read_brep`. The dialog is titled "Insert IGES" (`IGES_IMPORT_TITLE`, spinner label `IGES_IMPORT_BUSY`). The Open filters list `.iges/.igs`, under "CAD files (STEP, IGES)".
+  - IGES files take the IO-21 plan: bodies, unit, size, health. There is no structure choice, because there are no assemblies. OK inserts one `io.import_brep` feature (IO-20 names its faces).
+  - Export dialog: IGES follows STEP in the format list (disabled with "needs the geometry kernel" without OCCT). The form shows the unit (mm) and what is written; there is no refinement row. OK needs a solid body. The job runs `brep_scene_from_document` + `export_iges`, with progress and Cancel.
+- **Test data:** `testdata/io/iges/` holds 5 public IGES files (6.4 MB, git-LFS through the folder's own `.gitattributes`, byte-exact with SHA-256), with licence texts and a README; `THIRD_PARTY.md` has a row for them.
+  - OCCT `bearing.iges`, `hammer.iges` (LGPL-2.1 + OCCT exception).
+  - TiGL `D150WithGuides_wing.igs`, `D150WithGuides_fuselage.igs` (Apache-2.0).
+  - pythonocc-core `example_45_faces.iges` (LGPL-3.0).
+  - Files with an unclear licence were left out (pythonocc-core's `sunglasses_lens.igs`, pythonocc-demos, FreeCAD-library).
+- **Done-when 1** (`amg-io/tests/iges_exchange.rs::public_iges_samples_import_with_healthy_bodies`, `brep13_iges_fixtures_import_with_names_and_colours`):
+  - All 5 samples import, and every body passes BRepCheck after healing (0 failures; the failure path is asserted to be listed in the health report and the warnings). The scene equals BREP-13's `ForeignModel`, and there are no assemblies.
+
+    | Sample | Size | Bodies | Faces | Healing | Read time |
+    |---|---|---|---|---|---|
+    | `bearing.iges` | 1.28 MB | 1 | 213 | 319 fixes | 0.27 s |
+    | `hammer.iges` | 1.04 MB | 1 | 45 | 15 fixes | 0.13 s |
+    | `example_45_faces.iges` | 0.29 MB | 45 | 45 | fixed 22 bodies, 106 fixes | 0.08 s |
+    | `D150WithGuides_wing.igs` | 85 KB | 1 | 8 | none | 0.01 s |
+    | `D150WithGuides_fuselage.igs` | 3.66 MB | 1 | 238 | none | 0.32 s |
+
+  - The three BREP-13 fixtures are solids with their names, and the colour of `coloured_cylinder`.
+- **Done-when 2** (`golden_solids_round_trip_through_iges`, golden `tests/golden/io/iges_round_trip.toml`):
+  - The 10 golden solids are IO-09's set: 8 closed S02 `testdata/brep` solids plus the blind hole and the Steinmetz solid. Export → import keeps the volume within **4.7e-11 relative** at worst (Steinmetz). The cone is 2.3e-13; the other 8 are ≤ 2.8e-15 or bit-equal.
+  - Solid and face counts and names are unchanged, and the bbox is within 1e-3 mm.
+  - The `bolt_pattern` assembly becomes 5 bodies, with the same volume and 18 faces (`assemblies_flatten_into_placed_bodies`).
+- **Progress, cancel** (`iges_import_reports_progress_and_cancels`, on the 3.66 MB fuselage):
+  - The job takes 0.35 s, with 145 monotone samples.
+  - Cancel while reading returns `Cancelled` 1.4 ms later; while healing, 2.8 ms later.
+- **UI kittests** (`amg-ui/tests/io_step.rs`, 12/12 with `testing,occt`):
+  - `io07_iges_drop_inserts_named_bodies`: `filleted_box_iges.igs` takes 67 ms from drop to plan. OK is one undo entry with one `io.import_brep` feature; a top-face click gives a named `Topo` reference, and undo removes the import. `example_45_faces.iges` inserts 45 bodies in 0.23 s, the wing 1 body in 0.12 s.
+  - `io07_iges_import_cancels`: on the fuselage the spinner is shown, and Cancel leaves no dialog and no job 5.0 ms after the click.
+  - `io07_export_selected_body_to_iges_round_trips`: Export ▸ IGES of the selected imported filleted box (54 ms) re-reads with 1.3e-12 relative volume and 26 faces, and the file drops back in.
+  - `iges_drop_opens_the_iges_dialog` replaces IO-21's placeholder `iges_drop_says_it_cannot_be_read_yet`. It passes with and without `occt`; without the kernel the read ends in the geometry-kernel error toast.
+- **Gates:** `amg-io` 336/336 with `occt` (307/307 without); `amg-brep --features occt` 580/580; `amg-ui` `io_step` 12/12 with `occt` (`io_step` + `io_dialogs` 19 passed without); fmt and clippy (workspace, and the crates with `testing,occt`) clean.
+- **Deviations (decide whether to keep):**
+  1. *The public samples are surface models.* None of the 5 has a closed solid entity: OCCT reads trimmed or B-spline faces, as one shell-like body or 45 single faces. "Bodies passing BRepCheck" is met on those bodies. Volumes apply only to Done-when 2's solids.
+  2. *IGES export flattens assemblies in `amg-io`* (`BrepScene::flattened`), not in BREP-13. `amg_brep::io::write_iges` says assemblies are "flattened into their placed parts", but OCCT writes an XCAF assembly as one compound entity, which reads back as one body. Recorded for S02 below; `amg-brep` is not changed.
+  3. *IO-21 placeholder tests changed:* `registry_follows_the_brep_feature` now expects IGES import/export with `brep`, `filters_list_step_with_the_brep_feature` expects `.igs/.iges`, and the IGES drop test was replaced. The other IO-21 tests are unchanged.
+- **Left over:**
+  - (S02) Fix the `write_iges` doc, or flatten there.
+  - IGES layers and levels are not read (`SetLayerMode(false)` in BREP-13).
+  - Surface bodies from IGES cannot be stitched into solids in the app yet (Fusion's Stitch).
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -1626,3 +1678,9 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
 - **`amg-ui::io` (lane G):** module `brep_import` (`BrepImportDialog`, `BrepLoaded`, `BrepSummary`, `ImportPicker`, `open_import`, `brep_format`, `import_filters`, `plan_counts`, `BREP_IMPORT_TITLE`, `BREP_IMPORT_BUSY`), command `IMPORT_CMD` (`io.import`), `export::{dialog_formats, step_available}`, `ExportDialog::{step_schema, set_step_schema}`, `prefs::StepSchemaPref`, `ExportPref::step_schema` (`serde(default)`: a struct literal of `ExportPref` must add it). The drop handler `import::on_drop` now routes through `open_import`. `amg-ui` depends on `amg-io` with feature `brep`.
 - **`amg-ui` framework (lane D), additive, flagged:** one icon in `icons::cmd::IO_SET` (`IO_IMPORT`, `assets/icons/cmd/io-import.svg`), so `io.import` has its own pictogram (UI-24 rule).
 - **No change in `amg-features`, `amg-brep`, `amg-doc`; no new dependency.**
+
+### 2026-12-02: from IO-07 (IGES import / export)
+- **`amg-io` (lane E/G), additive:** `brep::{import_iges, import_iges_with, export_iges}` (the Interfaces signatures, plus `import_iges_with` as `import_step_with`), `BrepScene::flattened()` (one root per placed part instance; `export_iges` writes an assembly through it). `Format::Iges.info().can_import` / `can_export` are true with feature `brep`, like STEP since IO-21.
+- **`amg-ui::io` (lane G):** `brep_import::{IGES_IMPORT_TITLE, IGES_IMPORT_BUSY, brep_import_title}` (the dialog is "Insert IGES" for an IGES file), the IGES arm in `read_brep`, the Open filter "CAD files (STEP, IGES)"; `export::{is_brep_format, brep_available}` and IGES in `dialog_formats` (after STEP). The IO-21 placeholder test `iges_drop_says_it_cannot_be_read_yet` is replaced by `iges_drop_opens_the_iges_dialog`.
+- **Test data:** `testdata/io/iges/` (5 public IGES files, git-LFS through its own `.gitattributes`, licence texts and README); one `THIRD_PARTY.md` row. No new dependency; no change in `amg-brep`, `amg-features`, `amg-doc`.
+- **S02 request (lane A, not changed):** `amg_brep::io::write_iges` documents that assemblies are flattened into their placed parts, but OCCT's IGES writer emits an XCAF assembly as one compound entity (it reads back as one body). Either flatten in BREP-13 or correct the doc; `amg-io::brep::export_iges` flattens before writing meanwhile.

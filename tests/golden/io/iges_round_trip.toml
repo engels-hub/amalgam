@@ -1,0 +1,53 @@
+# Golden IGES round trips (IO-07, S12 Done-when 2): volume (mm³), solid and face counts of each
+# golden solid after export_iges -> import_iges. Volumes are compared to 1e-6 relative, counts
+# exactly. Written by `AMG_BLESS=1`.
+
+[solids.blind_hole]
+volume = 3528.7611019615315
+solids = 1
+faces = 8
+
+[solids.box]
+volume = 5999.999999999999
+solids = 1
+faces = 6
+
+[solids.cone]
+volume = 408.4070449665793
+solids = 1
+faces = 3
+
+[solids.cylinder]
+volume = 1570.796326794897
+solids = 1
+faces = 3
+
+[solids.cylinder_mirrored]
+volume = 1570.796326794897
+solids = 1
+faces = 3
+
+[solids.filleted_box]
+volume = 5949.834793498636
+solids = 1
+faces = 26
+
+[solids.located_compound]
+volume = 12000.000000000004
+solids = 2
+faces = 12
+
+[solids.sphere]
+volume = 1436.7550402417319
+solids = 1
+faces = 1
+
+[solids.steinmetz]
+volume = 1152.0000000544233
+solids = 1
+faces = 5
+
+[solids.torus]
+volume = 9869.604401089362
+solids = 1
+faces = 1
