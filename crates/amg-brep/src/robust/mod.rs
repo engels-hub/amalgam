@@ -37,6 +37,7 @@ use crate::shape::{Shape, SubKind, SubShape};
 mod analytic;
 mod boolean;
 pub mod chain;
+pub mod corner;
 pub mod corpus;
 pub mod fillet;
 mod hardened;
@@ -58,7 +59,10 @@ pub use heal::{compose_operands, heal, identity_history};
 /// - 4: KH-04 (the analytic fast path runs before the fillet chain, [`fillet::analytic_scope`]).
 /// - 5: KH-04, QUESTIONS #105 (the analytic fast path runs only after the direct fillet attempt
 ///   failed or was refused, before the rest of the chain).
-pub const POLICY_VERSION: u32 = 5;
+/// - 6: KH-19 (the analytic fast path also covers three-edge corners of planes, with setback
+///   blends and a G1 corner patch, [`corner`], and two blends at a vertex whose third edge is
+///   the other way).
+pub const POLICY_VERSION: u32 = 6;
 
 /// The fuzzy value above which an accepted rung adds a health warning, mm (design §3.4).
 pub const FUZZY_WARN_ABOVE: f64 = 1e-5;
