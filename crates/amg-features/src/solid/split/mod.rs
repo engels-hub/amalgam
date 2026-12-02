@@ -1,5 +1,5 @@
 //! `solid.split_body` and `solid.split_face` (S04, SOL-07; naming note §5.2 "Split body" and
-//! "Split face" rows).
+//! "Split face" rows), and `solid.silhouette_split` (SOL-22).
 //!
 //! The split tool of both is resolved here ([`split_tool`]): an origin or construction plane
 //! becomes a square face covering the body; a planar face is used as is or, with
@@ -11,6 +11,7 @@
 mod body;
 mod dialog;
 mod face;
+mod silhouette;
 
 use amg_brep::geom::{Curve3, CurveSeg, Tag};
 use amg_brep::{BrepKernel, PrismExtent, PrismOpts, Shape};
@@ -20,6 +21,7 @@ use amg_doc::{BodyNaming, Dependency, EntityRef, FeatureError, RecomputeCtx};
 
 pub use body::SplitBody;
 pub use face::{SplitFace, SplitFaceTool};
+pub use silhouette::SilhouetteSplit;
 
 use super::common::{input_solid, with_job};
 use super::error::{SolidError, kerr, with_hint};

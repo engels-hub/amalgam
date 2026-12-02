@@ -1,5 +1,5 @@
 //! Geometry extraction for sketches and drawings (BREP-17, S02 §3): plane sections and
-//! orthogonal projection of edges, as [`CurveSeg`]s.
+//! orthogonal projection of edges, and silhouettes (SOL-22, S04 R-S04-4), as [`CurveSeg`]s.
 //!
 //! Orthogonal projection onto a plane is an affine map, so it is done exactly here in plain
 //! Rust: a line stays a line, a circle or ellipse becomes an ellipse (a circle when the plane is
@@ -563,6 +563,35 @@ pub(crate) fn plane_section(s: &Shape, plane: &Plane, tol: &Tolerance) -> KResul
     check_plane(plane)?;
     check_tolerance(tol)?;
     let raw = s.occ().plane_section(plane, tol.linear)?;
+    let segs: Vec<CurveSeg> = raw
+        .into_iter()
+        .map(|r| CurveSeg {
+            curve: r.curve,
+            t0: r.t0,
+            t1: r.t1,
+            tag: r.face.map_or(NO_FACE_TAG, |f| Tag(u64::from(f))),
+        })
+        .collect();
+    let link = link_tolerance(s, tol);
+    Ok(chain(segs, link)
+        .into_iter()
+        .flat_map(|c| {
+            let closed = near(end(&c[c.len() - 1]), start(&c[0]), link);
+            merge_chain(c, closed)
+        })
+        .collect())
+}
+
+/// [`crate::BrepKernel::silhouette_curves`].
+pub(crate) fn silhouette_curves(
+    s: &Shape,
+    faces: &[crate::FaceId],
+    dir: Dir3,
+    tol: &Tolerance,
+) -> KResult<Vec<CurveSeg>> {
+    check_tolerance(tol)?;
+    let list = crate::local::face_list("faces", s, faces)?;
+    let raw = s.occ().silhouette_section(&list, dir, tol.linear)?;
     let segs: Vec<CurveSeg> = raw
         .into_iter()
         .map(|r| CurveSeg {

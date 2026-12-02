@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol22_loft_bspline_x (S04 SOL-22). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000000001
+
+[metrics]
+volume = 21678.33882091094
+area = 3982.3772072112556
+faces = 5
+edges = 9
+vertices = 6
+bbox_min = [-12.000295682179061, -13.107918424602454, -0.0000001]
+bbox_max = [18.077391242884392, 17.003368475834584, 40.0000001]

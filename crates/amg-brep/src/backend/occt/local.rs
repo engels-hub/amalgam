@@ -93,4 +93,23 @@ impl Occ {
             .map_err(|e| to_kernel_error(&e))?;
         outcome(&op)
     }
+
+    /// `faces` split along their silhouette seen along `dir` (SOL-22).
+    pub(crate) fn silhouette_split(
+        &self,
+        faces: &[u32],
+        dir: amg_core::Dir3,
+        ctx: &JobCtx,
+    ) -> KResult<OffsetOutcome<(Occ, RawHistory)>> {
+        let sink = progress_sink(ctx);
+        let op = ffi::silhouette_split_op(
+            &self.shape,
+            self.index(),
+            faces,
+            &super::extract::dir_v3(dir),
+            &sink,
+        )
+        .map_err(|e| to_kernel_error(&e))?;
+        outcome(&op)
+    }
 }

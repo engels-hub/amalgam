@@ -707,6 +707,27 @@ pub mod ffi {
         /// Edge `e`'s curve as a line, circle, ellipse or B-spline (exact conversion where OCCT
         /// has one, else a C2 approximation within `tol`). `Absent` for a degenerated edge.
         fn edge_curve_recognised(index: &OcIndex, e: u32, tol: f64) -> Result<OcCurve>;
+        /// The silhouette curves of `faces` of `shape` seen along `dir` (S04 R-S04-4): where
+        /// the face normal is perpendicular to `dir`, trimmed to each face, recognised as for
+        /// `plane_section`; `faces` of the result names each curve's face. `index` must be
+        /// `shape`'s index.
+        fn silhouette_section(
+            shape: &OcShape,
+            index: &OcIndex,
+            faces: &[u32],
+            dir: &V3,
+            tol: f64,
+        ) -> Result<OcSection>;
+        /// The untrimmed silhouette edges of `faces` of `shape` seen along `dir`, as a compound
+        /// (empty when there are none), each lying on its face's surface: the tool of a
+        /// silhouette split (`split_faces_op`). A silhouette along a whole face edge (a seam) is
+        /// left out: it is a cut already.
+        fn silhouette_tool(
+            shape: &OcShape,
+            index: &OcIndex,
+            faces: &[u32],
+            dir: &V3,
+        ) -> Result<UniquePtr<OcShape>>;
 
         // -- primitives, sweeps and transforms (BREP-14), implemented in occt_ops.cpp --
 
@@ -900,6 +921,17 @@ pub mod ffi {
             index: &OcIndex,
             faces: &[u32],
             tool: &OcShape,
+            sink: &ProgressSink,
+        ) -> Result<UniquePtr<OcOp>>;
+        /// `faces` of `shape` split along their silhouette seen along `dir` (S04 R-S04-4,
+        /// SOL-22): `split_faces_op` with `silhouette_tool`'s edges, then the pieces of a closed
+        /// face on both sides of its old seam merged again. `invalid: ` when there is no
+        /// silhouette or it does not split the faces.
+        fn silhouette_split_op(
+            shape: &OcShape,
+            index: &OcIndex,
+            faces: &[u32],
+            dir: &V3,
             sink: &ProgressSink,
         ) -> Result<UniquePtr<OcOp>>;
 

@@ -222,6 +222,15 @@ impl Occ {
         match *self {}
     }
 
+    pub(crate) fn silhouette_section(
+        &self,
+        _faces: &[u32],
+        _dir: amg_core::Dir3,
+        _tol: f64,
+    ) -> KResult<Vec<RawSeg>> {
+        match *self {}
+    }
+
     pub(crate) fn prism(&self, _p: &PrismIn) -> KResult<(Occ, RawHistory)> {
         match *self {}
     }
@@ -386,6 +395,15 @@ impl Occ {
         &self,
         _faces: &[u32],
         _tool: &Occ,
+        _ctx: &JobCtx,
+    ) -> KResult<OffsetOutcome<(Occ, RawHistory)>> {
+        match *self {}
+    }
+
+    pub(crate) fn silhouette_split(
+        &self,
+        _faces: &[u32],
+        _dir: amg_core::Dir3,
         _ctx: &JobCtx,
     ) -> KResult<OffsetOutcome<(Occ, RawHistory)>> {
         match *self {}

@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol22_cylinder_side (S04 SOL-22). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000000001
+
+[metrics]
+volume = 6283.185307179585
+area = 1884.9555921538758
+faces = 4
+edges = 6
+vertices = 4
+bbox_min = [-10.0, -10.0, 0.0]
+bbox_max = [10.0, 10.0, 20.0]

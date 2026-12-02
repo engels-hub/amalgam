@@ -4,7 +4,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use amg_core::{Line3, Plane, Point2, Point3, Ray3, Tolerance, Vec3};
+use amg_core::{Dir3, Line3, Plane, Point2, Point3, Ray3, Tolerance, Vec3};
 use amg_jobs::JobCtx;
 
 use crate::capture::info::{FailureClass, FailureInfo};
@@ -759,6 +759,41 @@ impl<K: BrepKernel> BrepKernel for RecordingKernel<K> {
             },
             || vec![s],
             || self.inner.plane_section(s, plane),
+        )
+    }
+
+    fn silhouette_curves(
+        &self,
+        s: &Shape,
+        faces: &[FaceId],
+        dir: Dir3,
+    ) -> KResult<Vec<geom::CurveSeg>> {
+        self.guarded(
+            || KernelOp::SilhouetteCurves {
+                shape: one(0),
+                faces: faces.to_vec(),
+                dir,
+            },
+            || vec![s],
+            || self.inner.silhouette_curves(s, faces, dir),
+        )
+    }
+
+    fn silhouette_split(
+        &self,
+        s: &Shape,
+        faces: &[FaceId],
+        dir: Dir3,
+        ctx: &JobCtx,
+    ) -> KResult<OpResult> {
+        self.guarded(
+            || KernelOp::SilhouetteSplit {
+                shape: one(0),
+                faces: faces.to_vec(),
+                dir,
+            },
+            || vec![s],
+            || self.inner.silhouette_split(s, faces, dir, ctx),
         )
     }
 

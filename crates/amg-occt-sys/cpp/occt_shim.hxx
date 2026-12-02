@@ -311,6 +311,17 @@ OcSection plane_section(const OcShape &shape, const OcIndex &index, const OcFram
 // only read)
 OcCurve edge_curve_recognised(const OcIndex &index, std::uint32_t e, double tol);
 
+// CATEGORY: N (silhouette edges built new on the faces' surfaces, read through adaptors; each is
+// trimmed by BRepAlgoAPI_Splitter with SetNonDestructive(true) against its face; `shape` and
+// `index` are only read)
+OcSection silhouette_section(const OcShape &shape, const OcIndex &index,
+                             rust::Slice<const std::uint32_t> faces, const V3 &dir, double tol);
+
+// CATEGORY: R (new edges on the faces' surfaces, read through adaptors and BRepTools::UVBounds,
+// edges along a face edge dropped (BRepExtrema distances); `shape` and `index` are only read)
+std::unique_ptr<OcShape> silhouette_tool(const OcShape &shape, const OcIndex &index,
+                                         rust::Slice<const std::uint32_t> faces, const V3 &dir);
+
 // -- primitives, sweeps and transforms (BREP-14), implemented in occt_ops.cpp --
 
 // CATEGORY: R (takes no shape; BRepPrimAPI builds new topology)
@@ -494,6 +505,13 @@ std::unique_ptr<OcOp> trim_face_op(const OcShape &shape, const OcIndex &index, s
 std::unique_ptr<OcOp> split_faces_op(const OcShape &shape, const OcIndex &index,
                                      rust::Slice<const std::uint32_t> faces, const OcShape &tool,
                                      const ProgressSink &sink);
+
+// CATEGORY: C (silhouette_tool, then split_faces_op's BRepAlgoAPI_Splitter and a
+// ShapeUpgrade_UnifySameDomain of its result, on private copies; `shape` and `index` are only
+// read)
+std::unique_ptr<OcOp> silhouette_split_op(const OcShape &shape, const OcIndex &index,
+                                          rust::Slice<const std::uint32_t> faces, const V3 &dir,
+                                          const ProgressSink &sink);
 
 // -- measurement queries (BREP-09), implemented in occt_query.cpp --
 

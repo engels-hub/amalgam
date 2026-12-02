@@ -1,12 +1,13 @@
-//! Dialog registrations of `solid.split_body` and `solid.split_face` (S11 §B schema, rendered
-//! by UI-05). A tool is an origin plane choice or "Selected tool" with a pick shown for the
-//! latter (as the mirror plane, SOL-08).
+//! Dialog registrations of `solid.split_body`, `solid.split_face` and `solid.silhouette_split`
+//! (S11 §B schema, rendered by UI-05). A tool is an origin plane choice or "Selected tool" with a
+//! pick shown for the latter (as the mirror plane, SOL-08); the silhouette view direction works
+//! the same way (origin planes and axes, or a picked plane, face, axis or straight edge).
 
 use std::sync::OnceLock;
 
 use amg_doc::{BodyId, Design, EntityRef, Evaluated, Feature, FeatureBox, TopoRef};
 
-use super::{SplitBody, SplitFace, SplitFaceTool};
+use super::{SilhouetteSplit, SplitBody, SplitFace, SplitFaceTool};
 use crate::construct::{OriginEntity, RefInput};
 use crate::dialog::{
     CommandMeta, Condition, DialogInit, DialogRegistration, DialogSchema, EntityFilter,
@@ -330,6 +331,135 @@ inventory::submit! {
     }
 }
 
+// ---- silhouette split (SOL-22) ----------------------------------------------------------------
+
+const SIL_BODY: &str = "body";
+const VIEW: &str = "view";
+const VIEW_REF: &str = "view_ref";
+const SPLIT_BODY: &str = "split_body";
+
+/// View directions, as Fusion offers them: the origin planes (seen along their normals), the
+/// origin axes, or a picked plane, planar face, axis or straight edge.
+const VIEWS: [(&str, &str); 7] = [
+    ("xy", "Top (XY plane)"),
+    ("xz", "Front (XZ plane)"),
+    ("yz", "Right (YZ plane)"),
+    ("x", "Along X axis"),
+    ("y", "Along Y axis"),
+    ("z", "Along Z axis"),
+    ("picked", "Selected direction"),
+];
+
+fn silhouette_schema() -> &'static DialogSchema {
+    static S: OnceLock<DialogSchema> = OnceLock::new();
+    S.get_or_init(|| {
+        let mut body = pick(SIL_BODY, "Target body", EntityFilter::BODY, Some(1));
+        body.tooltip = Some("The body whose faces are split along their silhouette.".into());
+        let mut view = choice(VIEW, "View direction", &VIEWS);
+        view.tooltip = Some("The faces are split where they turn away from this direction.".into());
+        let mut view_ref = pick(
+            VIEW_REF,
+            "Direction reference",
+            EntityFilter::PLANAR_FACE
+                .union(EntityFilter::CONSTRUCTION_PLANE)
+                .union(EntityFilter::CONSTRUCTION_AXIS)
+                .union(EntityFilter::EDGE)
+                .union(EntityFilter::SKETCH_CURVE),
+            Some(1),
+        );
+        view_ref.visible_if = Some(is(VIEW, "picked"));
+        let mut split = FieldSpec::new(SPLIT_BODY, "Split body", FieldKind::Bool);
+        split.tooltip =
+            Some("Also cut the body in two along the silhouette (front and back pieces).".into());
+        DialogSchema {
+            kind: "solid.silhouette_split",
+            title: "Silhouette Split".into(),
+            help: Some("solid.silhouette_split"),
+            fields: vec![body, view, view_ref, split],
+        }
+    })
+}
+
+fn silhouette_values(s: &SilhouetteSplit) -> FieldValues {
+    let (view, sel) = axis_values(&s.view, "xy");
+    FieldValues::default()
+        .with(
+            SIL_BODY,
+            FieldValue::Selection(s.body.map(EntityRef::Body).into_iter().collect()),
+        )
+        .with(VIEW, FieldValue::Choice(view))
+        .with(VIEW_REF, FieldValue::Selection(sel))
+        .with(SPLIT_BODY, FieldValue::Bool(s.split_body))
+}
+
+fn silhouette_defaults(init: &DialogInit<'_>) -> FieldValues {
+    let body = init.preselection.iter().find_map(|e| match e {
+        EntityRef::Body(b) => Some(*b),
+        _ => None,
+    });
+    silhouette_values(&SilhouetteSplit {
+        body,
+        ..SilhouetteSplit::default()
+    })
+}
+
+fn silhouette_read(f: &dyn Feature, _design: &Design) -> Option<FieldValues> {
+    f.as_any()
+        .downcast_ref::<SilhouetteSplit>()
+        .map(silhouette_values)
+}
+
+fn silhouette_build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox, FieldErrors> {
+    let mut errs = FieldErrors::default();
+    let body: Option<BodyId> = match push(v.selection(SIL_BODY), &mut errs) {
+        Some([]) | None => None,
+        Some([EntityRef::Body(b)]) => Some(*b),
+        Some(_) => {
+            errs.0.push((FieldKey(SIL_BODY), "select one body".into()));
+            None
+        }
+    };
+    let view = push(read_axis(v, VIEW, VIEW_REF, "xy"), &mut errs);
+    let split_body = push(v.flag(SPLIT_BODY), &mut errs).unwrap_or(false);
+    // Face picks (scripts) are kept while the body stays the same; the dialog splits whole bodies.
+    let faces = old
+        .and_then(|o| o.as_any().downcast_ref::<SilhouetteSplit>())
+        .filter(|o| o.body == body)
+        .map(|o| o.faces.clone())
+        .unwrap_or_default();
+    match view {
+        Some(view) if errs.is_empty() => Ok(FeatureBox::new(SilhouetteSplit {
+            body,
+            faces,
+            view,
+            split_body,
+        })),
+        _ => Err(errs),
+    }
+}
+
+inventory::submit! {
+    DialogRegistration {
+        kind: "solid.silhouette_split",
+        schema: silhouette_schema,
+        defaults: silhouette_defaults,
+        read: silhouette_read,
+        build: silhouette_build,
+        anchors: no_anchors,
+        command: CommandMeta {
+            workspace: "design",
+            tab: "solid",
+            group: "modify",
+            order: 44,
+            pinned: false,
+            icon_svg: &[],
+            shortcut: None,
+            keywords: &["silhouette", "split", "parting line", "outline", "view", "contour"],
+        },
+        new_component: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,8 +486,10 @@ mod tests {
     fn labels_are_unique_and_both_kinds_are_registered() {
         labels_unique(body_schema());
         labels_unique(face_schema());
+        labels_unique(silhouette_schema());
         assert!(registration("solid.split_body").is_some());
         assert!(registration("solid.split_face").is_some());
+        assert!(registration("solid.silhouette_split").is_some());
     }
 
     #[test]
@@ -415,5 +547,59 @@ mod tests {
             assert_eq!(back.get().as_any().downcast_ref::<SplitFace>(), Some(&f));
             assert_eq!(face_read(back.get(), doc.design()).unwrap(), v);
         }
+    }
+
+    #[test]
+    fn every_silhouette_view_round_trips_and_face_picks_survive_an_edit() {
+        let doc = amg_doc::Document::new("silhouette");
+        let b = BodyId {
+            origin: FeatureId(3),
+            slot: 0,
+        };
+        let edge = EntityRef::Body(BodyId {
+            origin: FeatureId(4),
+            slot: 0,
+        });
+        for (view, split_body) in [
+            (RefInput::Origin(OriginEntity::XYPlane), false),
+            (RefInput::Origin(OriginEntity::XZPlane), true),
+            (RefInput::Origin(OriginEntity::YZPlane), false),
+            (RefInput::Origin(OriginEntity::XAxis), false),
+            (RefInput::Origin(OriginEntity::YAxis), true),
+            (RefInput::Origin(OriginEntity::ZAxis), false),
+            (RefInput::Ref(edge.clone()), true),
+        ] {
+            let s = SilhouetteSplit {
+                body: Some(b),
+                faces: Vec::new(),
+                view,
+                split_body,
+            };
+            let v = silhouette_values(&s);
+            let f = silhouette_build(&v, None).unwrap();
+            assert_eq!(f.get().as_any().downcast_ref::<SilhouetteSplit>(), Some(&s));
+            assert_eq!(silhouette_read(f.get(), doc.design()).unwrap(), v);
+        }
+        // Face picks of a scripted feature stay through a dialog edit of the same body.
+        let face = TopoRef {
+            body: b,
+            kind: amg_doc::naming::TopoKind::Face,
+            name: amg_doc::naming::TopoName::default(),
+            fingerprint: None,
+            key: 1,
+        };
+        let old = SilhouetteSplit {
+            faces: vec![face],
+            ..SilhouetteSplit::new(b, RefInput::Origin(OriginEntity::XYPlane))
+        };
+        let mut v = silhouette_values(&old);
+        v.0.insert(FieldKey(SPLIT_BODY), FieldValue::Bool(true));
+        let f = silhouette_build(&v, Some(&old)).unwrap();
+        let got = f.get().as_any().downcast_ref::<SilhouetteSplit>().unwrap();
+        assert_eq!(got.faces, old.faces);
+        assert!(got.split_body);
+        // No body picked yet: the feature builds and fails to compute (as split body).
+        let empty = silhouette_build(&silhouette_values(&SilhouetteSplit::default()), None);
+        assert!(empty.is_ok());
     }
 }

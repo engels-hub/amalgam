@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol22_torus_z (S04 SOL-22). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000000001
+
+[metrics]
+volume = 9869.604401089353
+area = 3947.841760435742
+faces = 2
+edges = 4
+vertices = 2
+bbox_min = [-25.0000001, -25.0000001, -5.0000001]
+bbox_max = [25.0000001, 25.0000001, 5.0000001]

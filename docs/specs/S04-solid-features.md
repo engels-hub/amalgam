@@ -415,8 +415,8 @@ pub struct SplitBody { pub body: Option<BodyId> /* None until picked */, pub too
 /// solid.split_face (SOL-07).
 pub enum SplitFaceTool { Surface(RefInput), CurvesAlong { curves: Vec<EntityRef>, dir: Option<RefInput> /* None = sketch normal */ } }
 pub struct SplitFace { pub faces: Vec<TopoRef>, pub tool: SplitFaceTool, pub extend_tool: bool }
-/// solid.silhouette_split (SOL-22).
-pub struct SilhouetteSplit { pub faces: Vec<TopoRef>, pub view: RefInput /* plane or axis */, pub split_body: bool }
+/// solid.silhouette_split (SOL-22). `faces` empty = every face of `body`.
+pub struct SilhouetteSplit { pub body: Option<BodyId> /* None until picked */, pub faces: Vec<TopoRef>, pub view: RefInput /* plane or axis */, pub split_body: bool }
 
 /// solid.pattern (SOL-08 rectangular + circular on bodies and features; SOL-23 path, faces,
 /// adjust; SOL-24 components).
@@ -609,7 +609,7 @@ that needs a request adds it to `amg-brep` itself if the S02 WP it belongs to is
 | SOL-12 | `revol` (hole tools), BREP-11 thread helper, `boolean` |
 | SOL-18 | `make_thin_face` (R-S04-3) |
 | SOL-20 | S20 `robust::fillet::{fillet, max_radius}` |
-| SOL-22 | `silhouette_curves` (R-S04-4), `split_faces` |
+| SOL-22 | `silhouette_split`, `silhouette_curves` (R-S04-4), `split` (body split) |
 | SOL-27 | `fill_patch`, `reverse_faces` (R-S04-9), `sew`, `sub_shape` |
 
 ```rust
@@ -629,8 +629,13 @@ pub struct ThinProfile { pub plane: Plane, pub chain: Vec<geom::ProfileEdge2>, p
                          pub left: f64, pub right: f64 /* mm each side, ≥ 0, sum > 0 */, pub end_tags: [geom::Tag; 2] }
 pub struct ThinFace { pub build: FaceBuild, pub left: Vec<EdgeId> }
 fn make_thin_face(&self, p: &ThinProfile, tol: &Tolerance) -> KResult<ThinFace>;
-/// R-S04-4 (BREP-17): silhouette curves of faces seen along `dir` (Contap_Contour).
+/// R-S04-4 (BREP-17, landed with SOL-22): silhouette curves (n·dir = 0) of faces seen along
+/// `dir`, trimmed to the faces, recognised as lines/circles where exact, else B-splines.
 fn silhouette_curves(&self, s: &Shape, faces: &[FaceId], dir: Dir3) -> KResult<Vec<geom::CurveSeg>>;
+/// R-S04-4 (SOL-22): `faces` split along their silhouette for `dir`, pieces of a closed face
+/// merged again across its old seam; history Modified/Generated as `split_faces`. Faces without
+/// a silhouette: `InvalidInput { what: "faces" }`.
+fn silhouette_split(&self, s: &Shape, faces: &[FaceId], dir: Dir3, ctx: &JobCtx) -> KResult<OpResult>;
 /// R-S04-5 (BREP-16): move faces along their normals by per-face distances; neighbours
 /// re-intersected; history Modified 1:1 for moved faces.
 fn offset_faces(&self, s: &Shape, faces: &[(FaceId, f64)], ctx: &JobCtx) -> KResult<OpResult>;
@@ -700,7 +705,7 @@ note §5.2 checked by at least one edit-and-resolve test per feature.
 | SOL-19 | Coil (all size modes, sections, positions, taper) and pipe (path chain, sections, hollow, distance) | SOL-04, SOL-10, BREP-11 | P0 | Done | 1. Circular-section coil (d 20, 5 turns, pitch 4, section 2): volume within 0.1 % of section area × helix length. 2. Square and triangle sections and inside/outside positions give valid solids with reference volumes within 0.1 %. 3. Hollow pipe along a 3-segment path: volume within 1e-6 of the analytic value. 4. A coil whose pitch is smaller than its section size fails with a self-intersection error, never an invalid body. |
 | SOL-20 | Fillet/chamfer on S20's robust chain: `robust::fillet::fillet` with `FilletDiagnosis` (failing edges highlighted, largest workable radius in the message), `max_radius` as a background job, interactive policy in preview | SOL-05, KH-03 | P0 | Done | 1. On the KH-02 fillet corpus driven through `solid.fillet`, the success rate equals KH-03's recorded rate (no loss in the feature layer). 2. 100 % of failures highlight ≥ 1 edge and show a max radius when `max_radius` returns one. 3. Preview never exceeds the interactive deadline (test with an injected slow strategy). |
 | SOL-21 | Setback corners for fillets (S20 KH-19 corner patches): `CornerType::Setback` with setback distances | SOL-20, KH-19 | P1 | Todo | 1. The `corner3` subset driven through `solid.fillet` with setback reaches KH-19's success rate (≥ 95 %). 2. TNP-27 still meets its `expect` with setback on. |
-| SOL-22 | Silhouette split (R-S04-4): faces split along the silhouette for a view direction, optional body split | SOL-07 | P1 | Todo | 1. A sphere r 10 split for +Z gives two faces of area 2π·100 within 1e-6 relative. 2. A cylinder seen side-on splits into two half-cylinders; with `split_body` the body splits into two solids of equal volume within 1e-9. 3. A B-spline face split matches the sampled silhouette within 1e-4 mm. |
+| SOL-22 | Silhouette split (R-S04-4): faces split along the silhouette for a view direction, optional body split | SOL-07 | P1 | Review | 1. A sphere r 10 split for +Z gives two faces of area 2π·100 within 1e-6 relative. 2. A cylinder seen side-on splits into two half-cylinders; with `split_body` the body splits into two solids of equal volume within 1e-9. 3. A B-spline face split matches the sampled silhouette within 1e-4 mm. |
 | SOL-23 | Pattern on path (spacing/extent, start, orientation), face pattern (boss/pocket on a planar support), adjust compute type | SOL-08, CON-03 | P0 | Done | 1. 8 instances along a spline path with path-direction orientation: instance frames within 1e-9 of `CurveEval` frames. 2. A face pattern of a boss (6 faces) on a plate gives the analytic volume; a pocket the same. 3. Adjust compute of a to-object extrude seed across a sloped target gives per-instance heights matching the reference within 1e-6. |
 | SOL-24 | Component operations: "New component" body op (`new_component`, S11 request), component pattern and mirror (occurrences), cross-component participants | SOL-08, ASM-02 | P0 | Done | 1. Extrude with "New component" creates one component and one body in one undo entry. 2. A circular pattern of an occurrence creates 6 occurrences with the right transforms; mirror creates a mirrored occurrence. 3. A cut whose participant is in a sub-component (assembly context) works and is undone in one step. |
 | SOL-25 | Thread feature on cylindrical faces (cosmetic/modeled, full length or length+offset, handedness), shared geometry with tapped holes; ISO metric + UNC/UNF tables (BSP/NPT only on request; QUESTIONS #54); per-feature `clearance` (QUESTIONS #53) | SOL-12 | P1 | Done | 1. ISO M3, M6, M10, M20 external modeled threads on cylinders: crest pitch within 1e-6 mm and diameters within 1e-4 mm of ISO 68-1 (BREP-11 checks reused). 2. A thread size is inferred from the face diameter (Ø6 → M6×1). 3. ¼-20 UNC and ¼-28 UNF pass the same checks. 4. `clearance` on a modeled thread shifts diameters by the given radial amount. |
@@ -3005,6 +3010,86 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
   tessellated check, which can miss overlaps below its chord error.
 - No benchmark: the vision document sets no coil or pipe budget.
 
+### 2026-12-02 - SOL-22 silhouette split (lane A)
+**Landed.**
+- `amg-brep` (R-S04-4, S02 Interface changes): `BrepKernel::silhouette_curves(s, faces, dir)`
+  and `BrepKernel::silhouette_split(s, faces, dir, ctx) -> OpResult`,
+  `KernelOp::{SilhouetteCurves, SilhouetteSplit}` (capture, replay, round trip), forwarded by
+  `RecordingKernel`, `HardenedKernel` and every test kernel.
+  - The silhouette (n·d = 0) is exact for analytic faces: a sphere gives the great circle
+    normal to `d`, a cylinder its two rulings at axis ± r·(a × d)/|a × d| (none seen along the
+    axis), a plane none. Every other surface (torus, cone, B-spline, offset, ...) is traced in
+    its UV box: marching squares on g = n·d (64..240 cells per direction, 6 per knot span, box
+    enlarged 2 %, periodic directions wrapped, saddles resolved by the centre value), Illinois
+    roots on the cell edges, Newton-projected midpoints, a 2D interpolating pcurve and a 3D
+    curve built from it at 1e-7.
+  - `silhouette_split` splits with the edges (as `split_faces`, `BRepAlgoAPI_Splitter`) and then
+    merges the pieces of a closed face that its old seam cut apart (`UnifySameDomain`, every
+    other edge and vertex kept); history composed through both steps. Silhouette edges along an
+    existing face edge are skipped. Not `silhouette_curves` + `split_faces` as the Interfaces
+    first said: a side-on cylinder split that way gives three faces (the seam cuts one half).
+- `solid.silhouette_split` (`solid/split/silhouette.rs`, kind v1): the Interfaces'
+  `SilhouetteSplit` with an added `body` (Fusion picks the body; `faces` limits the split to
+  picked faces, for scripts; picked faces must belong to the body). The view is a plane (its
+  normal), an axis or straight edge (`RefInput`); anything else is `Invalid { field: "view" }`.
+  - Faces only: one kernel call; the body keeps its id (Modified), names from the history plus
+    the selections (as split face). No silhouette: new `SolidError::NoSilhouette` (field
+    `view`, hint: planar faces and cylinders seen along their axis have none).
+  - `split_body`: the silhouette curves (33 samples per curve) must lie in one plane (Jacobi
+    PCA, off-plane ≤ 1e-6 × the body's diagonal), else `Invalid { field: "split_body" }` "the
+    silhouette is not planar"; then SOL-07's split body with that plane (piece order, names and
+    lineage shared through the new crate-private `split_participant`).
+- Dialog (Fusion's Silhouette Split): Target body (one body), View direction (dropdown: Top /
+  Front / Right planes, Along X / Y / Z axis, Selected direction + a Direction reference pick
+  of a plane, planar face, axis, edge or sketch line), Split body. Modify group, order 44,
+  pictogram `solid-silhouette-split` (UI-24 set).
+- Busy feedback: the preview runs as the generic dialog's preview job (OK reads "Computing…"
+  past the grace period), the commit as the recompute job; no new UI code.
+
+**Measured** (dev profile, machine shared with another worker; tests in
+`crates/amg-brep/tests/silhouette.rs`, `crates/amg-features/tests/solid_silhouette.rs` +
+`solid_silhouette/occt.rs`, goldens `tests/golden/solid/sol22_*.toml` (6 files, rel 1e-9),
+kittest `crates/amg-ui/tests/solid_silhouette.rs`; every solid BRepCheck-valid):
+1. `dw1_…`: sphere r 10 split for +Z: two faces of 628.3185307179584 and
+   628.3185307179587 (2π·100), worst relative error **3.6e-16** (bound 1e-6); the Z axis as the
+   view gives the same faces. Kernel level: the silhouette is the exact equator circle.
+2. `dw2_…`: cylinder r 10 h 20 seen along Y: 4 faces, the halves 628.3185307179587 each (π·r·h,
+   1e-9). With `split_body`: 3141.5926535897943 + 3141.592653589792, difference 2.3e-12 mm³
+   (**3.6e-16** of the total; bound 1e-9), each πr²h/2 within 1e-9; a sphere splits into two
+   hemispheres the same way.
+3. `dw3_…`: a loft through three off-axis circles (B-spline lateral faces) seen along X: two
+   new edges, 202 samples, max distance to the silhouette found by bisection on the original
+   surface **3.8e-11 mm** (bound 1e-4). Kernel level on a bicubic B-spline patch viewed along
+   (1, 0, 0.2): traced curve and split edge **4.8e-7 mm** off; torus traced along its axis
+   4.7e-8 mm.
+- Also: a torus R 20 r 5 seen along its axis splits at its outer and inner circles (two faces of
+  2π²Rr within 1e-9) and its body into equal halves; a box and a cylinder seen along its axis
+  report `NoSilhouette`; the off-axis loft's silhouette is refused for `split_body` as not
+  planar; a non-direction view is `Invalid { view }`. Feature computes take 13..340 ms in the
+  tests (the loft case, including the loft itself, is the slowest).
+- UI (kittest `silhouette_split_dialog_previews_the_halves_then_the_split_body_and_commits`):
+  cylinder r 10 h 20, Front view: the face-split preview job ran 4.2 ms, the split-body preview
+  11.0 ms (both under the 150 ms grace, so no spinner, as UI-29 wants); slowest UI frame 2.9 ms;
+  OK adds one `solid.silhouette_split` (undo "Silhouette Split"), two bodies of 4 faces.
+
+**Deviations.**
+- `SilhouetteSplit::body` added; `faces` optional (see above). Kernel API `silhouette_split`
+  added next to `silhouette_curves` (seam merge, see above).
+- No "current view" direction: a `RefInput` cannot hold the camera's direction; planes, axes,
+  planar faces and straight edges only.
+- `split_body` needs a planar silhouette (sphere, cylinder side-on, torus along its axis, any
+  silhouette lying in one plane); it cuts the whole body with that plane. A non-planar
+  silhouette (Fusion splits along a ruled surface through it) is refused with a message.
+- `amg-occt-sys::silhouette_tool` (the untrimmed edges) is bridged but only used inside C++.
+
+**Leftovers.**
+- Silhouettes that cross themselves (a torus seen side-on: four circles meeting at points)
+  come out invalid ("silhouette_split produced an invalid shape"): the tracer turns crossings
+  into corners. Needs crossing points solved explicitly and split there.
+- Body split along a non-planar silhouette (sweep the curves along the view into a tool
+  surface).
+- No benchmark: the vision document sets no silhouette budget.
+
 ## Interface changes
 
 ### 2026-11-30: UI-26 (lane D, S11) - additive change in `amg_features::dialog`
@@ -3105,3 +3190,15 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
   `solid-pipe` (`gen_cmd_icons.py`, `assets/icons/cmd/solid-{coil,pipe}.svg`,
   `icons::cmd::{SOLID_COIL, SOLID_PIPE}` in `FEATURE_SET`). Running `gen_cmd_icons.py` today
   also rewrites `mesh-wall-thickness.svg` (a pre-existing drift; that file was left as it is).
+
+### 2026-12-02: SOL-22 (lane A) - silhouette split
+- New public items in `amg_features::solid` (S04-owned): `SilhouetteSplit` (re-exported from
+  `solid`, with `SilhouetteSplit::new(body, view)`), kind `solid.silhouette_split` (v1), dialog
+  registration. New variant `SolidError::NoSilhouette` (the enum is `#[non_exhaustive]`).
+- Crate-visible only: `split::body::split_participant` (SplitBody's split, order and naming,
+  now shared), `split::silhouette::fit_plane`.
+- `amg-brep` / `amg-occt-sys`: R-S04-4 as S02's Interface changes (2026-12-02) record.
+- S11 / lane D (`amg-ui` framework; minimal and additive): UI-24 pictogram
+  `solid-silhouette-split` (`gen_cmd_icons.py`, `assets/icons/cmd/solid-silhouette-split.svg`,
+  `icons::cmd::SOLID_SILHOUETTE_SPLIT` in `FEATURE_SET`). No other UI code.
+- No new dependency; `THIRD_PARTY.md` unchanged.

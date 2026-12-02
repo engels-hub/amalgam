@@ -8,7 +8,7 @@
 //! then centroid (x, y, z). Piece 0 keeps the `BodyId`, piece `k ≥ 1` is `BodyId { self, k }`
 //! with `CreatedFrom { derived_from }` (TNP-21).
 
-use amg_brep::{BoolOpts, InputSub, Relation, SubKind};
+use amg_brep::{BoolOpts, BrepKernel, InputSub, Relation, SubKind};
 use amg_doc::naming::{OperandNaming, Role, SplitOrder, TopoKind};
 use amg_doc::{
     BodyChange, BodyChangeKind, BodyId, Dependency, EntityRef, Feature, FeatureError,
@@ -16,10 +16,10 @@ use amg_doc::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{invalid, no_split, split_tool, tool_dependency};
+use super::{SplitTool, invalid, no_split, split_tool, tool_dependency};
 use crate::construct::{OriginEntity, RefInput};
 use crate::solid::common::{
-    finish_naming, identity_result, live_body, op_kernel, solid_geom, with_job,
+    Participant, finish_naming, identity_result, live_body, op_kernel, solid_geom, with_job,
 };
 use crate::solid::error::{kernel_failure, kerr};
 
@@ -115,110 +115,129 @@ impl Feature for SplitBody {
         let w = p.shape.bbox().expanded(1.0);
         let tool = split_tool(ctx, k, &self.tool, self.extend_tool, &w)?;
         ctx.check_cancelled()?;
-        let split = with_job(ctx, |job| {
-            k.split(
-                std::slice::from_ref(p.shape),
-                std::slice::from_ref(&tool.shape),
-                &BoolOpts::default(),
-                job,
-            )
-        })
-        .map_err(|e| kernel_failure(ctx, Some(p.id), e, &mut out))?;
-        // Per-solid restrictions of an identity history: compound index → piece index.
-        let solids = identity_result(&split.shape).per_solid().map_err(kerr)?;
-        if solids.len() < 2 {
-            return Err(no_split(ctx, &self.tool));
-        }
-        let mut keyed = Vec::with_capacity(solids.len());
-        for (i, s) in solids.iter().enumerate() {
-            let m = k.mass_props(&s.shape).map_err(kerr)?;
-            keyed.push((order_key(tool.plane.as_ref(), &m), i));
-        }
-        keyed.sort_unstable();
-        let mut slot_of = vec![0u32; solids.len()];
-        for (slot, (_, i)) in (0u32..).zip(&keyed) {
-            slot_of[*i] = slot;
-        }
-        let nf = split.shape.count(SubKind::Face) as usize;
-        let mut piece_of_face = vec![u32::MAX; nf];
-        for (i, s) in solids.iter().enumerate() {
-            for (InputSub { operand, sub }, rel) in &s.history.entries {
-                if *operand == 0
-                    && sub.kind == SubKind::Face
-                    && matches!(rel, Relation::Kept(_))
-                    && let Some(x) = piece_of_face.get_mut(sub.index as usize)
-                {
-                    *x = (*x).min(slot_of[i]);
-                }
-            }
-        }
-
-        // Names of the whole result, then of each piece through its restriction.
-        let mut b = ctx.naming_builder();
-        let tool_operand = match tool.naming {
-            Some(n) => OperandNaming::Named(n),
-            None => OperandNaming::Anonymous,
-        };
-        b.from_history(
-            &[(0, OperandNaming::Named(p.naming)), (1, tool_operand)],
-            &split.history,
-        );
-        b.split_order(SplitOrder::PieceSlot, Some(piece_of_face));
-        if tool.naming.is_none() {
-            for face in 0..split.shape.count(SubKind::Face) {
-                let o = amg_brep::SubShape {
-                    kind: SubKind::Face,
-                    index: face,
-                };
-                let from_tool = split.history.sources_of(o).iter().any(|(i, rel)| {
-                    i.operand == 1
-                        && i.sub.kind == SubKind::Face
-                        && matches!(rel, Relation::Modified(_) | Relation::Kept(_))
-                });
-                if from_tool {
-                    b.generated(
-                        TopoKind::Face,
-                        face,
-                        Role::new("SplitFace", 0),
-                        tool.source.clone(),
-                    );
-                }
-            }
-        }
-        let whole = finish_naming(b, k, &split.shape, &mut out)?;
-        let mut ordered: Vec<(u32, amg_brep::OpResult)> = solids
-            .into_iter()
-            .enumerate()
-            .map(|(i, s)| (slot_of[i], s))
-            .collect();
-        ordered.sort_by_key(|(slot, _)| *slot);
-        for (slot, piece) in ordered {
-            let mut nb = ctx.naming_builder();
-            nb.from_history(&[(0, OperandNaming::Named(&whole))], &piece.history);
-            let naming = finish_naming(nb, k, &piece.shape, &mut out)?;
-            let change = if slot == 0 {
-                BodyChangeKind::Modified {
-                    geom: solid_geom(piece.shape),
-                    naming: Some(naming),
-                }
-            } else {
-                BodyChangeKind::CreatedFrom {
-                    geom: solid_geom(piece.shape),
-                    naming: Some(naming),
-                    derived_from: p.id,
-                }
-            };
-            out.bodies.push(BodyChange {
-                id: if slot == 0 {
-                    p.id
-                } else {
-                    ctx.new_body_id(slot)
-                },
-                change,
-            });
-        }
+        split_participant(ctx, k, &p, &tool, |c| no_split(c, &self.tool), &mut out)?;
         Ok(out)
     }
+}
+
+/// Splits `p` by `tool` (a plane, face or body) into solids, ordered and named as a split body
+/// (module docs), and pushes their body changes to `out`: piece 0 keeps `p`'s id, piece `k` is
+/// `BodyId { self, k }` created from it. Shared with `solid.silhouette_split` (SOL-22), whose
+/// "split body" option cuts along the silhouette's plane.
+///
+/// # Errors
+/// `on_no_split(ctx)` when fewer than two solids come out; kernel and naming errors.
+pub(crate) fn split_participant(
+    ctx: &RecomputeCtx<'_>,
+    k: &dyn BrepKernel,
+    p: &Participant<'_>,
+    tool: &SplitTool<'_>,
+    on_no_split: impl FnOnce(&RecomputeCtx<'_>) -> FeatureError,
+    out: &mut FeatureOutput,
+) -> Result<(), FeatureError> {
+    let split = with_job(ctx, |job| {
+        k.split(
+            std::slice::from_ref(p.shape),
+            std::slice::from_ref(&tool.shape),
+            &BoolOpts::default(),
+            job,
+        )
+    })
+    .map_err(|e| kernel_failure(ctx, Some(p.id), e, out))?;
+    // Per-solid restrictions of an identity history: compound index → piece index.
+    let solids = identity_result(&split.shape).per_solid().map_err(kerr)?;
+    if solids.len() < 2 {
+        return Err(on_no_split(ctx));
+    }
+    let mut keyed = Vec::with_capacity(solids.len());
+    for (i, s) in solids.iter().enumerate() {
+        let m = k.mass_props(&s.shape).map_err(kerr)?;
+        keyed.push((order_key(tool.plane.as_ref(), &m), i));
+    }
+    keyed.sort_unstable();
+    let mut slot_of = vec![0u32; solids.len()];
+    for (slot, (_, i)) in (0u32..).zip(&keyed) {
+        slot_of[*i] = slot;
+    }
+    let nf = split.shape.count(SubKind::Face) as usize;
+    let mut piece_of_face = vec![u32::MAX; nf];
+    for (i, s) in solids.iter().enumerate() {
+        for (InputSub { operand, sub }, rel) in &s.history.entries {
+            if *operand == 0
+                && sub.kind == SubKind::Face
+                && matches!(rel, Relation::Kept(_))
+                && let Some(x) = piece_of_face.get_mut(sub.index as usize)
+            {
+                *x = (*x).min(slot_of[i]);
+            }
+        }
+    }
+
+    // Names of the whole result, then of each piece through its restriction.
+    let mut b = ctx.naming_builder();
+    let tool_operand = match tool.naming {
+        Some(n) => OperandNaming::Named(n),
+        None => OperandNaming::Anonymous,
+    };
+    b.from_history(
+        &[(0, OperandNaming::Named(p.naming)), (1, tool_operand)],
+        &split.history,
+    );
+    b.split_order(SplitOrder::PieceSlot, Some(piece_of_face));
+    if tool.naming.is_none() {
+        for face in 0..split.shape.count(SubKind::Face) {
+            let o = amg_brep::SubShape {
+                kind: SubKind::Face,
+                index: face,
+            };
+            let from_tool = split.history.sources_of(o).iter().any(|(i, rel)| {
+                i.operand == 1
+                    && i.sub.kind == SubKind::Face
+                    && matches!(rel, Relation::Modified(_) | Relation::Kept(_))
+            });
+            if from_tool {
+                b.generated(
+                    TopoKind::Face,
+                    face,
+                    Role::new("SplitFace", 0),
+                    tool.source.clone(),
+                );
+            }
+        }
+    }
+    let whole = finish_naming(b, k, &split.shape, out)?;
+    let mut ordered: Vec<(u32, amg_brep::OpResult)> = solids
+        .into_iter()
+        .enumerate()
+        .map(|(i, s)| (slot_of[i], s))
+        .collect();
+    ordered.sort_by_key(|(slot, _)| *slot);
+    for (slot, piece) in ordered {
+        let mut nb = ctx.naming_builder();
+        nb.from_history(&[(0, OperandNaming::Named(&whole))], &piece.history);
+        let naming = finish_naming(nb, k, &piece.shape, out)?;
+        let change = if slot == 0 {
+            BodyChangeKind::Modified {
+                geom: solid_geom(piece.shape),
+                naming: Some(naming),
+            }
+        } else {
+            BodyChangeKind::CreatedFrom {
+                geom: solid_geom(piece.shape),
+                naming: Some(naming),
+                derived_from: p.id,
+            }
+        };
+        out.bodies.push(BodyChange {
+            id: if slot == 0 {
+                p.id
+            } else {
+                ctx.new_body_id(slot)
+            },
+            change,
+        });
+    }
+    Ok(())
 }
 
 register_feature!(SplitBody, "solid.split_body", version = 1);
