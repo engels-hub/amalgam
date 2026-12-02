@@ -29,7 +29,16 @@
 //!   or the union (concave) of three half-spaces; the tool runs past the end face, and where two
 //!   filleted edges meet there (a loop corner) the two tools overlap into the miter.
 //!
-//! Three or more filleted edges at a vertex are KH-19's (corner patches).
+//! - **corner** (KH-19, straight spines): exactly three filleted edges meet at a vertex of three
+//!   planes. Each tool stops at a *setback* plane normal to its spine, far enough from the
+//!   vertex that no two contact strips overlap there; [`super::corner`] then cuts the corner
+//!   region out of the boolean result and fills the hole with a G1 patch.
+//! - **mixed two-blend vertex** (KH-19, straight spines): two filleted edges of one convexity
+//!   meet at a vertex of three planes whose third edge is the other way (a reflex corner of the
+//!   face they share); each tool stops in its section plane through the vertex, where its edge
+//!   ends.
+//!
+//! More than three filleted edges at a vertex are out of scope.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
@@ -45,6 +54,8 @@ use crate::opts::{
     BoolOp, BoolOpts, FilletOpts, FilletShape, FilletSpec, PrismExtent, PrismOpts, UnifyOpts,
 };
 use crate::shape::{EdgeId, FaceId, Shape, SubKind, SubShape, VertexId};
+
+use super::corner::{self, CornerBlend, CornerFace, CornerSpec, PatchKind};
 
 /// The largest fuzzy value the fast path uses, mm (KH-04 Done-when 2: results within 1e-5 mm).
 pub(crate) const FAST_FUZZY_CAP: f64 = 1e-5;
@@ -66,6 +77,19 @@ const PROPAGATION_COS: f64 = 0.999_800_006_666; // cos(2e-2)
 const MIN_END_COS: f64 = 0.2;
 /// Most boundary samples per edge.
 const MAX_SAMPLES: usize = 4096;
+/// A setback tool keeps at least this fraction of its radius in length.
+const MIN_TOOL_FRACTION: f64 = 0.1;
+/// Setbacks are this much longer than the least that keeps the contact strips apart (KH-19).
+const SETBACK_MARGIN: f64 = 0.25;
+/// Smallest setback, as a fraction of the radius (KH-19).
+const MIN_SETBACK: f64 = 0.5;
+/// A corner face whose angle at the vertex is within this of π is out of scope, rad.
+const FLAT_FACE_ANGLE: f64 = 1e-3;
+/// A face path's middle control point lies at least this fraction of the setback short of
+/// each contact point, along the contact line (KH-19).
+const MIN_PATH_LEAD: f64 = 0.15;
+/// Points per face path in the corner checks.
+const PATH_SAMPLES: usize = 24;
 
 fn cross2(a: Vec2, b: Vec2) -> f64 {
     a.x * b.y - a.y * b.x
@@ -361,6 +385,9 @@ enum End {
     Exact,
     /// The tool runs on by `by` mm, past an end face that is perpendicular to the spine or not.
     Extended { by: f64, perpendicular: bool },
+    /// The tool stops `by` mm before the vertex, in the spine's normal plane there (KH-19: a
+    /// corner patch fills the rest).
+    Setback { by: f64 },
 }
 
 /// One edge of the fast path.
@@ -534,6 +561,8 @@ pub(crate) struct Plan {
     allowed: BTreeSet<FaceId>,
     /// Every tool ends exactly and no two tools overlap: the volume is known.
     exact_volume: Option<f64>,
+    /// The three-edge corners (KH-19), patched after the booleans.
+    pub(crate) corners: Vec<CornerSpec>,
 }
 
 impl Plan {
@@ -583,28 +612,33 @@ pub(crate) fn plan(
         };
         blends.push(b);
     }
-    if ends(k, s, &mut blends).is_none() {
+    let Some(corners) = ends(k, s, &mut blends) else {
         tracing::debug!("analytic fillet: an end vertex is out of scope");
         return None;
-    }
+    };
     contours(&mut blends);
     let Some(allowed) = strips(k, s, &blends) else {
         tracing::debug!("analytic fillet: a contact strip leaves its face or overlaps another");
         return None;
     };
-    let exact = blends.iter().all(|b| {
-        b.ends.iter().all(|e| {
-            matches!(
-                e,
-                End::Exact
-                    | End::None
-                    | End::Extended {
-                        perpendicular: true,
-                        ..
-                    }
-            )
-        })
-    });
+    if !corners.iter().all(|c| corner_clear(k, s, c)) {
+        tracing::debug!("analytic fillet: a corner region reaches another edge of its face");
+        return None;
+    }
+    let exact = corners.is_empty()
+        && blends.iter().all(|b| {
+            b.ends.iter().all(|e| {
+                matches!(
+                    e,
+                    End::Exact
+                        | End::None
+                        | End::Extended {
+                            perpendicular: true,
+                            ..
+                        }
+                )
+            })
+        });
     let exact_volume = if exact {
         let v = match volume {
             Some(v) => v,
@@ -624,6 +658,7 @@ pub(crate) fn plan(
         blends,
         allowed,
         exact_volume,
+        corners,
     })
 }
 
@@ -649,8 +684,9 @@ fn around(s: &Shape, v: VertexId) -> (BTreeSet<FaceId>, BTreeSet<EdgeId>) {
     (faces, edges)
 }
 
-/// Decides how every blend ends (module docs), or `None` when an end is out of scope.
-fn ends(k: &dyn BrepKernel, s: &Shape, blends: &mut [Blend]) -> Option<()> {
+/// Decides how every blend ends (module docs) and returns the three-edge corners, or `None`
+/// when an end is out of scope.
+fn ends(k: &dyn BrepKernel, s: &Shape, blends: &mut [Blend]) -> Option<Vec<CornerSpec>> {
     let mut at: BTreeMap<u32, Vec<(usize, usize)>> = BTreeMap::new();
     for (i, b) in blends.iter().enumerate() {
         if b.corner.spine.closed() {
@@ -662,6 +698,7 @@ fn ends(k: &dyn BrepKernel, s: &Shape, blends: &mut [Blend]) -> Option<()> {
         }
     }
     let mut decided: Vec<[End; 2]> = blends.iter().map(|b| b.ends).collect();
+    let mut corners = Vec::new();
     for (&v, users) in &at {
         let v = VertexId(v);
         if users.iter().any(|&(_, side)| side == 2) {
@@ -725,6 +762,14 @@ fn ends(k: &dyn BrepKernel, s: &Shape, blends: &mut [Blend]) -> Option<()> {
                 } else if cos < -PROPAGATION_COS {
                     tracing::debug!("analytic fillet: vertex {}: nearly tangent ({cos})", v.0);
                     return None;
+                } else if bi.convex() == bj.convex()
+                    && third_edge_opposes(k, s, bi, bj, v, &faces, &vedges)
+                {
+                    // KH-19: a corner of two blends whose third edge is the other way (a reflex
+                    // corner of the face they share): each blend ends where its edge ends, in
+                    // its section plane through the vertex; the tools do not meet.
+                    decided[*i][*si] = End::Exact;
+                    decided[*j][*sj] = End::Exact;
                 } else {
                     // A loop corner: both extended into the miter.
                     let (Some(mi), Some(mj)) = (
@@ -747,6 +792,16 @@ fn ends(k: &dyn BrepKernel, s: &Shape, blends: &mut [Blend]) -> Option<()> {
                     };
                 }
             }
+            [a, b, c] => {
+                let Some((setbacks, spec)) = corner_vertex(k, s, blends, [*a, *b, *c], v) else {
+                    tracing::debug!("analytic fillet: vertex {}: corner out of scope", v.0);
+                    return None;
+                };
+                for ((i, side), by) in [*a, *b, *c].into_iter().zip(setbacks) {
+                    decided[i][side] = End::Setback { by };
+                }
+                corners.push(spec);
+            }
             _ => {
                 tracing::debug!(
                     "analytic fillet: vertex {}: {} blends meet",
@@ -757,10 +812,51 @@ fn ends(k: &dyn BrepKernel, s: &Shape, blends: &mut [Blend]) -> Option<()> {
             }
         }
     }
+    // Setback tools must keep some length.
+    for (b, e) in blends.iter().zip(&decided) {
+        let back: f64 = e
+            .iter()
+            .map(|x| match x {
+                End::Setback { by } => *by,
+                _ => 0.0,
+            })
+            .sum();
+        if back > 0.0 && back + MIN_TOOL_FRACTION * b.r >= b.corner.spine.length() {
+            tracing::debug!("analytic fillet: edge {}: setbacks overlap", b.edge.0);
+            return None;
+        }
+    }
     for (b, e) in blends.iter_mut().zip(decided) {
         b.ends = e;
     }
-    Some(())
+    Some(corners)
+}
+
+/// KH-19: whether `v` is a vertex of three planes and three straight edges, two of them `a`'s
+/// and `b`'s and the third of the other convexity.
+fn third_edge_opposes(
+    k: &dyn BrepKernel,
+    s: &Shape,
+    a: &Blend,
+    b: &Blend,
+    _v: VertexId,
+    faces: &BTreeSet<FaceId>,
+    vedges: &BTreeSet<EdgeId>,
+) -> bool {
+    if faces.len() != 3
+        || vedges.len() != 3
+        || !faces
+            .iter()
+            .all(|f| matches!(s.surface(*f), Surface::Plane(_)))
+        || !matches!(a.corner.spine, Spine::Line { .. })
+        || !matches!(b.corner.spine, Spine::Line { .. })
+    {
+        return false;
+    }
+    let Some(&o) = vedges.iter().find(|&&e| e != a.edge && e != b.edge) else {
+        return false;
+    };
+    corner(k, s, o).is_some_and(|c| c.convex() != a.convex())
 }
 
 /// The leaving direction of edge `o` at vertex `v`.
@@ -867,6 +963,240 @@ fn extended(
     let tan = (1.0 - c * c).max(0.0).sqrt() / c;
     let reach = b.reach();
     Some(reach * (1.1 + tan))
+}
+
+/// A corner face, its two legs `(leg, face side)` and its sector angle at the vertex.
+type OnFace = (FaceId, (usize, usize), (usize, usize), f64);
+
+/// KH-19: the setbacks of the three straight blends `users` meeting at vertex `v` of three
+/// planes, and the corner they leave for the patch, or `None` when the corner is out of scope.
+///
+/// On each face the two blends' contact strips overlap near the vertex in a parallelogram (a
+/// face angle below π) or not at all (above π). A blend's setback is the farthest that
+/// parallelogram, and the point `K` where the two contact lines cross, reach along its edge on
+/// either face, plus [`SETBACK_MARGIN`], and at least [`MIN_SETBACK`] times the radius. The
+/// patch boundary on a face is the quadratic Bézier from one blend's contact point at its
+/// setback through `K` to the other's: it leaves each contact point along the contact line.
+#[allow(
+    clippy::too_many_lines,
+    reason = "setbacks, then the paths per face, in one pass"
+)]
+fn corner_vertex(
+    k: &dyn BrepKernel,
+    s: &Shape,
+    blends: &[Blend],
+    users: [(usize, usize); 3],
+    v: VertexId,
+) -> Option<([f64; 3], CornerSpec)> {
+    struct Leg {
+        u: Vec3,
+        w: [Vec3; 2],
+        d: f64,
+        r: f64,
+    }
+    let (faces, vedges) = around(s, v);
+    if faces.len() != 3 || vedges.len() != 3 {
+        return None;
+    }
+    let edges: BTreeSet<EdgeId> = users.iter().map(|&(i, _)| blends[i].edge).collect();
+    if edges != vedges {
+        return None;
+    }
+    let p = s.vertex_point(v);
+    let mut legs = Vec::with_capacity(3);
+    for &(i, side) in &users {
+        let b = &blends[i];
+        let Spine::Line { eu, ev, .. } = b.corner.spine else {
+            return None;
+        };
+        let u = leaving(&b.corner.spine, side == 0);
+        let w = [0, 1].map(|j| eu * b.corner.a[j].x + ev * b.corner.a[j].y);
+        legs.push(Leg {
+            u,
+            w,
+            d: b.d,
+            r: b.r,
+        });
+    }
+    let scale = legs.iter().map(|l| l.d.max(l.r)).fold(0.0, f64::max);
+    // Per face: the two legs on it (leg, face side), ordered so that the face sector runs from
+    // the first leg's edge towards its `w`, and the sector angle.
+    let mut on_face: Vec<OnFace> = Vec::with_capacity(3);
+    let mut ext = [0.0_f64; 3];
+    for &f in &faces {
+        if !matches!(s.surface(f), Surface::Plane(_)) {
+            return None;
+        }
+        let holders: Vec<(usize, usize)> = (0..3)
+            .flat_map(|l| (0..2).map(move |side| (l, side)))
+            .filter(|&(l, side)| blends[users[l].0].corner.faces[side] == f)
+            .collect();
+        let &[(li, si), (lj, sj)] = holders.as_slice() else {
+            return None;
+        };
+        if li == lj {
+            return None;
+        }
+        let (a, b) = (&legs[li], &legs[lj]);
+        let (ui, wi, uj, wj) = (a.u, a.w[si], b.u, b.w[sj]);
+        let alpha = {
+            let t = uj.dot(wi).atan2(uj.dot(ui));
+            if t < 0.0 { t + TAU } else { t }
+        };
+        // The second leg's `w` turns back into the sector.
+        let back = ui * alpha.sin() - wi * alpha.cos();
+        if wj.dot(back) < 0.999 || (alpha - PI).abs() < FLAT_FACE_ANGLE || alpha < MIN_ANGLE {
+            return None;
+        }
+        if alpha < PI {
+            let (sij, sji) = (ui.dot(wj), uj.dot(wi));
+            if sij <= 1e-9 || sji <= 1e-9 {
+                return None;
+            }
+            let cw = wi.dot(wj);
+            for y in [0.0, a.d] {
+                for c in [0.0, b.d] {
+                    ext[li] = ext[li].max((c - y * cw) / sij);
+                }
+            }
+            for y in [0.0, b.d] {
+                for c in [0.0, a.d] {
+                    ext[lj] = ext[lj].max((c - y * cw) / sji);
+                }
+            }
+        }
+        // The contact lines cross at K: along leg i at (d_j + d_i·cos α) / sin α, along leg j
+        // at (d_i + d_j·cos α) / sin α. The path leaves each contact point towards K, so K
+        // must lie short of both setbacks.
+        let (sa, ca) = (alpha.sin(), alpha.cos());
+        ext[li] = ext[li].max((b.d + a.d * ca) / sa);
+        ext[lj] = ext[lj].max((a.d + b.d * ca) / sa);
+        on_face.push((f, (li, si), (lj, sj), alpha));
+    }
+    let setback: [f64; 3] =
+        [0, 1, 2].map(|l| (ext[l] * (1.0 + SETBACK_MARGIN)).max(MIN_SETBACK * legs[l].r));
+    let mut cblends = Vec::with_capacity(3);
+    for (l, &(i, _)) in users.iter().enumerate() {
+        let b = &blends[i];
+        let leg = &legs[l];
+        let end = p + leg.u * setback[l];
+        cblends.push(CornerBlend {
+            r: b.r,
+            setback: setback[l],
+            end,
+        });
+    }
+    let mut cfaces = Vec::with_capacity(3);
+    for &(f, (li, si), (lj, sj), alpha) in &on_face {
+        let (a, b) = (&legs[li], &legs[lj]);
+        let (ui, wi, uj, wj) = (a.u, a.w[si], b.u, b.w[sj]);
+        let ei = p + ui * setback[li];
+        let ej = p + uj * setback[lj];
+        let ai = ei + wi * a.d;
+        let aj = ej + wj * b.d;
+        // The in-face angle of `q` from the first leg's edge, in [0, 2π).
+        let angle_of = |q: Point3| {
+            let w = q - p;
+            let t = w.dot(wi).atan2(w.dot(ui));
+            if t < 0.0 { t + TAU } else { t }
+        };
+        // The path is the quadratic Bézier `a_i, K, a_j`, K where the contact lines cross: it
+        // leaves each contact point along the contact line (square to the blend's end arc, so
+        // the patch corners there are twist-compatible) and stays in the triangle.
+        let x = (b.d + a.d * alpha.cos()) / alpha.sin();
+        let kp = p + ui * x + wi * a.d;
+        let ang = angle_of(kp);
+        if !(x.is_finite() && (kp - p).length() <= 10.0 * scale && ang > 0.0 && ang < alpha) {
+            return None;
+        }
+        let ctrl = [ai, kp, aj];
+        let path = corner::bezier_points(&ctrl, PATH_SAMPLES);
+        // The path stays off both open strips (beyond the setbacks) and inside the sector.
+        for &q in &path {
+            let off = q - p;
+            let inside = |u: Vec3, ww: Vec3, sb: f64, d: f64| {
+                off.dot(u) > sb * (1.0 + 1e-9) + 1e-9
+                    && off.dot(ww) > 1e-9
+                    && off.dot(ww) < d * (1.0 - 1e-9)
+            };
+            if inside(ui, wi, setback[li], a.d) || inside(uj, wj, setback[lj], b.d) {
+                return None;
+            }
+            if off.length() > 1e-9 && angle_of(q) > alpha + 1e-9 {
+                return None;
+            }
+        }
+        // The path must leave both contact points towards the vertex, inside the face.
+        let towards = |at: Point3, u: Vec3, sb: f64| (kp - at).dot(u) < -MIN_PATH_LEAD * sb;
+        if !(towards(ai, ui, setback[li]) && towards(aj, uj, setback[lj])) {
+            return None;
+        }
+        let mut polygon = vec![p, ei];
+        polygon.extend(path.iter().copied());
+        polygon.push(ej);
+        let normal = face_normal(k, s, f, p)?;
+        cfaces.push(CornerFace {
+            face: f,
+            normal,
+            ctrl,
+            polygon,
+        });
+    }
+    let blends3: [CornerBlend; 3] = cblends.try_into().ok()?;
+    let faces3: [CornerFace; 3] = cfaces.try_into().ok()?;
+    Some((
+        setback,
+        CornerSpec {
+            vertex: v,
+            point: p,
+            blends: blends3,
+            faces: faces3,
+            scale,
+        },
+    ))
+}
+
+/// KH-19: whether every corner region (the face part around the vertex that the patch
+/// replaces) is free of the face's other edges.
+fn corner_clear(k: &dyn BrepKernel, s: &Shape, c: &CornerSpec) -> bool {
+    let spacing = 0.25
+        * c.blends
+            .iter()
+            .map(|b| b.setback.min(b.r))
+            .fold(f64::INFINITY, f64::min);
+    let eps = 1e-7 * (1.0 + c.scale);
+    for cf in &c.faces {
+        let Some(&first) = cf.polygon.get(1) else {
+            return false;
+        };
+        let x = (first - c.point).normalize_or_zero();
+        let y = cf.normal.cross(x).normalize_or_zero();
+        let flat: Vec<Vec2> = cf
+            .polygon
+            .iter()
+            .map(|q| Vec2::new((*q - c.point).dot(x), (*q - c.point).dot(y)))
+            .collect();
+        for &e in s.face_edges(cf.face) {
+            let [v0, v1] = s.edge_vertices(e);
+            if v0 == c.vertex || v1 == c.vertex {
+                continue;
+            }
+            let Some(pts) = edge_samples(k, s, e, spacing) else {
+                return false;
+            };
+            for q in pts {
+                let w = q - c.point;
+                if w.dot(cf.normal).abs() > 1e-6 * (1.0 + c.scale) {
+                    continue;
+                }
+                let q2 = Vec2::new(w.dot(x), w.dot(y));
+                if corner::in_polygon(&flat, q2, eps) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// Numbers the tangent chains (contours) in blend order.
@@ -1054,6 +1384,7 @@ fn tool(k: &dyn BrepKernel, b: &Blend, ctx: &JobCtx) -> KResult<Shape> {
     let (lo, hi) = spine.range();
     let ext = |e: End| match e {
         End::Extended { by, .. } => by,
+        End::Setback { by } => -by,
         End::Exact | End::None => 0.0,
     };
     let (m0, m1) = (ext(b.ends[0]), ext(b.ends[1]));
@@ -1129,6 +1460,7 @@ pub(crate) fn build(
     s: &Shape,
     plan: &Plan,
     ladder: &[f64],
+    patch: PatchKind,
     accept: &dyn Fn(&Shape) -> Result<(), String>,
     ctx: &JobCtx,
 ) -> KResult<Built> {
@@ -1145,7 +1477,14 @@ pub(crate) fn build(
     let mut last = op_failed("no fuzzy rung was tried");
     for &fuzzy in ladder {
         ctx.checkpoint()?;
-        match attempt(k, s, plan, &cut_tools, &fuse_tools, fuzzy, ctx) {
+        let tried = attempt(k, s, plan, &cut_tools, &fuse_tools, fuzzy, ctx).and_then(|r| {
+            if plan.corners.is_empty() {
+                Ok(r)
+            } else {
+                corner::finish(k, &r, &plan.corners, patch, ctx)
+            }
+        });
+        match tried {
             Ok(result) => match accept(&result.shape) {
                 Ok(()) => return Ok(Built { result, fuzzy }),
                 Err(why) => last = op_failed(&why),

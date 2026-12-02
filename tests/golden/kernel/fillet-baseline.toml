@@ -5,7 +5,7 @@
 # (or the ignored test `kernel_corpus::full_fillet_corpus` with AMG_HARNESS_WRITE_BASELINE=1).
 # Never drop an id to make a regression pass.
 schema = 1
-kernel_version = "occt-8.0.1;amg-brep-1;policy-5"
+kernel_version = "occt-8.0.1;amg-brep-1;policy-6"
 
 [strategy.hardened]
 cases = 216
@@ -117,12 +117,15 @@ passing = [
     "fillet/synthetic/prism_mixed_edges-0005",
     "fillet/synthetic/prism_mixed_edges-0006",
     "fillet/synthetic/prism_mixed_edges-0007",
+    "fillet/synthetic/prism_mixed_edges-0008",
     "fillet/synthetic/prism_mixed_edges-0009",
     "fillet/synthetic/prism_mixed_edges-0010",
     "fillet/synthetic/prism_mixed_edges-0011",
     "fillet/synthetic/prism_mixed_edges-0012",
+    "fillet/synthetic/prism_mixed_edges-0013",
     "fillet/synthetic/prism_mixed_edges-0014",
     "fillet/synthetic/prism_mixed_edges-0015",
+    "fillet/synthetic/prism_mixed_edges-0016",
     "fillet/synthetic/prism_mixed_edges-0017",
     "fillet/synthetic/prism_mixed_edges-0018",
     "fillet/synthetic/prism_mixed_edges-0019",

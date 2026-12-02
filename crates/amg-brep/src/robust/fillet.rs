@@ -34,6 +34,7 @@ use amg_core::{Diagnostic, Severity};
 use amg_jobs::JobCtx;
 
 use super::chain::{Chain, Strategy, record_failure, with_deadline};
+use super::corner::{DEFAULT_PATCH, PatchKind};
 use super::heal::heal_capped;
 use super::{
     HealLevel, RetryPolicy, RobustCtx, RobustError, RobustOutput, RobustReport, StrategyId,
@@ -248,16 +249,21 @@ pub fn fillet(
         Ok(chain) => chain.report().attempts.clone(),
         Err(e) => e.report.attempts.clone(),
     };
-    let out = match fast_path(k, s, edges, base, &gate, p, cx) {
+    let out = match fast_path(k, s, edges, base, &gate, p, cx, DEFAULT_PATCH) {
         Fast::OutOfScope => {
             next.and_then(|chain| chain.run(later_strategies(k, s, edges, base, &gate, cx)))
         }
         Fast::Accepted(mut out) => {
+            let id = out.report.accepted.unwrap_or(StrategyId::AnalyticFastPath);
+            let what = if id == StrategyId::CornerPatch {
+                "the analytic fast path with corner patches"
+            } else {
+                "the analytic fast path"
+            };
             out.report.warnings.insert(
                 0,
                 format!(
-                    "fillet built with the analytic fast path ({}) after {} failed attempt(s)",
-                    StrategyId::AnalyticFastPath,
+                    "fillet built with {what} ({id}) after {} failed attempt(s)",
                     before.len()
                 ),
             );
@@ -387,8 +393,26 @@ pub fn analytic_only(
     p: &RetryPolicy,
     cx: &RobustCtx<'_>,
 ) -> Option<Result<RobustOutput, RobustError>> {
+    analytic_only_with(k, s, edges, base, p, cx, DEFAULT_PATCH)
+}
+
+/// [`analytic_only`] with three-edge corners filled by `patch` (KH-19: both corner patch
+/// candidates are measured through this; [`fillet`] uses [`DEFAULT_PATCH`]).
+///
+/// # Errors
+/// As [`analytic_only`]; the attempt is `CornerPatch` when the edge set has a three-edge
+/// corner.
+pub fn analytic_only_with(
+    k: &dyn BrepKernel,
+    s: &Shape,
+    edges: &[(EdgeId, FilletSpec)],
+    base: &FilletOpts,
+    p: &RetryPolicy,
+    cx: &RobustCtx<'_>,
+    patch: PatchKind,
+) -> Option<Result<RobustOutput, RobustError>> {
     let gate = gate(k, s, edges, p);
-    match fast_path(k, s, edges, base, &gate, p, cx) {
+    match fast_path(k, s, edges, base, &gate, p, cx, patch) {
         Fast::OutOfScope => None,
         Fast::Accepted(out) => Some(Ok(out)),
         Fast::Stopped(e) => Some(Err(e)),
@@ -423,7 +447,12 @@ enum Fast {
 }
 
 /// The analytic fast path (module `analytic`) under the attempt deadline, its result through
-/// `gate` with the tolerance cap lowered to `max(1e-5 mm, input tolerance)`.
+/// `gate` with the tolerance cap lowered to `max(1e-5 mm, input tolerance)`. Three-edge corners
+/// are filled by `patch` (KH-19); such a plan logs its attempt as `CornerPatch`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the fast path's inputs and the patch choice"
+)]
 fn fast_path(
     k: &dyn BrepKernel,
     s: &Shape,
@@ -432,6 +461,7 @@ fn fast_path(
     gate: &Validation,
     p: &RetryPolicy,
     cx: &RobustCtx<'_>,
+    patch: PatchKind,
 ) -> Fast {
     use super::analytic::{self, FAST_FUZZY_CAP};
     use super::{Attempt, AttemptOutcome};
@@ -464,11 +494,16 @@ fn fast_path(
     };
     let start = std::time::Instant::now();
     let (r, late) = with_deadline(cx.job, p.attempt_deadline, |ctx| {
-        analytic::build(k, s, &plan, &ladder, &accept, ctx)
+        analytic::build(k, s, &plan, &ladder, patch, &accept, ctx)
     });
     let millis = u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX);
+    let id = if plan.corners.is_empty() {
+        StrategyId::AnalyticFastPath
+    } else {
+        StrategyId::CornerPatch
+    };
     let attempt = |outcome| Attempt {
-        strategy: StrategyId::AnalyticFastPath,
+        strategy: id,
         outcome,
         millis,
     };
@@ -496,7 +531,7 @@ fn fast_path(
             FailureClass::Timeout,
             format!(
                 "fillet attempt {} exceeded its {} ms deadline",
-                StrategyId::AnalyticFastPath,
+                id,
                 p.attempt_deadline.as_millis()
             ),
             None,
@@ -516,7 +551,7 @@ fn fast_path(
                 result: built.result,
                 report: RobustReport {
                     attempts: vec![attempt(AttemptOutcome::Accepted)],
-                    accepted: Some(StrategyId::AnalyticFastPath),
+                    accepted: Some(id),
                     max_tolerance,
                     warnings,
                 },

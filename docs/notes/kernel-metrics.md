@@ -790,3 +790,82 @@ rails) 50.0 ms preview / 59.8 ms validated; `4x8-centerline` (four octagons on a
 4 intermediates per gap) 33.7 / 44.4 ms; KH-08's typical 6 × 8 loft unchanged at 14.7 / 17.2 ms
 (budgets 100 / 300 ms). Corpus: railed results p95 87 ms (the validated railed result is also
 tessellated for the crossing test, since Gordon patches do not share v-samples).
+
+## 2026-12-02 — KH-19: three-edge corner patches, own patch vs `GeomPlate` (Open question 2)
+
+The analytic fast path (KH-04) now plans three-edge corners of planes: setback blends, the
+corner region cut out along Bézier face paths, a G1 patch over the 6-sided hole, sewing, and a
+continuity check inside the fillet (G0 ≤ 1e-5 mm, G1 ≤ 0.5° at 50 samples per patch edge).
+`POLICY_VERSION` 6. Sources: `kernel_corpus::full_fillet_corpus` (worker processes, 4 slots,
+test profile, shared machine; reports `D:/coding/amalgam-handoff/kh19/{before,after}.json`, not
+committed) and `tests/robust_fillet_corner.rs`.
+
+**Done-when 1 and 4 (harness, hardened = `HardenedKernel` → `robust::fillet::fillet`).**
+
+| set | before (policy 5) | **after (policy 6)** |
+|---|---|---|
+| `corner3` hardened valid Ok / 23 | 19 (82.6 %) | **22 (95.7 %)** |
+| `corner3` hardened p50 / p95 ms | 27.44 / 450.51 | 16.57 / 526.88 |
+| `prism_mixed_edges` hardened / 35 | 32 | **35** |
+| all hardened valid Ok / 191, invalid Ok, crashes | 186, 0, 1 | **189**, 0, 1 |
+| all raw valid Ok / 191 (unchanged code path) | 183 | 183 |
+| regressions against `fillet-baseline.toml` | – | **0** (3 ids added) |
+
+Gains: `prism_mixed_edges-0008` (also needs the KH-19 mixed two-blend vertex: two convex top
+edges at a reflex polygon vertex, each blend ending in its section plane), `-0013`, `-0016`;
+`MakeFillet` returns invalid shapes on all three (self-intersecting wires), and the chain now
+accepts `CornerPatch` after the failed `Direct` attempt: 949 / 527 / 470 ms through the whole
+chain. Still failing: `cube-all-edges-r5-sphere` (r = half the cube, the strips meet at the
+face centres; no setback fits) and the KH-09 crash `boolean_stack-0005` (not corner3). The
+other 19 corner3 cases are still solved by `Direct` (OCCT's own vertex blend), bit-identically
+(`robust_fillet_analytic::other_cases_equal_the_chain_alone`).
+
+**Done-when 2 (`corner_patches_are_g1`).** Every corner the fast path builds on the corpus with
+the default (own) patch, 41 corners in 19 cases (`analytic_only`, so also cases `Direct`
+solves): worst G0 1.1e-7 mm and G1 0.0009° to the faces around the patch, 1.9e-14 mm and 0.22°
+between the patch's own quads, at 50 samples per edge (foot points on both faces' surfaces).
+
+**Done-when 3: both candidates (`both_candidates_are_measured`, `print_corner_patches`).**
+Same corners, same setbacks, cut-out and sewing; only the fill differs. `GeomPlate` =
+`BRepOffsetAPI_MakeFilling` through `BrepKernel::fill_patch` (G1 to every support face, its
+defaults: degree 3, 15 points per edge, 2 iterations); for `GeomPlate` the numbers are those
+of the first corner of the case the fillet's own check (50 samples per edge) refused. The own
+patch's inner G0 is ≤ 1.9e-14 mm on every case.
+
+| case | corners | own: ms / corner | own: G0 mm | own: G1° faces / quads | `GeomPlate`: gap mm / G1° |
+|---|---|---|---|---|---|
+| `prism_mixed_edges-0007` | 1 | 363 | 6.5e-8 | 0.0001 / 0.020 | 1.75e-3 / 1.53 |
+| `prism_mixed_edges-0008` | 2 | 327 | 1.5e-8 | 0.0003 / 0.043 | 3.95e-4 / 0.60 |
+| `prism_mixed_edges-0013` | 1 | 364 | 1.6e-8 | 0.0001 / 0.020 | 6.93e-4 / 1.02 |
+| `prism_mixed_edges-0015` | 1 | 397 | 3.1e-8 | 0.0001 / 0.023 | 2.91e-4 / 0.25 |
+| `prism_mixed_edges-0016` | 1 | 312 | 2.0e-8 | 0.0009 / 0.045 | 1.67e-3 / 1.92 |
+| `prism_mixed_edges-0017` | 1 | 328 | 6.3e-8 | 0.0001 / 0.197 | 1.01e-3 / 1.01 |
+| `prism_mixed_edges-0025` | 1 | 377 | 2.7e-8 | 0.0001 / 0.019 | 6.55e-4 / 0.66 |
+| `prism_mixed_edges-0026` | 1 | 299 | 1.1e-7 | 0.0002 / 0.020 | 1.59e-3 / 1.04 |
+| `prism_mixed_edges-0030` | 1 | 296 | 8.5e-8 | 0.0003 / 0.053 | 9.57e-4 / 0.65 |
+| `prism_mixed_edges-0033` | 1 | 376 | 7.6e-8 | 0.0009 / 0.220 | 2.81e-3 / 1.79 |
+| `prism_mixed_edges-0034` | 1 | 286 | 4.8e-8 | 0.0001 / 0.007 | 3.62e-4 / 0.36 |
+| `boolean_stack-0019` | 1 | 282 | 1.0e-8 | 0.0001 / 0.003 | 1.14e-4 / 0.23 |
+| `cube-all-edges-r1` | 8 | 257 | 1.6e-8 | 0.0001 / 0.003 | 1.45e-4 / 0.23 |
+| `cube-all-edges-r3` | 8 | 263 | 4.7e-8 | 0.0001 / 0.003 | 5.03e-4 / 0.26 |
+| `cube-corner3-mixed-radii` | 1 | 254 | 4.7e-8 | 0.0001 / 0.017 | 1.17e-3 / 1.06 |
+| `cube-corner3-r2` | 1 | 271 | 3.1e-8 | 0.0001 / 0.003 | 3.52e-4 / 0.27 |
+| `cube-corner3-r4` | 1 | 243 | 6.3e-8 | 0.0001 / 0.003 | 7.04e-4 / 0.27 |
+| `l-block-concave-corner` | 1 | 295 | 1.6e-8 | 0.0001 / 0.050 | 4.03e-4 / 1.50 |
+| `pocket-all-edges-r1` | 8 | 260 | 1.6e-8 | 0.0001 / 0.045 | 1.28e-3 / 1.91 |
+| **within bounds** | 41 | p50 296, p95 377 | ≤ 1.1e-7 | **19 / 19** | **0 / 19** |
+
+**Winner: the own patch** (`corner::DEFAULT_PATCH = Own`; S20 Open question 2 closed).
+`GeomPlate` misses G0 by 11–280× at these defaults, so tuning its angle tolerance alone would
+not do; a tuned shim (R14 `plate.cpp`) was not built.
+
+**Timings (own patch).** Per corner, the whole fast path (`analytic_only_with`: setback tools
+and General Fuse booleans, split, cut-out, patch, sewing, continuity check, history) divided by
+the corners: p50 296 ms, p95 377 ms (`both_candidates_are_measured` run alone, debug test
+profile, shared machine; 519 / 1083 ms with four test threads at once). Debug-trace laps of one
+corner: split 5–10 ms, quads 30–60 ms (up to 4 variants), sewing 10–20 ms, continuity check
+~0.1 s (Gauss–Newton foot points on NURBS; 1 s with OCCT projections), history 30 ms; the rest
+is the booleans. Above 100 ms, so it only runs inside the chain, which
+`amg-features::solid::fillet` runs
+in an `amg-jobs` job (deadline, cancel, progress); the corner pass checks cancellation between
+steps and quads.

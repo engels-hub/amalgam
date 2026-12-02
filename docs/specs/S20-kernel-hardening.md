@@ -658,7 +658,7 @@ pub fn promote(dump_dir: &std::path::Path, corpus_dir: &std::path::Path, id: &st
 
 ### `amg_brep::robust` (KH-17, KH-03, KH-04, KH-19, KH-06, KH-08, KH-18)
 ```rust
-pub const POLICY_VERSION: u32 = 5; // bumped by any change of default chains/ladders/gate (2: KH-17 fix, 3: KH-03, 4: KH-04, 5: KH-04 fast path after Direct, QUESTIONS #105)
+pub const POLICY_VERSION: u32 = 6; // bumped by any change of default chains/ladders/gate (2: KH-17 fix, 3: KH-03, 4: KH-04, 5: KH-04 fast path after Direct, QUESTIONS #105, 6: KH-19 corner patches)
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RetryPolicy {
@@ -740,7 +740,8 @@ pub mod fillet {
     /// alone, then the 1.02·r̂ consistency check; ≤ 8 edges. Run as a background job.
     pub fn max_radius(k: &dyn BrepKernel, s: &Shape, edge: EdgeId, requested: f64,
         cx: &RobustCtx<'_>) -> Result<(f64, bool /* approximate */), RobustError>;
-    /// True if the edge set is fully inside the analytic fast-path scope (KH-04).
+    /// True if the edge set is fully inside the analytic fast-path scope (KH-04; KH-19: with
+    /// three-edge corners of planes, and two blends at a vertex whose third edge is the other way).
     pub fn analytic_scope(k: &dyn BrepKernel, s: &Shape, edges: &[(EdgeId, FilletSpec)]) -> bool;
     /// KH-04: `fillet` without the fast path (the KH-03 chain alone); what `fillet` gives when
     /// the direct attempt succeeds, and for edge sets outside `analytic_scope`.
@@ -750,6 +751,34 @@ pub mod fillet {
     /// scope or under `exact_only`. What `fillet` runs after a failed or refused direct attempt.
     pub fn analytic_only(k: &dyn BrepKernel, s: &Shape, edges: &[(EdgeId, FilletSpec)], base: &FilletOpts,
         p: &RetryPolicy, cx: &RobustCtx<'_>) -> Option<Result<RobustOutput, RobustError>>;
+    /// KH-19: `analytic_only` with a chosen corner patch (Open question 2 measurements);
+    /// `analytic_only` uses `corner::DEFAULT_PATCH`. A plan with corners is accepted as
+    /// `StrategyId::CornerPatch`, else `AnalyticFastPath`.
+    pub fn analytic_only_with(k: &dyn BrepKernel, s: &Shape, edges: &[(EdgeId, FilletSpec)], base: &FilletOpts,
+        p: &RetryPolicy, cx: &RobustCtx<'_>, patch: corner::PatchKind) -> Option<Result<RobustOutput, RobustError>>;
+}
+
+/// KH-19: three-edge corner patches of the analytic fillet (setback blends, G1 N-sided fill,
+/// sewing). Patch faces carry `OpRole::CornerPatch` and are `Generated` from the corner vertex.
+pub mod corner {
+    use super::*;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+    pub enum PatchKind { Plate /* OCCT GeomPlate via BrepKernel::fill_patch */, Own /* N Coons–Gregory quads, bicubic B-splines */ }
+    impl PatchKind { pub const ALL: [PatchKind; 2]; pub fn name(self) -> &'static str; }
+    pub const DEFAULT_PATCH: PatchKind = PatchKind::Own; // Open question 2, closed 2026-12-02
+    pub const MAX_G1_DEG: f64 = 0.5;     // the fillet's own acceptance check (Done-when 2)
+    pub const MAX_G0: f64 = 1e-5;        // mm
+    pub const CHECK_SAMPLES: usize = 50; // per patch edge
+    #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct PatchContinuity {
+        pub g0: f64, pub g1_deg: f64,             // to the faces around the patch
+        pub inner_g0: f64, pub inner_g1_deg: f64, // between the patch's own faces
+        pub edges: usize, pub samples: usize,
+    }
+    /// G0 (foot-point gap) and G1 (outward normal angle) at `samples` points per edge of `patch`.
+    pub fn continuity(k: &dyn BrepKernel, s: &Shape, patch: &[FaceId], samples: usize) -> KResult<PatchContinuity>;
+    /// The corner-patch faces of a fillet result, per input corner vertex (from the history).
+    pub fn patch_faces(h: &ShapeHistory) -> Vec<(VertexId, Vec<FaceId>)>;
 }
 
 pub mod loft {
@@ -884,7 +913,7 @@ open request.
 | R11 | Raw `thru_sections` (ruled/smooth, point sections, `max_degree`, compatibility check) and multi-section `pipe` as baseline + fallback engines | KH-05, KH-08 | yes (BREP-15) |
 | R12 | `kernel_version()` includes `robust::POLICY_VERSION` | KH-17 | yes |
 | R13 | Fast-path classification data: face `Surface` params, edge `Curve3` type, edge↔face adjacency, `eval_surface` with curvatures (also used by `CrossBoundaryField` for G2) | KH-04, KH-08 | yes (BREP-02/09); S20 computes dihedral angle/convexity itself |
-| R14 | `amg-occt-sys` accepts additive S20 shim files (`plate.cpp` for `GeomPlate` in KH-19, `gordon.cpp` for `GeomFill_Gordon` in KH-16/KH-18) under S02's bridge and CATEGORY conventions | KH-16, KH-18, KH-19 | done for KH-16 (`occt_nurbs.cpp`, which also holds the `GeomFill_Gordon` oracle; KH-16 log 2026-11-28); KH-19's `plate.cpp` open |
+| R14 | `amg-occt-sys` accepts additive S20 shim files (`plate.cpp` for `GeomPlate` in KH-19, `gordon.cpp` for `GeomFill_Gordon` in KH-16/KH-18) under S02's bridge and CATEGORY conventions | KH-16, KH-18, KH-19 | done for KH-16 (`occt_nurbs.cpp`, which also holds the `GeomFill_Gordon` oracle; KH-16 log 2026-11-28); KH-19 needed no new shim (the `GeomPlate` candidate runs through the existing `BrepKernel::fill_patch`, `occt_patch.cpp`; KH-19 log 2026-12-02) |
 | R15 | Bump the pin from OCCT 8.0.0 to **8.0.1** (current vcpkg port; S02 already notes it fixes the `Standard_Strtod` race). 8.0.0p1 replaced 8.0.0's experimental `GeomFill_Gordon`, and 8.0.1 made fillet reconstruction state thread-local. Both matter to S20 (Gordon oracle/engine, parallel harness). With 8.0.0, KH-16/KH-18 skip the OCCT Gordon parts | KH-16, KH-18, KH-02 | done (FND-13; the installed OCCT is 8.0.1 and ships the reworked `GeomFill_Gordon.hxx`, which KH-16 links) |
 | R16 | Ordered wire traversal (`BRepTools_WireExplorer`): `Shape::wire_edges(&self) -> Vec<(EdgeId, bool /* reversed */)>` | KH-16 | done inside `amg-brep` (KH-16): crate-private `Occ::wire_order` (shim `wire_edge_order`) behind the public `nurbs_conv::wire_to_chain`; no public `Shape::wire_edges` was added |
 | R17 | Additive `KernelWarning::Strategy { name: &'static str, detail: String }` so `HardenedKernel` can report a non-direct acceptance through `OpResult::warnings` | KH-17 | done (KH-17, 2026-11-28; S02 log note) |
@@ -903,7 +932,7 @@ open request.
 | KH-02 | Fillet corpus + harness: `robust::corpus` generators (`prism_vertical_edges` with exact volume oracle, `prism_mixed_edges`, `boolean_stack`, `radius_too_large`), ≥ 50 handmade cases, case schema, process-isolated harness (`kernel-harness` example / `amg-cli kernel harness`), report JSON, `docs/notes/kernel-metrics.md`, baseline files + smoke-subset CI test | KH-01, BREP-06 | P1 | Done | 1. ≥ 200 cases (≥ 120 synthetic from `seeds.toml`, ≥ 50 handmade committed, the rest harvested/owner under `AMG_TESTDATA_DIR` when present). 2. The exact-volume oracle agrees with a high-resolution tessellation volume within 1e-4 relative on 20 cases (validates the formula). 3. Baseline raw `MakeFillet` success, clean-failure, invalid-Ok and crash counts plus p50/p95 time are recorded in `kernel-metrics.md`. 4. The smoke subset (≈ 40 cases) runs in CI `golden` in < 2 min and fails when a baseline-passing case is broken on purpose. 5. An OCCT access violation in one case (injected) is reported as `Crash` and the run completes. |
 | KH-03 | Fillet strategy wrapper + diagnostics: `robust::fillet::fillet` chain (design §4), failing-edge isolation (OCCT report, then ddmin), `max_radius`, `FilletDiagnosis` for SOL-05 | KH-02, KH-17, SOL-05 | P1 | Done | 1. Full-corpus success rate ≥ the raw `MakeFillet` baseline (no loss; owner 2026-11-28: the success-rate gain moves to KH-04 and KH-19, which own the remaining baseline failures). 2. Zero regressions (every baseline-passing case still passes) and zero invalid `Ok`. 3. 100 % of failures name ≥ 1 failing edge and a `FailureClass`. 4. On `radius_too_large`, `max_radius` is within 2 % of the analytic limit; on other failures `r̂` succeeds and `1.02·r̂` fails in ≥ 95 % of cases (else flagged `approximate`). 5. Proptest: 256 generated parts give valid `Ok` or a classified `Err`, never a panic. 6. Before/after table in `kernel-metrics.md`. |
 | KH-04 | Analytic fast-path fillet: edge classification, exact blend surfaces (cylinder/torus/cone/pipe), trimming tools, General Fuse booleans with the fuzzy ladder, tangent chains; runs only after the direct `MakeFillet` attempt fails or is refused, before the rest of the KH-03 chain (owner 2026-11-29, QUESTIONS #105) | KH-03, KH-16, BREP-09 | P1 | Done | 1. ≥ 98 % success on the analytic-edge subset **without** 3-edge corners (tag `analytic & !corner3`). 2. Exact-oracle cases match volume within 1e-6 relative; all results BRepCheck-valid with `max_tolerance ≤ 1e-5 mm`. 3. p50 of the cases the direct attempt solves is unchanged vs KH-03 (their result and time are KH-03's); the fast path runs only after a direct failure or refusal (owner 2026-11-29, QUESTIONS #105). 4. Out-of-scope cases fall through unchanged (the chain result is bit-identical to KH-03 alone). 5. Zero regressions on the full corpus. |
-| KH-19 | 3-edge corner patches: setback blends, G1 N-sided fill with OCCT `GeomPlate` and our own patch candidate, sewing; decides Open question 2 | KH-04 | P1 | Todo | 1. ≥ 95 % success on the `corner3` subset (convex box corners, mixed convex/concave, unequal radii). 2. G1 deviation along patch boundaries ≤ 0.5° at 50 samples per boundary, G0 ≤ 1e-5 mm. 3. Both patch candidates are measured; the winner and its numbers are recorded in `kernel-metrics.md`, and Open question 2 is closed. 4. Zero regressions on the full corpus. |
+| KH-19 | 3-edge corner patches: setback blends, G1 N-sided fill with OCCT `GeomPlate` and our own patch candidate, sewing; decides Open question 2 | KH-04 | P1 | Review | 1. ≥ 95 % success on the `corner3` subset (convex box corners, mixed convex/concave, unequal radii). 2. G1 deviation along patch boundaries ≤ 0.5° at 50 samples per boundary, G0 ≤ 1e-5 mm. 3. Both patch candidates are measured; the winner and its numbers are recorded in `kernel-metrics.md`, and Open question 2 is closed. 4. Zero regressions on the full corpus. |
 | KH-05 | Loft corpus + harness: generators (`loft_translated`/`loft_similar_ruled` exact oracles, `loft_random_stack`, `loft_tangent_chains`, `loft_apex`, `loft_rails`, `loft_centerline`), ≥ 30 handmade classics, owner lofts (`$AMG_TESTDATA_DIR/kernel/loft/owner/`, QUESTIONS #7), failure-taxonomy label per case | KH-01, KH-02, BREP-15 | P1 | Done | 1. ≥ 150 cases (≥ 100 synthetic, ≥ 30 handmade; owner cases when supplied). 2. Each failing case is labelled with its failure class (preprocessing vs surface vs sewing vs validity). 3. Baselines for raw `ThruSections` and `MakePipeShell` are recorded in `kernel-metrics.md`. 4. Loft smoke subset in CI with its own baseline file. |
 | KH-06 | Section preprocessing (`robust::loft::prepare`): validation, orientation, tangent-chain merge, twist-minimising start alignment, arc-length edge-count matching, point sections, user mapping, twist/crossing warnings, `LoftDiagnostics` | KH-05, KH-12, KH-13, KH-16 | P1 | Done | 1. Run on the corpus with KH-08's builder stubbed by `ThruSections` on the prepared wires, **zero** cases fail in the preprocessing classes (orientation, start vertex/twist, edge count, tangent chains, point sections). 2. Proptests: matched segment counts equal; arc length preserved within 1e-9 relative; user-mapped points correspond exactly; alignment invariant under cyclic relabelling and reversal of inputs. 3. Every `SectionProblem` variant has a fixture with the right section index. 4. `prepare` takes < 5 ms for 6 sections × 32 segments (dialog live preview). |
 | KH-08 | Loft builder: `robust::loft::build` (prepare → `loft_surfaces` → faces → caps → sewing → solid → validation incl. self-interference), end conditions from adjacent faces (`CrossBoundaryField` impl), fallback chain (Own → ThruSections → PipeShell), `LoftOutput`, failure capture | KH-06, KH-14, KH-16, KH-17, BREP-09, BREP-10, SOL-01 | P1 | Done | 1. ≥ 98 % success on the loft corpus excluding rails/centerline cases. 2. 100 % of `Ok` results are BRepCheck-valid; closed sections give closed solids. 3. Sections reproduced within `fit_tol` (1e-5 mm); exact-oracle volumes within 1e-6 relative. 4. G1/G2 end conditions to adjacent planar/cylindrical faces measured on the B-rep: ≤ 1e-6 rad / ≤ 1e-5 relative. 5. `LoftReport` engine recorded; failures are captured as dumps. 6. Typical loft (≤ 6 sections × ≤ 8 edges) builds in < 100 ms (preview budget, S04) and < 300 ms including validation. |
@@ -975,6 +1004,12 @@ touches OCCT through `amg-brep`, and that gate is cleared (2026-10-20).
    (S00 Open question 2); not committed.
 2. Own N-sided corner patch vs OCCT `GeomPlate` for KH-19 (moved from KH-04). Decided on corpus
    results inside KH-19 (Done-when 3). Not an owner question.
+   **Closed 2026-12-02 (KH-19): the own patch.** On the 19 corpus cases with three-edge corners
+   (41 corners) the own patch passes G0 ≤ 1e-5 mm and G1 ≤ 0.5° at 50 samples per edge on all
+   19 (worst G0 1.1e-7 mm; G1 0.0009° to the faces around, 0.22° between its own quads), at a
+   p50 of 0.3 s per corner (p95 0.38 s). `GeomPlate` (`BRepOffsetAPI_MakeFilling` through `fill_patch`,
+   its defaults) passes on none: gaps 1.1e-4 … 2.8e-3 mm and normal angles 0.23 … 1.9° along the
+   boundary. `corner::DEFAULT_PATCH = Own`; numbers in `kernel-metrics.md` (KH-19).
 3. **(owner, proposed for QUESTIONS.md)** Automatic fuzzy-tolerance escalation cap: may recompute
    escalate up to **1e-3 mm** on its own, showing a health warning (recommended; far below
    FFF/MSLA resolution)? Or should it stop at 1e-5 mm and require an explicit "try harder"
@@ -2608,6 +2643,74 @@ touches OCCT through `amg-brep`, and that gate is cleared (2026-10-20).
   would give it); rails on closed lofts and with point sections; the `circle-3-arcs-to-4-arcs`
   exception (`amg-nurbs`, KH-14 follow-up); SOL-11 can draw `centerline_skin_sections`.
 
+### 2026-12-02 - KH-19 three-edge corner patches (Review)
+- **Landed (`amg-brep`, all in `robust`):** the analytic fast path (KH-04) now plans
+  three-edge corners. At a vertex of three planes where exactly three filleted straight edges
+  meet, each blend's tool stops at a **setback** plane (`End::Setback`): the farthest the two
+  contact strips on each face overlap (their parallelogram, and the point `K` where the contact
+  lines cross) plus 25 %, at least 0.5 r. New `robust::corner` (Interfaces): `finish` takes the
+  booleans' result, (1) imprints on each face the quadratic Bézier `a_i → K → a_j` between the
+  contact points (`split_faces`; it leaves each contact point along its contact line, square to
+  the blend's end arc), (2) removes the 3 face pieces and 3 steps around the vertex (a 6-sided
+  hole), (3) fills it, (4) sews (`sew`, 1e-4 mm, `make_solid`) and checks G0 ≤ 1e-5 mm and
+  G1 ≤ 0.5° at 50 samples on every patch edge (`continuity`; foot points by Gauss-Newton on the
+  faces' NURBS forms, about 0.1 s per corner instead of 1 s with OCCT projections). History:
+  KH-04's composed with the split and the sewing; the corner vertex is `Generated` into the
+  patch faces (`OpRole::CornerPatch`); the attempt is `StrategyId::CornerPatch`.
+- **Own patch (`corner/own.rs`):** central split of the N-sided hole into N quads around a
+  centre `Z`; internal Hermite curves from the side midpoints arrive at `Z` spread evenly
+  around `n_Z`; ribbons (cross derivatives) in each boundary's tangent plane (the support's,
+  or a field turning from the support's normal, to first order, into `n_Z` along the internal
+  curves); each quad is a Coons-Gregory patch, sampled on a 33 × 33 Chebyshev-Lobatto grid and
+  interpolated by a bicubic B-spline with the ribbons as end derivatives. One twist per quad
+  corner (the mean of the two ribbons', imposed on both) makes the corners compatible so the
+  tensor spline can follow; a spline-level self-check tries 4 variants (even/natural arrivals ×
+  one/two twists) and keeps the first under 0.4°. What it took: straight face paths gave
+  nearly flat hole corners (up to 171°) whose plane/cylinder twists disagree (1-2° after the
+  fit); following the support's normal into the hole turned fast near a cylinder's axis (11°);
+  thin quads at `Z` (arrivals 17° apart) and anisotropic quads needed the even spread, the
+  shared twist and the denser grid.
+- **Mixed two-blend vertices:** two blends of the same convexity at a vertex whose third edge
+  is the other way (a reflex corner of the face they share; `prism_mixed_edges-0008`'s top
+  edges at a reflex polygon vertex) were out of scope (`extended` needs all three edges alike);
+  each blend now ends in its section plane through the vertex (`End::Exact`), where its edge
+  ends. The result passes the volume oracle.
+- **Open question 2 closed: the own patch** (`corner::DEFAULT_PATCH`). Both candidates on all
+  19 corpus cases with corners (41 corners): own 19 / 19 within bounds, worst G0 1.1e-7 mm, G1
+  0.0009° to the faces around, 0.22° between its quads; `GeomPlate` through the existing
+  `fill_patch` (`BRepOffsetAPI_MakeFilling` defaults) 0 / 19, gaps 1.1e-4 … 2.8e-3 mm and
+  0.23 … 1.9°. Table in `kernel-metrics.md` (KH-19).
+- **Done-when:** 1. `corner3` hardened 22 / 23 (95.7 %; 19 / 23 before): `prism_mixed_edges-0008`,
+  `-0013`, `-0016` gained (`MakeFillet` gives invalid results there; the chain now accepts
+  `CornerPatch`); `cube-all-edges-r5-sphere` still fails (r = half the cube: the strips meet at
+  the face centres, no setback fits; out of scope). 2. 41 corpus corner patches at 50 samples:
+  G0 ≤ 1.1e-7 mm, G1 ≤ 0.0009° to the faces around and ≤ 0.22° between quads; the fillet
+  itself refuses a patch outside the bounds. 3. Both measured (above). 4. Full corpus: hardened
+  189 / 191 (186 before), raw unchanged (183 / 191), invalid Ok 0, no regressions; baseline
+  rewritten (3 hardened ids added, `policy-6`).
+- **Timings:** per corner p50 0.30 s, p95 0.38 s (debug test profile; 0.52 / 1.08 s with four
+  test threads on the shared machine): split 5-10 ms, quads 30-60 ms (4 variants at most), sewing
+  10-20 ms, check about 0.1 s, history 30 ms; the rest is the booleans. On the corpus the corner
+  patch only runs after `MakeFillet` fails: 0008 / 0013 / 0016 take 949 / 527 / 470 ms through
+  the whole chain (harness, hardened). Over 100 ms, so features run it as they run the chain:
+  `amg-features::solid::fillet` already calls it inside its `amg-jobs` job (deadline, cancel,
+  progress); the corner pass checks cancellation between steps and quads.
+- **Deviations:** (a) `robust_fillet_analytic.rs`: `other_specs_and_shapes_are_out_of_scope`
+  asserted a box's three-edge corner is out of scope; it is in scope now (assertion flipped);
+  `other_cases_equal_the_chain_alone` also accepts `CornerPatch` as a fast-path gain. (b)
+  `POLICY_VERSION` 5 → 6 (`tests/robust.rs`; `fillet-baseline.toml` rewritten from the harness
+  run; `loft-baseline.toml` keeps its `policy-5` stamp, loft results do not change). (c) The
+  `GeomPlate` candidate is measured at `fill_patch`'s defaults (degree 3, 15 points, 2
+  iterations): R14's tunable `plate.cpp` was not written, since the own patch meets every bound
+  with margin and `GeomPlate`'s gaps are 11-280 times the G0 bound. (d) `cargo fmt --all --check`
+  fails on this Windows worktree with "The filename or extension is too long (os error 206)"
+  (the file list of 24 packages); `cargo fmt -p <pkg> --check` passes for every package.
+- **Leftovers:** corners with curved faces or edges, four or more edges at a vertex, and the
+  face-consuming r = half-size case stay with the KH-03 chain (KH-10 territory). A tuned
+  `GeomPlate` shim if a later WP wants a one-face patch. The own patch's quads are G1 to each
+  other only to the fit's 0.22°; a G1-exact construction (shared boundary spline data) would
+  make the seam bit-tangent (KH-10).
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -2819,3 +2922,10 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   `builder` strategy (same `judge`, the own-engine tessellation cross-check, labels); the
   record's strategy is `Builder`. In process. No existing function, record field or baseline
   changed.
+
+### 2026-12-02: KH-19 (no other lane's code)
+- Additive, inside `amg_brep::robust` (S20's own module): `robust::corner` and
+  `fillet::analytic_only_with` (Interfaces); `POLICY_VERSION` 5 → 6, so `kernel_version()` reads
+  `…;policy-6` and S01 caches salted with it are invalidated once. `OpRole::CornerPatch` and
+  `StrategyId::CornerPatch` already existed. No `amg-occt-sys` change (R14's `plate.cpp` not
+  needed).

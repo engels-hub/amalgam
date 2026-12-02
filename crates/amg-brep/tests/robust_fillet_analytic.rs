@@ -11,9 +11,10 @@
 //!   runs right after a failed direct attempt.
 //! - `parts::*`: built parts with exact volumes (cube edge → cylinder, rims → tori, concave
 //!   edges, a loop's miter, a nearly flat crease, a face consumed whole), scope refusals
-//!   (radius too large, overlapping strips, three edges at a corner, variable and chord specs,
-//!   non-default blend shapes), `exact_only`, the history (blend faces `Generated` from their
-//!   edge with the `FilletBlend` role) and determinism.
+//!   (radius too large, overlapping strips, variable and chord specs, non-default blend
+//!   shapes; three edges at a corner are in scope since KH-19, `robust_fillet_corner.rs`),
+//!   `exact_only`, the history (blend faces `Generated` from their edge with the
+//!   `FilletBlend` role) and determinism.
 //! - `print_fast_path` (ignored): scope and outcome of every corpus case.
 //!
 //! Done-when 1, 3 and 5 are measured with the process-isolated harness
@@ -138,6 +139,15 @@ fn accepted_fast<E>(r: &Result<RobustOutput, E>) -> bool {
     matches!(r, Ok(out) if out.report.accepted == Some(StrategyId::AnalyticFastPath))
 }
 
+/// The fast path's strategy ids: exact blends, or (KH-19) blends with corner patches.
+fn is_fast(id: StrategyId) -> bool {
+    matches!(id, StrategyId::AnalyticFastPath | StrategyId::CornerPatch)
+}
+
+fn accepted_any_fast<E>(r: &Result<RobustOutput, E>) -> bool {
+    matches!(r, Ok(out) if out.report.accepted.is_some_and(is_fast))
+}
+
 /// Asserts a fast-path result is one valid solid within 1e-5 mm (or the input's own larger
 /// tolerance) and returns its volume.
 fn check_tight(k: &dyn BrepKernel, id: &str, input: &Shape, out: &RobustOutput) -> f64 {
@@ -234,8 +244,9 @@ fn other_cases_equal_the_chain_alone() {
         let direct_failed = b.attempts.first().is_some_and(|x| {
             x.strategy == StrategyId::Direct && x.outcome != AttemptOutcome::Accepted
         });
-        if accepted_fast(&with) {
+        if accepted_any_fast(&with) {
             // A gain: only after the chain's direct attempt failed, and only in scope.
+            let id = with.as_ref().ok().and_then(|o| o.report.accepted);
             assert!(in_scope, "{}: accepted outside the scope", c.id);
             assert!(
                 direct_failed,
@@ -244,17 +255,19 @@ fn other_cases_equal_the_chain_alone() {
             );
             let strategies: Vec<_> = a.attempts.iter().map(|x| x.strategy).collect();
             assert_eq!(
-                strategies,
-                [StrategyId::Direct, StrategyId::AnalyticFastPath],
+                strategies.first().copied(),
+                Some(StrategyId::Direct),
                 "{}",
                 c.id
             );
+            assert_eq!(strategies.get(1).copied(), id, "{}", c.id);
+            assert_eq!(strategies.len(), 2, "{}", c.id);
             assert_eq!(a.attempts[0], b.attempts[0], "{}: direct attempt", c.id);
             eprintln!("{}: gained by the fast path", c.id);
             gained += 1;
             continue;
         }
-        if a.attempts.get(1).map(|x| x.strategy) == Some(StrategyId::AnalyticFastPath) {
+        if a.attempts.get(1).is_some_and(|x| is_fast(x.strategy)) {
             // A refused fast path logs its attempt right after the failed direct one.
             assert!(in_scope && direct_failed, "{}: fast path run wrongly", c.id);
             refused += 1;
@@ -270,9 +283,7 @@ fn other_cases_equal_the_chain_alone() {
             direct += 1;
         }
         assert!(
-            a.attempts
-                .iter()
-                .all(|x| x.strategy != StrategyId::AnalyticFastPath),
+            a.attempts.iter().all(|x| !is_fast(x.strategy)),
             "{}: {a:?}",
             c.id
         );
@@ -522,14 +533,14 @@ mod parts {
             &s,
             &[(e, FilletSpec::Variable(vec![(0.0, 1.0), (1.0, 2.0)]))]
         ));
-        // A three-edge corner (KH-19).
+        // A three-edge corner is in scope since KH-19 (a corner patch).
         let c = [
             edge_near(&k, &s, Point3::new(5.0, 0.0, 10.0)),
             edge_near(&k, &s, Point3::new(0.0, 5.0, 10.0)),
             edge_near(&k, &s, Point3::new(0.0, 0.0, 5.0)),
         ];
         let corner: Vec<_> = c.iter().map(|e| (*e, FilletSpec::Constant(1.0))).collect();
-        assert!(!analytic_scope(&k, &s, &corner));
+        assert!(analytic_scope(&k, &s, &corner));
         // A polynomial blend runs the chain.
         let opts = FilletOpts {
             shape: amg_brep::FilletShape::Polynomial,
