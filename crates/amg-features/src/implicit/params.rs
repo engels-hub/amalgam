@@ -6,7 +6,7 @@
 //! `x, y, z` expression in mm) to a thickness or distance in mm.
 
 use amg_core::{Aabb3, Dimension};
-use amg_doc::{BodyId, Dependency, Expr, ExprSrc, FeatureError, RecomputeCtx};
+use amg_doc::{BodyId, Dependency, EntityRef, Expr, ExprSrc, FeatureError, RecomputeCtx, TopoRef};
 use amg_implicit::{
     FieldExpr, FieldExprError, FieldNode, GraphBuilder, Node, Ramp, RampCurve, Scalar,
 };
@@ -85,6 +85,9 @@ pub enum FieldParam {
     DistanceToBody(BodyId),
     /// A point expression in `x, y, z` (mm, world frame), see `amg_implicit::FieldExpr`.
     Expression(String),
+    /// Distance (mm, unsigned) to chosen faces: B-rep faces of solids or face groups of
+    /// meshes, of any bodies (IMP-15; Fusion's "distance from faces" variation).
+    DistanceToFaces(Vec<TopoRef>),
 }
 
 /// A constant length or a field-driven one.
@@ -141,6 +144,23 @@ impl ThicknessParam {
                 field: FieldParam::DistanceToBody(b),
                 ..
             } => vec![Dependency::Body(*b)],
+            ThicknessParam::Graded {
+                field: FieldParam::DistanceToFaces(refs),
+                ..
+            } => {
+                let mut d: Vec<Dependency> = Vec::new();
+                for r in refs {
+                    let b = Dependency::Body(r.body);
+                    if !d.contains(&b) {
+                        d.push(b);
+                    }
+                }
+                d.extend(
+                    refs.iter()
+                        .map(|r| Dependency::Entity(EntityRef::Topo(r.clone()))),
+                );
+                d
+            }
             _ => Vec::new(),
         }
     }
@@ -178,6 +198,15 @@ impl ThicknessParam {
                         let sdf = b.import(&op.graph);
                         FieldNode::Distance { sdf }
                     }
+                    FieldParam::DistanceToFaces(refs) => {
+                        let reach = ramp.input[0].abs().max(ramp.input[1].abs());
+                        let mesh = super::faces::faces_mesh(ctx, refs)?;
+                        let sdf = faces_sdf(ctx, mesh, reach + 1.0)?;
+                        let sdf = b
+                            .add(Node::MeshSdf(std::sync::Arc::new(sdf)))
+                            .map_err(ImplicitFeatureError::from)?;
+                        FieldNode::Distance { sdf }
+                    }
                 };
                 let id = b
                     .add(Node::Field(node))
@@ -186,6 +215,33 @@ impl ThicknessParam {
             }
         }
     }
+}
+
+/// The distance field of an open face mesh: `|d|` of its `MeshSdf` is the unsigned distance to
+/// the faces, exact up to `band`.
+fn faces_sdf(
+    ctx: &RecomputeCtx<'_>,
+    mesh: amg_mesh::IndexedMesh,
+    band: f64,
+) -> Result<amg_implicit::MeshSdf, FeatureError> {
+    let run = |job: &amg_jobs::JobCtx| {
+        let s = amg_mesh::MeshSpatial::build(
+            std::sync::Arc::new(mesh),
+            &amg_mesh::BvhOpts::default(),
+            job,
+        )?;
+        s.prepare_winding(job)?;
+        Ok::<_, amg_mesh::MeshError>(s)
+    };
+    let spatial = match ctx.job() {
+        Some(job) => run(job),
+        None => run(&amg_jobs::JobCtx::detached()),
+    }
+    .map_err(|e| ImplicitFeatureError::Implicit(amg_implicit::ImplicitError::Mesh(e)))?;
+    Ok(amg_implicit::MeshSdf::new(
+        std::sync::Arc::new(spatial),
+        band,
+    ))
 }
 
 /// Parses a field expression; a syntax error is an `InvalidValue` on `expression` naming the

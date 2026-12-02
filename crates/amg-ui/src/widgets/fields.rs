@@ -14,6 +14,10 @@ pub struct ChoiceField<'a, T> {
     icons: &'a [Option<crate::module::IconId>],
 }
 
+/// Most buttons in one row of a [`ChoiceField::buttons`] row; longer rows wrap into balanced
+/// rows (a gallery).
+pub const MAX_ROW_BUTTONS: usize = 4;
+
 impl<'a, T: Clone + PartialEq> ChoiceField<'a, T> {
     /// A dropdown labelled `label` over `options` (value, text).
     pub fn new(label: &'a str, value: &'a mut T, options: &'a [(T, &'a str)]) -> Self {
@@ -53,7 +57,8 @@ impl<'a, T: Clone + PartialEq> ChoiceField<'a, T> {
             if buttons {
                 let mut changed = None::<egui::Response>;
                 let mut row: Option<egui::Response> = None;
-                for (i, (v, text)) in options.iter().enumerate() {
+                let mut button = |ui: &mut egui::Ui, i: usize| {
+                    let (v, text) = &options[i];
                     let image =
                         icons.get(i).copied().flatten().and_then(|id| {
                             crate::icons::image(ui, id, crate::icons::SIZE_PT, true)
@@ -70,9 +75,28 @@ impl<'a, T: Clone + PartialEq> ChoiceField<'a, T> {
                         r.mark_changed();
                         changed = Some(r);
                     }
-                    row = Some(match row {
+                    row = Some(match row.take() {
                         Some(acc) => acc.union(r),
                         None => r,
+                    });
+                };
+                if options.len() <= MAX_ROW_BUTTONS {
+                    for i in 0..options.len() {
+                        button(ui, i);
+                    }
+                } else {
+                    // A gallery (IMP-15 lattice cells): balanced rows of at most
+                    // `MAX_ROW_BUTTONS`, so a long row does not widen the dialog.
+                    let rows = options.len().div_ceil(MAX_ROW_BUTTONS);
+                    let per_row = options.len().div_ceil(rows);
+                    ui.vertical(|ui| {
+                        for start in (0..options.len()).step_by(per_row) {
+                            ui.horizontal(|ui| {
+                                for i in start..(start + per_row).min(options.len()) {
+                                    button(ui, i);
+                                }
+                            });
+                        }
                     });
                 }
                 let row = changed.or(row).unwrap_or_else(|| ui.label(""));

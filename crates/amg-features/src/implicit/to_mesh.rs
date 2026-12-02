@@ -3,7 +3,8 @@
 //! IMP-04's dual contouring (`amg_implicit::to_mesh`) at `cell_size`, with QEF placement of
 //! sharp features when `sharp_features` is on, then (with `decimate`, the default) MESH-07
 //! decimation to half a cell (the `MeshOpts::new` defaults, as export uses). Without
-//! `decimate` the raw dual-contouring mesh is kept (more triangles, closer to the field). The
+//! `decimate` the raw dual-contouring mesh is kept (more triangles, closer to the field); bodies
+//! with a lattice are always meshed raw (IMP-15: decimation barely reduces a lattice). The
 //! output is closed, oriented and manifold (watertight); a MESH-17 fallback or remaining self-intersections are health warnings.
 //! Meshing is the slow step: it runs in the recompute job with progress and cancellation.
 
@@ -110,7 +111,9 @@ impl Feature for ImplicitToMeshFeature {
             }
             let mut opts = MeshOpts::new(cell);
             opts.sharp_features = self.sharp_features;
-            if !self.decimate {
+            // Lattices are meshed raw (IMP-15): decimation barely reduces them and costs ~8x the
+            // meshing time (R3: 6.47 M triangles either way, 80 s more).
+            if !self.decimate || super::export::has_lattice(&g) {
                 opts.decimate_tolerance = None;
             }
             ctx.progress(0.0, "mesh implicit body");

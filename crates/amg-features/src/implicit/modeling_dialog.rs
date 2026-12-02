@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 use amg_core::Aabb3;
 use amg_doc::{
     BodyGeom, BodyId, Design, Dim, EntityRef, Evaluated, Expr, ExprSrc, Feature, FeatureBox,
+    TopoKind, TopoRef,
 };
 use amg_implicit::RampCurve;
 use amg_mesh::{BoolOp, ShellSide};
@@ -32,15 +33,15 @@ use crate::dialog::{
 
 // ---- shared pieces ---------------------------------------------------------------------------
 
-const BODY: &str = "body";
-const OUTPUT: &str = "output";
+pub(super) const BODY: &str = "body";
+pub(super) const OUTPUT: &str = "output";
 const OUTPUTS: [(&str, &str); 2] = [("replace", "Replace body"), ("new_body", "New body")];
 
-fn inline(s: &str) -> Expr {
+pub(super) fn inline(s: &str) -> Expr {
     Expr::Inline(ExprSrc(s.to_owned()))
 }
 
-fn bodies(key: &'static str, label: &str, min: u32, max: Option<u32>) -> FieldSpec {
+pub(super) fn bodies(key: &'static str, label: &str, min: u32, max: Option<u32>) -> FieldSpec {
     FieldSpec::new(
         key,
         label,
@@ -52,7 +53,11 @@ fn bodies(key: &'static str, label: &str, min: u32, max: Option<u32>) -> FieldSp
     )
 }
 
-fn choice(key: &'static str, label: &str, options: &[(&'static str, &str)]) -> FieldSpec {
+pub(super) fn choice(
+    key: &'static str,
+    label: &str,
+    options: &[(&'static str, &str)],
+) -> FieldSpec {
     FieldSpec::new(
         key,
         label,
@@ -66,7 +71,12 @@ fn choice(key: &'static str, label: &str, options: &[(&'static str, &str)]) -> F
     )
 }
 
-fn expr(key: &'static str, label: &str, default: &'static str, drag: DragRange) -> FieldSpec {
+pub(super) fn expr(
+    key: &'static str,
+    label: &str,
+    default: &'static str,
+    drag: DragRange,
+) -> FieldSpec {
     let mut f = FieldSpec::new(
         key,
         label,
@@ -79,20 +89,20 @@ fn expr(key: &'static str, label: &str, default: &'static str, drag: DragRange) 
     f
 }
 
-fn output_field() -> FieldSpec {
+pub(super) fn output_field() -> FieldSpec {
     let mut f = choice(OUTPUT, "Output", &OUTPUTS);
     f.tooltip = Some("Replace the body, or keep it and create a new body.".into());
     f
 }
 
-fn output_id(m: OutputMode) -> &'static str {
+pub(super) fn output_id(m: OutputMode) -> &'static str {
     match m {
         OutputMode::Replace => "replace",
         OutputMode::NewBody => "new_body",
     }
 }
 
-fn read_output(v: &FieldValues, errs: &mut FieldErrors) -> OutputMode {
+pub(super) fn read_output(v: &FieldValues, errs: &mut FieldErrors) -> OutputMode {
     match v.choice(OUTPUT, "replace") {
         Ok("new_body") => OutputMode::NewBody,
         Ok("replace") => OutputMode::Replace,
@@ -108,11 +118,15 @@ fn read_output(v: &FieldValues, errs: &mut FieldErrors) -> OutputMode {
     }
 }
 
-fn body_refs(ids: impl IntoIterator<Item = BodyId>) -> FieldValue {
+pub(super) fn body_refs(ids: impl IntoIterator<Item = BodyId>) -> FieldValue {
     FieldValue::Selection(ids.into_iter().map(EntityRef::Body).collect())
 }
 
-fn read_bodies(v: &FieldValues, key: &'static str, errs: &mut FieldErrors) -> Vec<BodyId> {
+pub(super) fn read_bodies(
+    v: &FieldValues,
+    key: &'static str,
+    errs: &mut FieldErrors,
+) -> Vec<BodyId> {
     let mut out = Vec::new();
     match v.selection(key) {
         Ok(sel) => {
@@ -129,7 +143,11 @@ fn read_bodies(v: &FieldValues, key: &'static str, errs: &mut FieldErrors) -> Ve
 }
 
 /// Exactly one body in `key`.
-fn read_body(v: &FieldValues, key: &'static str, errs: &mut FieldErrors) -> Option<BodyId> {
+pub(super) fn read_body(
+    v: &FieldValues,
+    key: &'static str,
+    errs: &mut FieldErrors,
+) -> Option<BodyId> {
     let b = read_bodies(v, key, errs);
     match b.as_slice() {
         [one] => Some(*one),
@@ -142,14 +160,14 @@ fn read_body(v: &FieldValues, key: &'static str, errs: &mut FieldErrors) -> Opti
     }
 }
 
-fn read_expr(v: &FieldValues, key: &'static str, errs: &mut FieldErrors) -> Expr {
+pub(super) fn read_expr(v: &FieldValues, key: &'static str, errs: &mut FieldErrors) -> Expr {
     v.expr(key).unwrap_or_else(|e| {
         errs.0.push(e);
         inline("0")
     })
 }
 
-fn read_flag(v: &FieldValues, key: &'static str, errs: &mut FieldErrors) -> bool {
+pub(super) fn read_flag(v: &FieldValues, key: &'static str, errs: &mut FieldErrors) -> bool {
     v.flag(key).unwrap_or_else(|e| {
         errs.0.push(e);
         false
@@ -157,7 +175,7 @@ fn read_flag(v: &FieldValues, key: &'static str, errs: &mut FieldErrors) -> bool
 }
 
 /// The bodies of the preselection, in pick order.
-fn preselected(init: &DialogInit<'_>) -> Vec<BodyId> {
+pub(super) fn preselected(init: &DialogInit<'_>) -> Vec<BodyId> {
     init.preselection
         .iter()
         .filter_map(|e| match e {
@@ -167,7 +185,7 @@ fn preselected(init: &DialogInit<'_>) -> Vec<BodyId> {
         .collect()
 }
 
-fn no_anchors(_: &dyn Feature, _: &Design, _: &Evaluated) -> Vec<ManipAnchor> {
+pub(super) fn no_anchors(_: &dyn Feature, _: &Design, _: &Evaluated) -> Vec<ManipAnchor> {
     Vec::new()
 }
 
@@ -186,8 +204,8 @@ const fn command(order: i32, keywords: &'static [&'static str]) -> CommandMeta {
 
 // ---- graded values (shell thickness, offset distance) ---------------------------------------
 
-const MODE: &str = "mode";
-const VALUE: &str = "value";
+pub(super) const MODE: &str = "mode";
+pub(super) const VALUE: &str = "value";
 const FIELD: &str = "field";
 /// Key of the field-expression text field.
 pub const EXPRESSION: &str = "expression";
@@ -203,20 +221,30 @@ const FIELDS: [(&str, &str); 2] = [
     ("formula", "Formula in x, y, z"),
     ("distance", "Distance to a body"),
 ];
+/// [`FIELDS`] plus the distance to picked faces (IMP-15 lattice thickness).
+const FIELDS_WITH_FACES: [(&str, &str); 3] = [
+    ("formula", "Formula in x, y, z"),
+    ("distance", "Distance to a body"),
+    ("faces", "Distance to faces"),
+];
+/// Key of the field-faces selection (graded by the distance to faces).
+pub(super) const FIELD_FACES: &str = "field_faces";
 const CURVES: [(&str, &str); 2] = [("linear", "Linear"), ("smooth", "Smoothstep")];
 
 /// The defaults of a graded value: the uniform value and the ramp outputs.
 #[derive(Clone, Copy)]
-struct GradedDefaults {
-    noun: &'static str,
-    value: &'static str,
-    from: &'static str,
-    to: &'static str,
+pub(super) struct GradedDefaults {
+    pub(super) noun: &'static str,
+    pub(super) value: &'static str,
+    pub(super) from: &'static str,
+    pub(super) to: &'static str,
     /// Values may be negative (offsets).
-    signed: bool,
+    pub(super) signed: bool,
+    /// Offer the distance to picked faces as a field (IMP-15).
+    pub(super) faces: bool,
 }
 
-fn graded_fields(d: GradedDefaults) -> Vec<FieldSpec> {
+pub(super) fn graded_fields(d: GradedDefaults) -> Vec<FieldSpec> {
     let is = |k: &'static str, id: &'static str| Condition::Is(FieldKey(k), FieldValue::Choice(id));
     let graded = is(MODE, "graded");
     let drag = if d.signed {
@@ -231,7 +259,11 @@ fn graded_fields(d: GradedDefaults) -> Vec<FieldSpec> {
     ));
     let mut value = expr(VALUE, d.noun, d.value, drag);
     value.visible_if = Some(is(MODE, "uniform"));
-    let mut field = choice(FIELD, "Field", &FIELDS);
+    let mut field = if d.faces {
+        choice(FIELD, "Field", &FIELDS_WITH_FACES)
+    } else {
+        choice(FIELD, "Field", &FIELDS)
+    };
     field.visible_if = Some(graded.clone());
     let mut text = FieldSpec::new(EXPRESSION, "Expression", FieldKind::Text);
     text.tooltip = Some(
@@ -256,11 +288,57 @@ fn graded_fields(d: GradedDefaults) -> Vec<FieldSpec> {
         f.group = Some("Ramp".to_owned());
     }
     let mut out = vec![mode, value, field, text, body];
+    if d.faces {
+        let mut faces = FieldSpec::new(
+            FIELD_FACES,
+            "Field faces",
+            FieldKind::Selection {
+                filter: EntityFilter::FACE | EntityFilter::MESH_FACE_GROUP,
+                min: 1,
+                max: None,
+            },
+        );
+        faces.tooltip = Some(
+            "The field is the distance to these faces (solid faces or mesh face groups).".into(),
+        );
+        faces.visible_if = Some(Condition::All(vec![graded.clone(), is(FIELD, "faces")]));
+        out.push(faces);
+    }
     out.extend(ramp);
     out
 }
 
-fn graded_values(t: &ThicknessParam, d: GradedDefaults, design: &Design) -> FieldValues {
+/// Face picks of a selection field (B-rep faces and mesh face groups).
+pub(super) fn read_faces(
+    v: &FieldValues,
+    key: &'static str,
+    errs: &mut FieldErrors,
+) -> Vec<TopoRef> {
+    let mut out = Vec::new();
+    match v.selection(key) {
+        Ok(sel) => {
+            for e in sel {
+                match e {
+                    EntityRef::Topo(t)
+                        if matches!(t.kind, TopoKind::Face | TopoKind::FaceGroup) =>
+                    {
+                        out.push(t.clone());
+                    }
+                    _ => errs.0.push((FieldKey(key), "select faces".into())),
+                }
+            }
+        }
+        Err(e) => errs.0.push(e),
+    }
+    out
+}
+
+/// A selection value of face picks.
+pub(super) fn faces_value(refs: &[TopoRef]) -> FieldValue {
+    FieldValue::Selection(refs.iter().cloned().map(EntityRef::Topo).collect())
+}
+
+pub(super) fn graded_values(t: &ThicknessParam, d: GradedDefaults, design: &Design) -> FieldValues {
     let mut v = FieldValues::default()
         .with(MODE, FieldValue::Choice("uniform"))
         .with(VALUE, FieldValue::expr(d.value))
@@ -272,6 +350,9 @@ fn graded_values(t: &ThicknessParam, d: GradedDefaults, design: &Design) -> Fiel
         .with(VALUE_FROM, FieldValue::expr(d.from))
         .with(VALUE_TO, FieldValue::expr(d.to))
         .with(CURVE, FieldValue::Choice("linear"));
+    if d.faces {
+        v = v.with(FIELD_FACES, FieldValue::Selection(Vec::new()));
+    }
     match t {
         ThicknessParam::Uniform(e) => v = v.with(VALUE, FieldValue::from_expr(e, design)),
         ThicknessParam::Graded { field, ramp } => {
@@ -283,6 +364,9 @@ fn graded_values(t: &ThicknessParam, d: GradedDefaults, design: &Design) -> Fiel
                 FieldParam::Expression(s) => v
                     .with(FIELD, FieldValue::Choice("formula"))
                     .with(EXPRESSION, FieldValue::Text(s.clone())),
+                FieldParam::DistanceToFaces(refs) => v
+                    .with(FIELD, FieldValue::Choice("faces"))
+                    .with(FIELD_FACES, faces_value(refs)),
             };
             for (k, e) in [FIELD_FROM, FIELD_TO, VALUE_FROM, VALUE_TO]
                 .into_iter()
@@ -300,7 +384,7 @@ fn graded_values(t: &ThicknessParam, d: GradedDefaults, design: &Design) -> Fiel
     v
 }
 
-fn read_graded(v: &FieldValues, errs: &mut FieldErrors) -> Option<ThicknessParam> {
+pub(super) fn read_graded(v: &FieldValues, errs: &mut FieldErrors) -> Option<ThicknessParam> {
     match v.choice(MODE, "uniform") {
         Ok("uniform") => Some(ThicknessParam::Uniform(read_expr(v, VALUE, errs))),
         Ok("graded") => {
@@ -322,6 +406,10 @@ fn read_graded(v: &FieldValues, errs: &mut FieldErrors) -> Option<ThicknessParam
                     }
                 }
                 Ok("distance") => read_body(v, FIELD_BODY, errs).map(FieldParam::DistanceToBody),
+                Ok("faces") => {
+                    let refs = read_faces(v, FIELD_FACES, errs);
+                    (!refs.is_empty()).then_some(FieldParam::DistanceToFaces(refs))
+                }
                 Ok(other) => {
                     errs.0
                         .push((FieldKey(FIELD), format!("unknown option `{other}`")));
@@ -590,6 +678,7 @@ const SHELL: GradedDefaults = GradedDefaults {
     from: "1 mm",
     to: "3 mm",
     signed: false,
+    faces: false,
 };
 
 fn shell_schema() -> &'static DialogSchema {
@@ -690,6 +779,7 @@ const OFFSET: GradedDefaults = GradedDefaults {
     from: "0 mm",
     to: "2 mm",
     signed: true,
+    faces: false,
 };
 
 fn offset_schema() -> &'static DialogSchema {

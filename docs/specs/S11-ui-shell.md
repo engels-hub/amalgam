@@ -4024,3 +4024,14 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
   `assets/icons/cmd/implicit-{combine,from-body,offset,shell,to-mesh}.svg` (24 px mono,
   `currentColor`, filled result at 0.35, dashed ghost). No other framework change: the dialogs
   use the existing preview driver, busy gate and status-bar activity indicator.
+
+### 2026-12-02: from IMP-15 (lane C; `amg-ui` framework, additive)
+- One UI-24 pictogram in `icons::cmd::FEATURE_SET`: `IMPLICIT_LATTICE`
+  (`assets/icons/cmd/implicit-lattice.svg`, a rounded body outline filled with a wavy lattice)
+  for the Volumetric Lattice (UI-05 generic dialog, Design > Solid > Create).
+- `widgets::ChoiceField` button rows (and so `ChoiceStyle::IconRow` in generic dialogs) with
+  more than the new `widgets::MAX_ROW_BUTTONS` (4) options wrap into balanced rows (6 → 3 + 3,
+  5 → 3 + 2), so a cell gallery does not widen the dialog; rows of up to four options draw as
+  before. The response, the change marking and the accessible labels are unchanged.
+- The cell-gallery pictograms are generated SVGs passed as `ChoiceOption::icon_svg` and
+  registered by `register_generic` as `opt-implicit.lattice-<field>-<option>`; no change there.

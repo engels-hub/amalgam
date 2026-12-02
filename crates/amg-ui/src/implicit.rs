@@ -17,6 +17,16 @@
 //! registered in `amg_features::implicit`; their pictograms are `cmd/implicit-*.svg` in
 //! [`crate::icons::cmd::FEATURE_SET`]. Their slow steps run in the dialog's preview job (busy
 //! spinner after the grace) and in the recompute job.
+//!
+//! IMP-15: the Volumetric Lattice (`implicit.lattice`, Design > Solid > Create,
+//! `cmd/implicit-lattice.svg`) is a generic dialog too: its cell gallery is a pair of icon rows
+//! whose pictograms are generated from the cell geometry (`amg_features::implicit::
+//! cell_pictogram`) and registered by the generic dialog like every option icon; rows of more
+//! than [`crate::widgets::MAX_ROW_BUTTONS`] options wrap into balanced rows. Its preview is
+//! ray-marched (IMP-05) while the body is prepared and baked in the preview job (busy spinner
+//! after the grace); the live guides draw one lattice cell in the lattice frame and the dialog
+//! notes list the cell count and the minimum-feature warnings. Lattice bodies are displayed
+//! from the shared mesh cache without decimation.
 
 use amg_core::{Aabb3, Cancelled, Point3};
 use amg_doc::BodyGeom;

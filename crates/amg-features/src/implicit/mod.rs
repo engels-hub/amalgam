@@ -23,7 +23,14 @@
 //!   Graded values are [`ThicknessParam`]s (a constant, or a [`RampParams`] of a
 //!   [`FieldParam`]).
 //!
-//! Lattices (IMP-15) build on these.
+//! - IMP-15: [`LatticeFeature`] (`implicit.lattice`, Volumetric Lattice, Design > Solid >
+//!   Create): a TPMS or strut lattice inside a solid, mesh or implicit body, with cell size,
+//!   rotation, uniform or graded thickness, skin with open faces, solid regions and a
+//!   minimum-feature warning; its dialog shows a cell gallery with pictograms generated from
+//!   the cell geometry ([`cell_pictogram`]). Faces of mesh and solid bodies are read through
+//!   [`prepare`] (cached spatial indexes) and [`resolve_faces`]; graded values can also follow
+//!   the distance to picked faces ([`FieldParam::DistanceToFaces`]).
+//!
 //! Call [`link`] from a binary or test so the registrations are linked in.
 
 mod base;
@@ -31,10 +38,14 @@ mod combine;
 mod dialog;
 mod error;
 mod export;
+mod faces;
 mod from_body;
+mod lattice;
+mod lattice_dialog;
 mod modeling_dialog;
 mod operand;
 mod params;
+mod pictogram;
 mod primitive;
 mod shell;
 #[cfg(test)]
@@ -46,16 +57,27 @@ pub use base::{emit, emit_created, input_graph};
 pub use combine::{ImplicitCombineFeature, MAX_IMPLICIT_TOOLS};
 pub use error::ImplicitFeatureError;
 pub use export::{
-    ExportQuality, MeshCache, MeshCacheStats, MeshPurpose, SHARED_BUDGET, cached_mesh,
+    ExportQuality, MeshCache, MeshCacheStats, MeshPurpose, SHARED_BUDGET, cached_mesh, has_lattice,
     mesh_for_export,
 };
+pub use faces::{
+    FacePick, PreparedBody, clear_prepared_bodies, prepare, resolve_faces, sub_mesh,
+    tessellate_grouped,
+};
 pub use from_body::ImplicitFromBodyFeature;
+pub use lattice::{
+    AUTO_BAKE_TRIANGLES, BAKE_CELLS_ACROSS, BodyFieldParam, CellSizeParam, DEFAULT_MIN_FEATURE,
+    LatticeCellParam, LatticeFeature, LatticeValues, MAX_AUTO_BAKE_CELL, SkinParams,
+    SolidRegionParams, auto_bake_cell, lattice_rotation, lattice_values, min_feature_warnings,
+};
+pub use lattice_dialog::{LATTICE_KIND, cell_option_ids};
 pub use operand::{
     Band, MIN_AUTO_BAND, Operand, OperandSource, auto_band, mesh_band, mesh_graph, operand_graph,
 };
 pub use params::{
     FieldParam, RampParams, ThicknessParam, check_expression, describe_expr_error, parse_expression,
 };
+pub use pictogram::{cell_pictogram, mode_pictogram};
 pub use primitive::{ImplicitPrimitiveFeature, PlacementParams, PrimitiveParams, primitive_graph};
 pub use shell::{ImplicitOffsetFeature, ImplicitShellFeature};
 pub use to_mesh::{ImplicitToMeshFeature, MAX_MESH_CELLS};

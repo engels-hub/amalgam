@@ -1,0 +1,28 @@
+# Golden metrics for implicit/lattice_feature_gyroid_sphere. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 2358.952321668579
+area = 4740.937197161453
+vertices = 44496
+triangles = 89268
+boundary_edges = 0
+non_manifold_edges = 0
+euler = -138
+
+[metrics.bbox]
+min = [
+    -8.996534024601614,
+    -7.994715151865534,
+    -6.9971962332627005,
+]
+max = [
+    10.996534024601614,
+    11.997196233262699,
+    12.9971962332627,
+]

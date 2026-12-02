@@ -33,7 +33,7 @@ pub use expr::{
     Completion, CompletionKind, ExprCheck, ExprInput, ExprResponse, KEEP_EXPRESSION,
     REPLACE_EXPRESSION, check_expr, completions,
 };
-pub use fields::{ChoiceField, IntField, flip, toggle};
+pub use fields::{ChoiceField, IntField, MAX_ROW_BUTTONS, flip, toggle};
 pub use frame::{DialogAction, DialogFrame, group};
 pub(crate) use scrub::is_active as scrub_active;
 pub use scrub::{
