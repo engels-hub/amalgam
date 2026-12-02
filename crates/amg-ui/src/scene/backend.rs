@@ -381,6 +381,18 @@ pub enum SceneOp {
     },
     /// Removes an image (additive, S12 IO-10).
     RemoveImage(ImageSlot),
+    /// Sets or clears the producer of the view's S10 external layer (additive, S08 IMP-05).
+    SetExternalSource(Option<ExternalSource>),
+}
+
+/// A producer of the S10 external layer, as carried by [`SceneOp::SetExternalSource`].
+#[derive(Clone)]
+pub struct ExternalSource(pub Arc<dyn amg_render::ExternalLayerSource>);
+
+impl std::fmt::Debug for ExternalSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ExternalSource")
+    }
 }
 
 /// Applies scene ops; owned by the [`SceneAdapter`](super::SceneAdapter). UI thread only.
@@ -426,9 +438,16 @@ pub struct CpuSceneBackend {
     ops: u64,
     fields: BTreeMap<FieldSlot, u32>,
     images: BTreeMap<ImageSlot, [u32; 2]>,
+    /// An external layer producer is set (IMP-05).
+    external_source: bool,
 }
 
 impl CpuSceneBackend {
+    /// Whether an external layer producer is set (additive, IMP-05).
+    pub fn has_external_source(&self) -> bool {
+        self.external_source
+    }
+
     /// An empty scene.
     pub fn new() -> CpuSceneBackend {
         CpuSceneBackend::default()
@@ -543,6 +562,7 @@ impl SceneBackend for CpuSceneBackend {
                 SceneOp::RemoveImage(slot) => {
                     self.images.remove(&slot);
                 }
+                SceneOp::SetExternalSource(source) => self.external_source = source.is_some(),
             }
         }
     }
@@ -873,6 +893,7 @@ fn apply_gpu(
         }
         // Applied by `GpuSceneBackend::apply`, which owns the image keys.
         SceneOp::InsertImage { .. } | SceneOp::RemoveImage(_) => {}
+        SceneOp::SetExternalSource(source) => scene.set_external_source(source.map(|s| s.0)),
     }
 }
 

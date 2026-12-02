@@ -437,6 +437,7 @@ struct LayerResults {
     origin_picks: Vec<crate::scene::OriginPick>,
     background: amg_render::OverlayList,
     image_planes: Vec<crate::scene::ImagePlane>,
+    external_source: Option<std::sync::Arc<dyn amg_render::ExternalLayerSource>>,
 }
 
 /// Runs the active document's layers (created on first use) in registration order.
@@ -468,6 +469,7 @@ fn run_doc_layers(
                 background: &mut r.background,
                 preview,
                 image_planes: &mut r.image_planes,
+                external_source: &mut r.external_source,
             };
             layer.update(&mut cx, &mut out);
         }
@@ -686,7 +688,10 @@ impl AmalgamApp {
                 origin_picks,
                 background,
                 image_planes,
+                external_source,
             } = run_doc_layers(app, &mut overlay, active_tool, preview.as_deref());
+            // The external layer producer (IMP-05): applied only when it changes.
+            app.scene.set_external_source(external_source);
             app.scene.set_construction_picks(construction_picks);
             app.scene.set_origin_picks(origin_picks);
             // Body colours (INS-10): compared with what the scene shows, like the views.

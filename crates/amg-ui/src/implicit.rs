@@ -9,6 +9,9 @@
 //!
 //! The implicit primitives are created with the `implicit.primitive` generic dialog
 //! (registered in `amg_features::implicit`, Design > Solid > Create).
+//!
+//! IMP-05: [`preview`] ray-marches implicit bodies into the S10 external layer while they are
+//! edited (dialog previews) or not yet meshed; see [`preview::RayMarchLayer`].
 
 use amg_core::{Aabb3, Cancelled, Point3};
 use amg_doc::BodyGeom;
@@ -19,11 +22,17 @@ use amg_render::MeshData;
 use crate::module::{Registrar, UiModule};
 use crate::scene::{BodyTessellator, DisplayMesh, DisplayQuality, TessellateError};
 
+pub mod preview;
+
 inventory::submit! { UiModule { id: "implicit", register } }
 
-/// Registers the implicit body tessellator.
+/// Registers the implicit body tessellator and the ray-march preview layer (IMP-05).
 pub fn register(r: &mut Registrar<'_>) {
     r.tessellator(ImplicitTessellator);
+    r.doc_layer(crate::layer::DocLayerDef {
+        id: "implicit.raymarch",
+        create: || Box::new(preview::RayMarchLayer::default()),
+    });
 }
 
 /// Display cell size of a quality: the export cell (Preview 0.4, Normal 0.2, Fine 0.1 mm),
@@ -78,6 +87,21 @@ impl BodyTessellator for ImplicitTessellator {
         let BodyGeom::Implicit(g) = geom else {
             return Err(TessellateError::Failed("not an implicit body".into()));
         };
+        // IMP-05: previews are ray-marched while the ray march is available, so a dialog
+        // preview is not also meshed (the `implicit.raymarch` layer also draws any implicit
+        // body whose display mesh is empty).
+        if quality == DisplayQuality::Preview && preview::raymarch_live() {
+            return Ok(DisplayMesh {
+                data: MeshData {
+                    origin: Point3::ZERO,
+                    positions: Vec::new(),
+                    normals: Vec::new(),
+                    indices: Vec::new(),
+                    closed: false,
+                },
+                face_ranges: Vec::new(),
+            });
+        }
         let cell = display_cell_size(g.bounds(), quality);
         let mesh = cached_mesh(g, cell, MeshPurpose::Display, ctx).map_err(|e| {
             if amg_core::Diagnostic::is_cancelled(&e) {

@@ -3812,3 +3812,20 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
   (dropdown, not pinned). Its UI-24 pictogram is one additive entry in `icons::cmd::FEATURE_SET`
   (`IMPLICIT_PRIMITIVE = "implicit-primitive"`, asset `assets/icons/cmd/implicit-primitive.svg`:
   a filled ball with two dashed iso-contours), so `command_icons` keeps passing.
+
+### 2026-12-02: from IMP-05 (lane C; `amg-ui` framework, additive, flagged for lane D)
+- `layer::LayerOut` gains `external_source: &mut Option<Arc<dyn amg_render::ExternalLayerSource>>`:
+  a `DocLayer` may set a per-view layer source (S10 Interface changes 2026-12-02). `tool.rs`
+  collects it in `LayerResults` like the other outputs and applies it with
+  `SceneAdapter::set_external_source` (the last layer that sets one wins; today only
+  `implicit.raymarch` does).
+- `scene::SceneAdapter::{set_external_source, external_source}` (pointer-compared, no op when
+  unchanged), `scene::SceneOp::SetExternalSource(Option<ExternalSource>)`, the wrapper
+  `scene::ExternalSource(pub Arc<dyn ExternalLayerSource>)`; `GpuSceneBackend` forwards it to
+  `RenderScene::set_external_source`, `CpuSceneBackend` records it
+  (`CpuSceneBackend::has_external_source`, for tests).
+- `amg-ui` now depends on `amg-implicit` (lane C crate, already a dependency of
+  `amg-features`).
+- Domain module `amg_ui::implicit` (lane C) registers the doc layer `implicit.raymarch`, and its
+  tessellator returns an empty mesh at `DisplayQuality::Preview` while the ray march is live, so
+  dialog previews of implicit bodies are ray-marched instead of meshed.

@@ -63,6 +63,11 @@ pub struct LayerOut<'a> {
     /// background and before `overlays` (RND-07 `image_plane`, depth tested); see
     /// [`SceneAdapter::set_image_planes`](crate::scene::SceneAdapter::set_image_planes).
     pub image_planes: &'a mut Vec<crate::scene::ImagePlane>,
+    /// The producer of the view's S10 external layer (additive, S08 IMP-05: the implicit
+    /// ray-march preview): `None` (the default each frame) draws none; the last layer that
+    /// sets it wins. See
+    /// [`SceneAdapter::set_external_source`](crate::scene::SceneAdapter::set_external_source).
+    pub external_source: &'a mut Option<std::sync::Arc<dyn amg_render::ExternalLayerSource>>,
 }
 
 /// The section planes of the view (RND-06) and which bodies they clip.

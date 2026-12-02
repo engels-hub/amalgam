@@ -120,7 +120,10 @@ pub use renderer::{
     Background, Capture, FrameStats, GpuTimings, PipelineTiming, Renderer, RendererConfig,
     RgbaImage, View, ViewStyle,
 };
-pub use scene::{ExternalLayer, Instance, Layer, LayerMask, Material, RenderScene};
+pub use scene::{
+    ExternalFrame, ExternalLayer, ExternalLayerSource, Instance, Layer, LayerMask, Material,
+    RenderScene,
+};
 pub use section::{Hatch, MAX_SECTIONS, SectionPlane, section_cap_point};
 pub use shading::{Lighting, oct_decode, oct_encode, shade_reference};
 pub use upload::{

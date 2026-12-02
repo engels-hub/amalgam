@@ -37,9 +37,9 @@ use amg_jobs::{JobError, JobHandle, JobSystem, SpawnOptions};
 use amg_render::{EdgeData, Layer, Material, RenderError};
 
 pub use backend::{
-    CpuSceneBackend, FieldSlot, GpuSceneBackend, HighlightItem, HighlightLayer, ImageSlot,
-    InstanceDesc, InstanceSlot, MeshSlot, MeshUploader, Range32, RenderSubKind, SceneAccess,
-    SceneBackend, SceneOp, UploadedField, UploadedImage, UploadedMesh,
+    CpuSceneBackend, ExternalSource, FieldSlot, GpuSceneBackend, HighlightItem, HighlightLayer,
+    ImageSlot, InstanceDesc, InstanceSlot, MeshSlot, MeshUploader, Range32, RenderSubKind,
+    SceneAccess, SceneBackend, SceneOp, UploadedField, UploadedImage, UploadedMesh,
 };
 pub use solid::SolidTessellator;
 pub use tess::{
@@ -968,6 +968,8 @@ pub struct SceneAdapter {
     highlight_colors: [[f32; 4]; 4],
     highlight_generation: u64,
     failures: Vec<(BodyId, String)>,
+    /// The external layer producer in the scene (IMP-05).
+    external_source: Option<Arc<dyn amg_render::ExternalLayerSource>>,
 }
 
 impl std::fmt::Debug for SceneAdapter {
@@ -1054,6 +1056,7 @@ impl SceneAdapter {
             highlight_colors: [[0.0; 4]; 4],
             highlight_generation: u64::MAX,
             failures: Vec::new(),
+            external_source: None,
         };
         a.set_theme(&ThemeTokens::dark());
         a
@@ -1272,6 +1275,32 @@ impl SceneAdapter {
     }
 
     // ---- preview, placements, highlights, theme -------------------------------------------
+
+    /// Sets or clears the producer of the view's S10 external layer (additive, S08 IMP-05:
+    /// the implicit ray-march preview). Only a different producer reaches the backend.
+    pub fn set_external_source(
+        &mut self,
+        source: Option<Arc<dyn amg_render::ExternalLayerSource>>,
+    ) {
+        let same = match (&source, &self.external_source) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.external_source.clone_from(&source);
+        self.core
+            .ops
+            .push(SceneOp::SetExternalSource(source.map(ExternalSource)));
+        self.flush();
+    }
+
+    /// The external layer producer in the scene (IMP-05).
+    pub fn external_source(&self) -> Option<&Arc<dyn amg_render::ExternalLayerSource>> {
+        self.external_source.as_ref()
+    }
 
     /// Shows the bodies of a preview `Evaluated` that differ from `committed` on the preview
     /// layer (replaced as a whole; `None` clears it). Unchanged preview bodies keep their

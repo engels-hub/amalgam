@@ -154,3 +154,72 @@ pub fn r2_lattice_bracket(s: f64) -> SdfGraph {
         .expect("in body");
     b.finish(root).expect("bounded")
 }
+
+/// IMP-05: the camera of frame `i` of an orbit around the R2 box (iso elevation, fitted to a
+/// `size` view with a 0.6 rad vertical field of view).
+pub fn r2_orbit_camera(
+    i: usize,
+    frames: usize,
+    size: [u32; 2],
+) -> amg_implicit::preview::CameraUniform {
+    let a = std::f64::consts::TAU * i as f64 / frames.max(1) as f64 + 0.6;
+    let dist = 190.0;
+    let eye = Point3::new(dist * a.cos() * 0.82, dist * a.sin() * 0.82, dist * 0.57);
+    amg_implicit::preview::CameraUniform::perspective(eye, Point3::ZERO, Vec3::Z, 0.6, size, 0.2)
+}
+
+/// IMP-05: GPU milliseconds of the ray march of `vols` for each frame of an R2 orbit, from
+/// timestamp queries around the passes (the device needs `TIMESTAMP_QUERY`).
+pub fn time_raymarch(
+    gpu: &Arc<amg_jobs::gpu::Gpu>,
+    m: &amg_implicit::RayMarcher,
+    vols: &[&amg_implicit::PreviewVolume],
+    size: [u32; 2],
+    frames: usize,
+) -> Vec<f64> {
+    use amg_implicit::preview::{MarchOptions, PreviewTargets};
+    use amg_jobs::gpu::wgpu;
+    let t = PreviewTargets::new(gpu, size);
+    let set = gpu.device().create_query_set(&wgpu::QuerySetDescriptor {
+        label: Some("raymarch timing"),
+        ty: wgpu::QueryType::Timestamp,
+        count: 2,
+    });
+    let resolve = gpu.device().create_buffer(&wgpu::BufferDescriptor {
+        label: Some("raymarch timing resolve"),
+        size: 16,
+        usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let period = f64::from(gpu.queue().get_timestamp_period());
+    // One warm-up frame (first use of the pipelines and buffers).
+    let mut out = Vec::with_capacity(frames);
+    for i in 0..=frames {
+        let cam = r2_orbit_camera(i, frames, size);
+        let mut enc = gpu
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        m.encode_with(
+            &mut enc,
+            &cam,
+            vols,
+            &t.color_view,
+            &t.depth_view,
+            size,
+            &MarchOptions {
+                lighting: amg_implicit::preview::PreviewLighting::Studio,
+                timestamps: Some((&set, 0)),
+            },
+        );
+        enc.resolve_query_set(&set, 0..2, &resolve, 0);
+        gpu.queue().submit([enc.finish()]);
+        let ticks = gpu
+            .readback::<u64>(&resolve, 0..16)
+            .wait()
+            .expect("timestamps");
+        if i > 0 {
+            out.push(ticks[1].wrapping_sub(ticks[0]) as f64 * period * 1e-6);
+        }
+    }
+    out
+}
