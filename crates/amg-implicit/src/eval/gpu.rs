@@ -6,6 +6,11 @@
 //! in f64 (the request's centre for `sample`): the query register holds `p − c`, transforms
 //! that read the query point get their translation rewritten to `t + M·c` in f64, and
 //! primitives that read the query point directly read an extra register holding `q + c`.
+//!
+//! **Sampled grids** (IMP-12): every grid of the tape is laid out in one storage buffer
+//! (binding 5, `SampledGrid::gpu_words`); a grid op carries its header offset in `b` and its 15
+//! f32 parameters (origin rebased in f64, `1/h`, cells, scale, offset, kind, `h`, Lipschitz
+//! bound, value range, smallest face value) at `param`.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -20,6 +25,7 @@ use amg_jobs::gpu::{Gpu, GpuError, Readback};
 
 use super::{BRICK_SAMPLES, CellBox, Class, Engine, Plan};
 use crate::graph::{OpCode, Tape};
+use crate::grid::SampledGrid;
 use crate::{Backend, ImplicitError, ImplicitResult, SdfGraph};
 
 /// Scalar registers of the GPU interpreter (`rs` / `ri` in the shader).
@@ -78,6 +84,7 @@ fn gpu_code(c: OpCode) -> Option<u32> {
         OpCode::ShellC => 16,
         OpCode::Shell => 17,
         OpCode::Ramp => 18,
+        OpCode::Grid => 19,
         OpCode::MeshSdf | OpCode::MeshUnsigned | OpCode::Tpms | OpCode::Strut | OpCode::Beams => {
             return None;
         }
@@ -85,12 +92,14 @@ fn gpu_code(c: OpCode) -> Option<u32> {
 }
 
 /// A tape rewritten for the GPU: rebased to `centre`, f32 parameters.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct GpuTape {
     /// Per op: `[code, dst | a << 16, b, param]`.
     pub(crate) ops: Vec<[u32; 4]>,
     pub(crate) params: Vec<f32>,
     pub(crate) out: u32,
+    /// The grids of the tape and their first word in the grid buffer.
+    pub(crate) grids: Vec<(Arc<SampledGrid>, u32)>,
 }
 
 impl GpuTape {
@@ -109,15 +118,45 @@ impl GpuTape {
             *q = true;
         }
         let mut ops = Vec::with_capacity(tape.ops().len() + 1);
+        // Grid payload index → its position in `grids`.
+        let mut grids: Vec<(Arc<SampledGrid>, u32)> = Vec::new();
+        let mut grid_slot: Vec<Option<usize>> = vec![None; tape.grids().len()];
+        let mut grid_words = 0u64;
         for op in tape.ops() {
             let code = gpu_code(op.code).ok_or_else(|| {
                 ImplicitError::Gpu(
-                    "mesh SDF and lattice nodes run on the CPU only (bake mesh SDFs to a grid, IMP-12)"
+                    "mesh SDF and lattice nodes run on the CPU only (bake mesh SDFs: SdfGraph::with_baked_meshes)"
                         .to_owned(),
                 )
             })?;
             let (dst_pt, a_pt, _) = op.code.kinds();
             let mut a = u32::from(op.a);
+            if op.code == OpCode::Grid {
+                let gi = op.param as usize;
+                let g = &tape.grids()[gi];
+                let slot = match grid_slot[gi] {
+                    Some(k) => k,
+                    None => {
+                        let at = u32::try_from(grid_words).map_err(|_| {
+                            ImplicitError::Gpu("grids exceed the GPU buffer index range".to_owned())
+                        })?;
+                        grid_words += g.gpu_words().len() as u64;
+                        grids.push((g.clone(), at));
+                        grid_slot[gi] = Some(grids.len() - 1);
+                        grids.len() - 1
+                    }
+                };
+                // A grid reading the query point gets its origin rebased instead.
+                let base = if is_query[usize::from(op.a)] {
+                    centre
+                } else {
+                    Point3::ZERO
+                };
+                let o = params.len() as u32;
+                params.extend_from_slice(&g.gpu_params(base));
+                ops.push([code, u32::from(op.dst) | (a << 16), grids[slot].1, o]);
+                continue;
+            }
             if a_pt && is_query[usize::from(op.a)] {
                 if op.code == OpCode::Xform {
                     // M·(q + c) + t = M·q + (t + M·c).
@@ -157,10 +196,16 @@ impl GpuTape {
         if params.is_empty() {
             params.push(0.0);
         }
+        if grid_words > u64::from(u32::MAX) {
+            return Err(ImplicitError::Gpu(
+                "grids exceed the GPU buffer index range".to_owned(),
+            ));
+        }
         Ok(GpuTape {
             ops,
             params,
             out: u32::from(tape.output()),
+            grids,
         })
     }
 }
@@ -225,7 +270,8 @@ impl GpuEvaluator {
         &self.gpu
     }
 
-    /// True when `g` can run on the GPU: no mesh SDF or lattice node and a tape within
+    /// True when `g` can run on the GPU: no mesh SDF or lattice node (sampled grids run; bake
+    /// mesh SDFs with [`SdfGraph::with_baked_meshes`]) and a tape within
     /// [`GPU_SCALAR_REGS`] / [`GPU_POINT_REGS`].
     pub fn supports(&self, g: &SdfGraph) -> bool {
         GpuTape::new(g.tape(), Point3::ZERO).is_ok()
@@ -292,10 +338,19 @@ impl GpuEvaluator {
 
     fn upload(&self, t: &GpuTape) -> ImplicitResult<UploadedTape> {
         let words: Vec<u32> = t.ops.iter().flatten().copied().collect();
+        let mut grid: Vec<u32> = Vec::new();
+        for (g, at) in &t.grids {
+            debug_assert_eq!(grid.len(), *at as usize);
+            grid.extend_from_slice(g.gpu_words());
+        }
+        if grid.is_empty() {
+            grid.push(0);
+        }
         Ok(UploadedTape {
             ops: GpuVec::from_slice(&self.gpu, "implicit tape ops", &words).map_err(compute_err)?,
             params: GpuVec::from_slice(&self.gpu, "implicit tape params", &t.params)
                 .map_err(compute_err)?,
+            grid: GpuVec::from_slice(&self.gpu, "implicit grids", &grid).map_err(compute_err)?,
             n_ops: t.ops.len() as u32,
             out: t.out,
         })
@@ -325,6 +380,7 @@ impl GpuEvaluator {
                 tape.params.binding(),
                 input.binding(),
                 out.binding(),
+                tape.grid.binding(),
             ],
         );
         cx.dispatch_1d(k, &[&bind], n as u64);
@@ -357,6 +413,7 @@ fn drain_one(pending: &mut VecDeque<Readback<u32>>, out: &mut Vec<u32>) -> Impli
 struct UploadedTape {
     ops: GpuVec<u32>,
     params: GpuVec<f32>,
+    grid: GpuVec<u32>,
     n_ops: u32,
     out: u32,
 }
@@ -489,10 +546,10 @@ mod tests {
         use OpCode::*;
         let all = [
             Xform, Sphere, Box, Cylinder, Capsule, Cone, Torus, HalfSpace, MeshSdf, Scale, Min,
-            Max, SMin, SMax, Neg, SubC, Sub, ShellC, Shell, Ramp,
+            Max, SMin, SMax, Neg, SubC, Sub, ShellC, Shell, Ramp, Grid,
         ];
         let codes: Vec<u32> = all.iter().filter_map(|c| gpu_code(*c)).collect();
-        assert_eq!(codes, (0..19).collect::<Vec<u32>>());
+        assert_eq!(codes, (0..20).collect::<Vec<u32>>());
     }
 
     #[test]

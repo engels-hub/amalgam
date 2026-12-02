@@ -184,10 +184,21 @@ impl SdfBricks {
     pub fn backend(&self) -> Backend {
         self.backend
     }
+
+    /// Grid, origin, cell size, dims and clamp (IMP-12 builds a `SampledGrid` from them).
+    pub(crate) fn into_parts(self) -> (BrickGrid<f16>, Point3, f64, [i32; 3], f64) {
+        (
+            self.grid,
+            self.origin,
+            self.cell_size,
+            self.dims,
+            self.clamp,
+        )
+    }
 }
 
 /// `origin + ijk · h`, the one formula both paths use.
-fn sample_point(origin: Point3, h: f64, ijk: [i32; 3]) -> Point3 {
+pub(crate) fn sample_point(origin: Point3, h: f64, ijk: [i32; 3]) -> Point3 {
     Point3::new(
         origin.x + f64::from(ijk[0]) * h,
         origin.y + f64::from(ijk[1]) * h,
@@ -197,8 +208,8 @@ fn sample_point(origin: Point3, h: f64, ijk: [i32; 3]) -> Point3 {
 
 /// Samples `g` over `req`.
 ///
-/// - `Backend::Auto`: the GPU when `gpu` is given and the graph runs there (no mesh SDF
-///   nodes, at most [`GPU_SCALAR_REGS`] / [`GPU_POINT_REGS`] registers), else the CPU. A GPU
+/// - `Backend::Auto`: the GPU when `gpu` is given and the graph runs there (no mesh SDF or
+///   lattice nodes — bake mesh SDFs first with [`SdfGraph::with_baked_meshes`] — at most [`GPU_SCALAR_REGS`] / [`GPU_POINT_REGS`] registers), else the CPU. A GPU
 ///   failure other than cancellation falls back to the CPU.
 /// - `Backend::Cpu`: always the CPU (f64, rayon).
 /// - `Backend::Gpu`: always the GPU.
@@ -291,7 +302,7 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    fn new(req: &SampleRequest) -> ImplicitResult<Plan> {
+    pub(crate) fn new(req: &SampleRequest) -> ImplicitResult<Plan> {
         let invalid = |field: &'static str, msg: String| ImplicitError::InvalidValue { field, msg };
         let b = req.bounds;
         if b.is_empty() || !(b.min.is_finite() && b.max.is_finite()) {
@@ -363,7 +374,7 @@ impl Plan {
         })
     }
 
-    fn aabb(&self, (lo, hi): CellBox) -> Aabb3 {
+    pub(crate) fn aabb(&self, (lo, hi): CellBox) -> Aabb3 {
         Aabb3::new(
             sample_point(self.origin, self.h, lo),
             sample_point(self.origin, self.h, hi),
@@ -387,7 +398,7 @@ pub(crate) trait Engine {
 }
 
 /// The three steps, then the CMP-02 grid.
-fn run(plan: &Plan, engine: &dyn Engine, ctx: &JobCtx) -> ImplicitResult<SdfBricks> {
+pub(crate) fn run(plan: &Plan, engine: &dyn Engine, ctx: &JobCtx) -> ImplicitResult<SdfBricks> {
     ctx.checkpoint()?;
     let tiles = plan.tiles();
     let boxes: Vec<CellBox> = tiles.iter().map(|t| t.1).collect();

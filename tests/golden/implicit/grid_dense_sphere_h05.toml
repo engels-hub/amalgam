@@ -1,0 +1,28 @@
+# Golden metrics for implicit/grid_dense_sphere_h05. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 2145.0274279296887
+area = 804.5995316472487
+vertices = 4760
+triangles = 9516
+boundary_edges = 0
+non_manifold_edges = 0
+euler = 2
+
+[metrics.bbox]
+min = [
+    -8.000000011000001,
+    -8.000000011000001,
+    -8.000000011000001,
+]
+max = [
+    7.999999988999999,
+    7.999999988999999,
+    7.999999988999999,
+]
