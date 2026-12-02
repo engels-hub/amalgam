@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol19_pipe_hollow_circle (S04 SOL-19). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 337.6516913325281
+area = 1361.6023396176756
+faces = 8
+edges = 14
+vertices = 8
+bbox_min = [-2.0000001, -2.0000001, 0.0]
+bbox_max = [40.0, 2.0000001, 32.0000001]

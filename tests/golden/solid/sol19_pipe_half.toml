@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol19_pipe_half (S04 SOL-19). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 168.825845666264
+area = 686.2989569526204
+faces = 6
+edges = 10
+vertices = 6
+bbox_min = [-2.0000001, -2.0000001, 0.0]
+bbox_max = [10.816696623248337, 2.0000001, 28.921442443072507]

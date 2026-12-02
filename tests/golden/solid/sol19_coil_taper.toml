@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol19_coil_taper (S04 SOL-19). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 1075.1458972831285
+area = 2156.592980486867
+faces = 7
+edges = 11
+vertices = 6
+bbox_min = [-12.574929718115749, -12.662417682134272, -0.9979798776674652]
+bbox_max = [12.74976218101034, 12.487442346581666, 20.997979877667486]

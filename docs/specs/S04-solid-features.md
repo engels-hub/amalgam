@@ -687,7 +687,7 @@ note §5.2 checked by at least one edit-and-resolve test per feature.
 | SOL-16 | Derive / insert design as component | DOC-07, ASM-01, SOL-01 | P2 | Todo | Refine before Phase 5: external design reference, update semantics, naming via `BodyNaming::for_import`. |
 | SOL-17 | Sheet metal (flange, bend, unfold, flat pattern) | SOL-01, SOL-06 | P3 | Todo | Placeholder: split into 1–3-day WPs before Phase 6. |
 | SOL-18 | Thin extrude and thin revolve: open and closed chains, side 1/2/center (R-S04-3), names `ThinInner`/`ThinOuter`/`ThinEnd` | SOL-02, SOL-03 | P0 | Done | 1. Thin extrude of an open line+arc chain (length L, t 2 mm, h 10 mm) in each side mode: volume L·t·h within 1e-9 relative. 2. A closed rectangle thin extrude gives a ring with the analytic volume. 3. A thin revolve of an open chain matches Pappus within 1e-9. 4. Editing the thickness keeps all names (`Exact`). |
-| SOL-19 | Coil (all size modes, sections, positions, taper) and pipe (path chain, sections, hollow, distance) | SOL-04, SOL-10, BREP-11 | P0 | Todo | 1. Circular-section coil (d 20, 5 turns, pitch 4, section 2): volume within 0.1 % of section area × helix length. 2. Square and triangle sections and inside/outside positions give valid solids with reference volumes within 0.1 %. 3. Hollow pipe along a 3-segment path: volume within 1e-6 of the analytic value. 4. A coil whose pitch is smaller than its section size fails with a self-intersection error, never an invalid body. |
+| SOL-19 | Coil (all size modes, sections, positions, taper) and pipe (path chain, sections, hollow, distance) | SOL-04, SOL-10, BREP-11 | P0 | Review | 1. Circular-section coil (d 20, 5 turns, pitch 4, section 2): volume within 0.1 % of section area × helix length. 2. Square and triangle sections and inside/outside positions give valid solids with reference volumes within 0.1 %. 3. Hollow pipe along a 3-segment path: volume within 1e-6 of the analytic value. 4. A coil whose pitch is smaller than its section size fails with a self-intersection error, never an invalid body. |
 | SOL-20 | Fillet/chamfer on S20's robust chain: `robust::fillet::fillet` with `FilletDiagnosis` (failing edges highlighted, largest workable radius in the message), `max_radius` as a background job, interactive policy in preview | SOL-05, KH-03 | P0 | Done | 1. On the KH-02 fillet corpus driven through `solid.fillet`, the success rate equals KH-03's recorded rate (no loss in the feature layer). 2. 100 % of failures highlight ≥ 1 edge and show a max radius when `max_radius` returns one. 3. Preview never exceeds the interactive deadline (test with an injected slow strategy). |
 | SOL-21 | Setback corners for fillets (S20 KH-19 corner patches): `CornerType::Setback` with setback distances | SOL-20, KH-19 | P1 | Todo | 1. The `corner3` subset driven through `solid.fillet` with setback reaches KH-19's success rate (≥ 95 %). 2. TNP-27 still meets its `expect` with setback on. |
 | SOL-22 | Silhouette split (R-S04-4): faces split along the silhouette for a view direction, optional body split | SOL-07 | P1 | Todo | 1. A sphere r 10 split for +Z gives two faces of area 2π·100 within 1e-6 relative. 2. A cylinder seen side-on splits into two half-cylinders; with `split_body` the body splits into two solids of equal volume within 1e-9. 3. A B-spline face split matches the sampled silhouette within 1e-4 mm. |
@@ -2806,6 +2806,107 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
 - Overlapping holes go through `fuse_group` (with unify) before the cut; touching hole tools are
   only detected by box overlap.
 
+### 2026-12-02 - SOL-19 coil and pipe (lane A)
+**Landed.**
+- `solid.coil` (`solid/coil/{mod,section,dialog}.rs`, kind v1, tool and dialog registrations): the
+  Interfaces' `Coil`, `CoilSize`, `CoilSection`, `SectionPosition`, plus `Coil::new`,
+  `CoilSection::{radial_extent, axial_extent, area, centroid_out, inset}`, `MAX_REVOLUTIONS`
+  (1000) and `MAX_SPIRAL_REVOLUTIONS` (200).
+  - Placement on SOL-04's `PrimitiveFrame` (axis = frame normal through the frame origin; the
+    helix starts on the frame's x axis). Size: revolutions + height, revolutions + pitch,
+    height + pitch, or a flat Archimedean spiral (revolutions + radial pitch). `angle` is the
+    taper as BREP-11's `HelixSpec` (radius grows by `tan(angle)` per mm; negative narrows;
+    |angle| < 89 deg; the spiral ignores it). `left_handed` = clockwise seen from above.
+  - Sections: circle (size = diameter), square, triangle external (apex away from the axis)
+    and internal (apex towards it), size = side. The section lies in the plane normal to the
+    helix at its start, its "out" axis radial. Position: inside (outer side on the diameter),
+    on center (box centred on it), outside (inner side on it).
+  - Kernel: BREP-11 `helix` (one edge per turn) + one `pipe` in `PipeMode::Binormal(normal)`
+    (a screw motion, so the section stays normal to the helix), tol 1e-6. The spiral's spine is
+    a cubic B-spline interpolating the spiral (64 points per turn, exact end tangents; length
+    1.3e-7 relative off), swept in corrected Frenet (planar, same frame): OCCT's binormal law
+    along that B-spline came out 1.0e-4 low in volume, corrected Frenet 8.1e-8.
+  - Self-intersection is decided before any kernel call: the section against its copy one turn
+    on (shift `p n + p tan(a) x`, projected into the start section plane; box test for
+    polygons, centre distance for circles; touching counts as meeting), and the section's
+    inner side against the axis at both ends of a taper. Failure: new
+    `SolidError::CoilSelfIntersects` ("the coil intersects itself", with a hint), no body.
+  - Names (naming note §5.2, sweep rules with a generated path, `from: None`):
+    `Lateral#(4·turn + side)` (side = section edge, turn = helix edge ranked along the axis),
+    `StartCap#0`, `EndCap#0`. With an explicit turn index the turns resolve `Exact` after size
+    edits (with dedup `Split`s only, the 5 turn faces of one side were ambiguous after a
+    diameter edit).
+- `solid.pipe` (`solid/pipe/{mod,dialog}.rs`, kind v1, tool and dialog registrations): the
+  Interfaces' `Pipe` plus `Pipe::along`.
+  - Path through SOL-10's `sweep::path` (sketch curves and edges, chain selection, one chain or
+    loop), starting at the free end next to the first pick's start; `distance` (0, 1] of the
+    arc length. Section (circle, square, triangle) centred on the path start in its normal
+    plane, its "up" axis the path plane's normal (straight path: the world axis most normal to
+    it). Hollow: the same shape inset by the wall (`2t` for circle and square, `2·sqrt(3)·t`
+    for the triangle) swept too and cut. Corrected Frenet, round corners on non-tangent
+    junctions; the sweep's tessellated self-intersection check in full mode.
+  - Names: `Lateral#(4·k + i)` / bore `Inner#(4·k + i)` (section edge `i`, path curve rank `k`
+    as the sweep's), `StartCap#0` / `EndCap#0`.
+- Dialogs (Fusion's Coil and Pipe). Coil: Plane (XY/YZ/XZ/Selected plane) + reference,
+  Offset X/Y (the centre), Plane rotation, Diameter (distance manipulator), Type (dropdown:
+  Revolution and height / Revolution and pitch / Height and pitch / Spiral), Revolutions,
+  Height (manipulator), Pitch (shown per type), Rotation (icon row: Counterclockwise /
+  Clockwise), Angle (hidden for the spiral), Section (icon row of 4), Section position (icon
+  row), Section size, Operation (with New component), Objects. Defaults: Ø20, 5 turns, 20 mm
+  high, Ø2 circle on center. Pipe: Path, Chain selection, Distance, Section (icon row: Circular
+  / Square / Triangular), Section size (4 mm), Hollow + Section thickness (0.5 mm), Operation,
+  Objects. Option icons are inline SVGs; command pictograms `solid-coil` and `solid-pipe` (UI-24
+  set). Create group, orders 44 and 45, not pinned.
+- Busy feedback: both previews run as preview jobs (OK shows "Computing…" through SOL-12's
+  `DialogFrame::busy`), commits as the recompute job (status-bar spinner); no new UI code.
+
+**Measured** (dev profile = optimized + debuginfo, machine shared with another worker; tests in
+`crates/amg-features/tests/solid_coil.rs` + `solid_coil/occt.rs`, goldens
+`tests/golden/solid/sol19_*.toml`, 16 files, rel 1e-6; every solid BRepCheck-valid):
+1. `dw1_…`: coil Ø20, 5 turns, pitch 4, Ø2 circle: volume 988.9584110 vs section area × helix
+   length 988.9584178, relative error **6.8e-9** (bound 1e-3); the same coil from the other two
+   size types within 1e-9. Full recompute 50 ms. 7 faces (5 turns + 2 caps).
+2. `dw2_…`: square, external and internal triangle (and circle) × inside, on center, outside
+   (Ø20, 4 turns, pitch 5, size 3) against the tube volume `A·L·(1 + κ·ā)` (`L` the helix
+   through the section centre, `κ` its curvature, `ā` the centroid's radial offset): worst
+   **7.2e-9** (bound 1e-3); the reach from the axis is the position's within 2e-3. Taper 5°:
+   1.7e-5 against `A ×` conical helix length (an estimate: the binormal law keeps the start
+   tilt), reach at the top within 0.05. A quarter turn ends on +Y (counter-clockwise) or −Y
+   (clockwise); left and right square coils have equal volume. Spiral (3 turns, pitch 4):
+   **8.1e-8** against `A ×` spiral length.
+3. `dw3_…`: along line 10 + arc R20 90° + line 20 (one sketch, chain selection): solid Ø4
+   exact to rounding; hollow Ø4 wall 0.5 337.65169133 vs π·1.75·L, **6.7e-16** (bound 1e-6);
+   hollow square 4 / 0.5 6.7e-16; hollow triangle 6 / 0.5 8.9e-16 (against the tube formula
+   with its curvature term). Hollow pipe full recompute 53 ms. Distance 0.5: 4.4e-16.
+4. `dw4_…`: pitch 1.5 with a Ø2 section fails "the coil intersects itself" with no body. Around
+   the limit (4 sections × pitch 1 … 2.5, outside position): 16 failed cleanly, 12 built
+   BRepCheck-valid solids, none invalid; a section reaching the axis and a spiral whose turns
+   meet fail the same way.
+- Also: a coil joined onto a cylinder gives one valid body; a pipe along four box edges (round
+  corners) is valid; a wall as thick as the section and a tube wider than its bend fail
+  cleanly; `coil_names_survive_size_edits` (diameter, pitch, section size + taper + position,
+  more turns) and `pipe_names_survive_edits` (size, wall, distance) resolve every face
+  reference `Exact`.
+- UI (kittest `amg-ui/tests/solid_coil.rs`, 2 tests): pictograms, labels and option icons of
+  both dialogs; the default coil previews in about 1 ms (preview job), a square / outside /
+  clockwise coil in 239 ms, a 100-turn coil in 1.77 s with OK reading "Computing…" while the
+  UI drew frames (slowest frame 3.4 ms); OK commits one `solid.coil` (undo "Coil"). The pipe
+  takes the selected sketch line as its path; the solid preview takes under 1 ms, "Hollow"
+  shows "Section thickness" and the hollow preview takes 167 ms (slowest frame 1.4 ms); OK
+  commits one hollow `solid.pipe` (undo "Pipe").
+
+**Deviations / leftovers.**
+- The coil taper sign follows `HelixSpec` (positive widens upwards); Fusion's sign is not
+  documented. The tapered coil's section keeps its start tilt (binormal law), so it is not
+  exactly normal to the conical helix further up.
+- "On center" centres the section's box (for a triangle, not its centroid) on the diameter.
+- The pipe dialog offers Fusion's three sections; `TriangleInternal` (script only) shows as
+  "Triangular" and stays internal through a dialog edit.
+- No manipulators for the pipe (as the sweep); coil anchors for diameter and height only.
+- The coil's self-intersection test is analytic (no tessellation); the pipe uses the sweep's
+  tessellated check, which can miss overlaps below its chord error.
+- No benchmark: the vision document sets no coil or pipe budget.
+
 ## Interface changes
 
 ### 2026-11-30: UI-26 (lane D, S11) - additive change in `amg_features::dialog`
@@ -2874,3 +2975,21 @@ All of these run on `amg-jobs` through the recompute engine; nothing runs on the
     as `feature_dialog::option_icon(kind, field, option)` (`opt-<kind>-<field>-<option>`).
   - UI-24: pictogram `solid-hole` (`gen_cmd_icons.py`, `assets/icons/cmd/solid-hole.svg`,
     `icons::cmd::SOLID_HOLE` in `FEATURE_SET`).
+
+### 2026-12-02: SOL-19 (lane A) - coil and pipe
+- New public items in `amg_features::solid` (S04-owned): `coil::{Coil, CoilSize, CoilSection,
+  SectionPosition, MAX_REVOLUTIONS, MAX_SPIRAL_REVOLUTIONS}` and `pipe::Pipe` as in the
+  Interfaces (re-exported from `solid`), plus `Coil::new`, `Pipe::along` and the
+  `CoilSection` measures (`radial_extent`, `axial_extent`, `area`, `centroid_out`, `inset`).
+  Kinds `solid.coil`, `solid.pipe` (v1), tool and dialog registrations. New variant
+  `SolidError::CoilSelfIntersects` (the enum is `#[non_exhaustive]`).
+- Crate-visible only, no behaviour change: `sweep::{wire_tags, tagged, generated_faces,
+  FaceName, named, sweep_error, combined, self_intersects, check_self_intersection, ranks}`,
+  the `primitive::dialog` module with `PLANES`, `preselected_frame`, `preselected_target`,
+  `value`, `frame_of`, `arrow`, and `PrimitiveFrame::{exprs, exprs_mut}` are `pub(crate)`.
+- No `amg-brep`, `amg-doc` or dependency change (S02 unchanged; BREP-11's `helix` and
+  `PipeOpts::tol` used as they are). `amg-nurbs` (already a dependency) interpolates the spiral.
+- S11 / lane D (`amg-ui` framework; minimal and additive): UI-24 pictograms `solid-coil` and
+  `solid-pipe` (`gen_cmd_icons.py`, `assets/icons/cmd/solid-{coil,pipe}.svg`,
+  `icons::cmd::{SOLID_COIL, SOLID_PIPE}` in `FEATURE_SET`). Running `gen_cmd_icons.py` today
+  also rewrites `mesh-wall-thickness.svg` (a pre-existing drift; that file was left as it is).
