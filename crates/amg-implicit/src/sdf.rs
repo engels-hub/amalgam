@@ -1,4 +1,5 @@
-//! Signed distance fields backed by data: [`MeshSdf`] (IMP-03). Sampled grids (IMP-12) follow.
+//! Signed distance fields backed by data: [`MeshSdf`] (IMP-03). Sampled grids (IMP-12) are in
+//! [`crate::grid`].
 //!
 //! Design note `docs/notes/implicit-modeling.md` §5.
 
@@ -113,6 +114,13 @@ impl MeshSdf {
         self.spatial
             .closest_point(p, self.band)
             .map_or(self.band, |c| self.distance(p, &c).min(self.band))
+    }
+
+    /// Unsigned distance clamped to `radius` (searching only that far; IMP-12 bakes).
+    pub(crate) fn unsigned_within(&self, p: Point3, radius: f64) -> f64 {
+        self.spatial
+            .closest_point(p, radius)
+            .map_or(radius, |c| self.distance(p, &c).min(radius))
     }
 
     /// Distance to the closest point `c` found by MESH-03. For an interior (`Face`) closest

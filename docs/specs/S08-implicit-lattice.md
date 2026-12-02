@@ -219,20 +219,50 @@ impl MeshSdf {
 }
 impl amg_mesh::iso::ScalarField for MeshSdf { /* values: parallel, Morton order; may_cross: distance + 1-Lipschitz bound on closed meshes */ }
 
-/// Narrow-band sparse grid of f16 samples (`d / cell_size`), trilinear. CMP-02 storage.
-pub struct SampledGrid { /* amg_compute brick grid (CMP-02), origin, cell_size, band, kind */ }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// ───────────── amg_implicit::grid (IMP-12; re-exported at the crate root) ─────────────
+/// Narrow-band sparse grid of f16 samples, trilinear. CMP-02 storage (`BrickGrid<f16>`,
+/// `BrickLayout::CORNERS`). Value = offset + scale · stored: distance grids store `d / h`
+/// (clamped to ±band / h), scalar grids the values normalised to [−1, 1] over their range.
+/// Outside the box: distance grids `max(v(pc), face_lo + |p − pc|)` (bounded, Lipschitz
+/// max(L, 1)); scalar grids repeat the boundary value.
+pub struct SampledGrid { /* brick grid, origin, cell_size, cells, kind, scale/offset, band, L, ranges */ }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GridKind { Distance /* clamped to ±band */, Scalar /* fields: FEA, density, images */ }
 impl SampledGrid {
+    /// Runs on rayon through `ctx` (progress, cancel → `Cancelled`).
     pub fn bake(f: &dyn amg_mesh::iso::ScalarField, bounds: Aabb3, cell_size: f64, band: f64,
-                kind: GridKind, ctx: &JobCtx) -> ImplicitResult<SampledGrid>;   // CPU, rayon
-    /// Producer path for S13/S14: values at the cell corners of a dense box, x fastest.
-    pub fn from_dense(origin: Point3, cell_size: f64, dims: [u32; 3], values: &[f32]) -> ImplicitResult<SampledGrid>;
+                kind: GridKind, ctx: &JobCtx) -> ImplicitResult<SampledGrid>;
+    /// Mesh fast path (same stored values as `bake` of the `MeshSdf`; band = min(band, m.band())).
+    pub fn bake_mesh(m: &MeshSdf, bounds: Aabb3, cell_size: f64, band: f64, ctx: &JobCtx)
+        -> ImplicitResult<SampledGrid>;
+    /// Producer path for S13/S14: values at the corners of a dense box, x fastest;
+    /// `dims` = samples per axis (≥ 2). `kind` decided by IMP-12 (S14 Interface change).
+    pub fn from_dense(origin: Point3, cell_size: f64, dims: [u32; 3], values: &[f32], kind: GridKind)
+        -> ImplicitResult<SampledGrid>;
     pub fn value(&self, p: Point3) -> f64;
-    pub fn interval(&self, b: &Aabb3) -> Interval;
+    pub fn gradient(&self, p: Point3) -> Vec3;
+    pub fn interval(&self, b: &Aabb3) -> Interval;   // conservative
+    pub fn kind(&self) -> GridKind;
     pub fn cell_size(&self) -> f64;
+    pub fn origin(&self) -> Point3;
+    pub fn cells(&self) -> [i32; 3];
+    pub fn bounds(&self) -> Aabb3;
+    pub fn band(&self) -> f64;
+    pub fn lipschitz(&self) -> f64;                  // from the data
+    pub fn range(&self) -> Interval;                 // of the stored values
+    pub fn brick_count(&self) -> usize;
+    pub fn bytes(&self) -> usize;
+    pub fn brick_grid(&self) -> &amg_compute::grid::BrickGrid<f16>;
     pub fn content_hash(&self) -> u64;
 }
+impl amg_mesh::iso::ScalarField for SampledGrid { /* values + may_cross from the brick ranges */ }
+impl SdfGraph {
+    /// Replace every `MeshSdf` node (except `InBody` bodies with face groups) by a `Grid` node
+    /// baked at `cell_size` (box = mesh bounds + band + one cell), so the graph runs on the GPU.
+    pub fn with_baked_meshes(&self, cell_size: f64, ctx: &JobCtx) -> ImplicitResult<SdfGraph>;
+}
+// Tape: `OpCode::Grid` (param indexes `Tape::grids()`); GPU opcode 19, grid data at binding 5.
+// AMGI: node tag 8 (file mode: u64 length + `AMGG` v1 bytes; hash mode: the content hash).
 
 // ───────────── amg_implicit::eval (IMP-02) ─────────────
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -501,7 +531,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 | IMP-01 | `SdfGraph`: nodes (primitives, similarity transforms, booleans + smooth booleans, offset, shell), `GraphBuilder`, bounds + Lipschitz bound, tape lowering, CPU f64 point/gradient/interval evaluators, `AMGI` binary encoding, blake3 hash, `ScalarField` impl; fidget oracle behind `fidget-bench` | FND-03, MESH-17 | P1 | Done | Primitives match their closed forms within 1e-12 on 10 k points; smooth booleans with blend 0 equal min/max exactly. Interval property test (1 000 random graphs × 100 boxes): every sampled value lies in the box's interval. Finite-difference test: no graph exceeds its Lipschitz bound. Binary round trip is bit-exact and the hash is equal across runs and thread counts. `finish` rejects unbounded graphs and non-uniform scale. With `fidget-bench`, values match fidget within 1e-5 relative on random closed-form graphs. 1 M point evaluations of R1 < 200 ms on 8+ cores. |
 | IMP-11 | Implicit bodies in the timeline: swap `amg-doc` `SdfGraph` stub, body codec arm, `amg-features::implicit` base (input lookup, emit, `ImplicitFeatureError`), `ImplicitPrimitiveFeature` (`implicit.primitive`) | IMP-01, DOC-05, MESH-16 | P1 | Done | A primitive feature is undoable (undo/redo restores the exact graph hash), parametric (editing a value recomputes it and its dependents only), hits the cache on unchanged inputs and round-trips through serialization. An implicit body survives `.amg` save/load with an equal graph hash. `cargo nextest run -p amg-doc` still passes. |
 | IMP-02 | GPU evaluator: WGSL tape interpreter, tile/brick interval pruning, f16 brick output (`SdfBricks`), `sample()` with CPU fallback | IMP-01, CMP-02, FND-09 | P1 | Done | GPU vs CPU: on 200 random graphs × 10 k points, the difference is ≤ 1e-4 mm plus f16 quantisation. Pruning is conservative: against a dense 128³ CPU reference, no cell with a sign change within the band is pruned. R1 at 512³ effective resolution (band 2 cells) samples in < 1 s on the GPU and < 10 s on the CPU fallback. A parameter-only edit creates no new pipeline (`pipelines_created` unchanged). Tests run on WARP in CI. |
-| IMP-12 | Sampled grids: `SampledGrid` (bake, `from_dense`, trilinear value + interval), `Grid` node on CPU and GPU, baked `MeshSdf` for GPU use | IMP-02, IMP-03 | P1 | Todo | A baked corpus mesh SDF at cell h differs from the exact `MeshSdf` by ≤ 0.5 h inside the band. Grid interval evaluation is conservative (property test). Baking a 1 M-tri, 100 mm part at 0.25 mm, band 1 mm < 5 s. A graph with a `Grid` node gives the same `sample()` result on GPU and CPU within the IMP-02 tolerance. |
+| IMP-12 | Sampled grids: `SampledGrid` (bake, `from_dense`, trilinear value + interval), `Grid` node on CPU and GPU, baked `MeshSdf` for GPU use | IMP-02, IMP-03 | P1 | Review | (Amended 2026-12-02, see Refinement log.) A baked corpus mesh SDF at cell h equals the exact `MeshSdf` at its samples (f16), differs from it by ≤ √3/2 h everywhere inside the band and by ≤ 0.5 h at ≥ 99.9 % of band points; the error at the surface (\|d\| < h) is reported. Grid interval evaluation is conservative (property test). Baking a 1 M-tri, 100 mm part at 0.25 mm, band 1 mm < 5 s. A graph with a `Grid` node gives the same `sample()` result on GPU and CPU within the IMP-02 tolerance. |
 | IMP-04 | Dual contouring mesher `to_mesh`: one vertex per MC patch, QEF with mass-point bias clamped to cell, edge refinement on the f64 tape, MESH-02 check with MESH-17 fallback, SI relaxation + count (MESH-19), optional MESH-07 decimation | IMP-02, MESH-02, MESH-07, MESH-17, MESH-19 | P1 | Done | Fuzz over 1 000 random CSG graphs (including surfaces through grid points and touching the bounds): output always closed, oriented and manifold; MESH-17 fallback used in ≤ 1 % of cases. Primitive corpus has 0 self-intersections. Sphere and torus: Hausdorff to analytic ≤ 0.1 cell. 20 mm box at 0.5 mm cells: edges and corners within 0.01 mm. Box via `MeshSdf` (from a tessellated cube): corners within 0.02 mm. Golden tests (volume, area, bbox, Hausdorff). Output identical across thread counts. |
 | IMP-05 | Viewport ray-march preview: `RayMarcher` over `SdfBricks` (brick DDA, sphere tracing, bisection, grid normals, S10 lights), `ExternalLayer` output, coarse/fine rebuild; wiring in `amg-ui::implicit` | IMP-02, RND-03, UI-20 | P1 | Todo | R2 at 1920×1080: ray-march pass ≤ 8 ms GPU time on the reference machine. Coarse rebuild after a parameter edit < 300 ms. A WARP golden image (S10 §15 thresholds) of R2 passes. Silhouettes of the ray-march and of the IMP-04 mesh drawn by S10 differ in ≤ 0.5 % of pixels. Never blocks the UI thread (rebuilds are jobs). |
 | IMP-06 | Lattices: TPMS (5 kinds × sheet/network), periodic struts (6 built-in cells + custom `UnitCell`), round-cone beams, `BeamGraph` + `from_periodic` clipping, `InBody` node (lattice ∩ body + skin + solid regions, open faces) | IMP-02, IMP-04 | P1 | Done | Network mode at `c = 0` for gyroid, Schwarz P and diamond gives volume fraction 0.5 ± 0.005 (1e6 Monte Carlo samples). Sheet wall thickness measured on the mesh (MESH-11) within ±5 % of target or ±1 cell. Strut lattice volume matches Monte Carlo of the explicit capsule union within 1 %. `from_periodic` on a cell-aligned box gives the analytic beam count, and every kept beam end lies in the region within 1e-4 mm. R2 full pipeline (sample + mesh at 0.2 mm) < 30 s; output watertight and manifold. Golden tests for each cell type. |
@@ -1221,6 +1251,90 @@ Reference cases (generators and data in `amg-implicit` tests and `testdata/`):
   implicit body before checking that it has a placement in the selection (wasted work only for
   component selections without it). (5) A very large body at Fine export (0.1 mm) is not capped.
 
+### 2026-12-02 - IMP-12 Sampled grids (lane C)
+- **Landed** in `crates/amg-implicit`: `src/grid.rs` (`SampledGrid`, `GridKind`, `bake`,
+  `bake_mesh` with its `MeshEngine`, `from_dense`, value / gradient / interval, `AMGG`
+  encoding, GPU words and params, `SdfGraph::with_baked_meshes`); `Node::Grid` in
+  `src/graph/mod.rs` (validation, Lipschitz, `level_bounds`); `OpCode::Grid` and
+  `Tape::grids` in `src/graph/tape.rs` (value, batch, gradient, interval); `AMGI` tag 8 in
+  `src/graph/codec.rs`; GPU opcode 19 with the grid buffer at binding 5 (`eval/gpu.rs`,
+  `eval/sdf_eval.wgsl`); `MeshSdf::unsigned_within` (crate-private) in `src/sdf.rs`;
+  `SdfBricks::into_parts` and crate-private reuse of `eval::run` / `Plan` in
+  `src/eval/mod.rs`. Tests `tests/grid.rs` (17); goldens
+  `tests/golden/implicit/grid_baked_torus_h05.toml`, `grid_dense_sphere_h05.toml`; bench
+  `benches/grid.rs`. No new dependency, no change outside `amg-implicit`.
+- **Design as built:**
+  - Storage: CMP-02 `BrickGrid<f16>` with corner layout, value = offset + scale · stored.
+    Distance grids store `d / h` (clamp ±band / h, ≤ 60000); scalar grids are normalised to
+    [−1, 1] over the value range. Pruned bricks are fills (±clamp) from the IMP-02 pipeline.
+  - Outside the box: distance grids return `max(v(pc), face_lo + |p − pc|)` (`pc` the closest
+    box point, `face_lo` the smallest value on the box faces), so the field is continuous,
+    bounded (graph bounds stay finite) and `L = max(L_grid, 1)`. Scalar grids repeat the
+    boundary value (unbounded as solids; meant as field drivers).
+  - Lipschitz bound from the data: `scale / h · max over cells of √(mx² + my² + mz²)` (mx the
+    largest corner difference along x in the cell), × (1 + 1e-9). For exact distance data it
+    can reach √3 (dense sphere: 1.732); the baked torus gives 1.189.
+  - Intervals: a per-brick-coordinate range table (stored min/max or the fill); the union over
+    the bricks a ball touches (≤ 4096 on the CPU, ≤ 512 on the GPU, else the global range),
+    plus the distance extension outside the box, intersected with `v(c) ± L·r`, widened.
+  - Mesh bake (`bake_mesh`): per brick the unsigned distance with a radius cap, samples joined
+    by union-find when `max(d₁, d₂) > h` (the empty ball between them carries the sign; closed
+    meshes only), one winding query per component at its farthest sample. Open meshes query
+    every sample. Same content hash as `bake` of the `MeshSdf` (tested on 5 shapes).
+  - Pruning: a box is filled when `!may_cross(b, ±t)` and its centre is beyond
+    `t = clamp·h·(1 − 2⁻²⁰)`.
+  - Hash: blake3 of the canonical stream (per brick coordinate 0 / 1 / 2 + stored bricks) with
+    origin, h, cells, kind, scale, offset and band; equal for 1 / 4 / 16 threads.
+  - GPU: per grid a header `[bx, by, bz, index_off, data_off, fill0, fill1, 0]`, then
+    `[slot, packed f16 range]` per brick coordinate, then 365 words per stored brick. The op
+    carries 15 f32 params (origin rebased to the tape centre in f64, 1/h, cells, scale, offset,
+    kind, h, L, range, face_lo). No new pipeline (`pipelines_created` stays 3).
+- **Done-when 1 amended (coordinator, 2026-12-02).** The literal "≤ 0.5 h everywhere in the
+  band" is not reachable with corner samples and trilinear interpolation: for a 1-Lipschitz
+  field the error reaches 0.5 h on a ridge, 0.71 h on a tube axis and 0.87 h (√3/2) at a point
+  of the medial axis, and features thinner than a cell are lost. Amended criterion: exact at
+  the samples (f16), ≤ √3/2 h everywhere in the band, ≤ 0.5 h at ≥ 99.9 % of band points, and
+  the surface error (|d| < h) reported. Measured (h = diag / 128, band 4 h, 10 000
+  near-surface + 2 000 box points per model):
+  - Corpus, all 56 committed watertight models ≤ 120 k faces: 597 705 band points, worst
+    0.679 h, 481 (0.08 %) over 0.5 h; at the surface 276 529 points, worst 0.544 h, 18 over
+    0.5 h. The surface cases are cells whose 8 exact corner values share one sign while the
+    surface passes through them (slots and walls thinner than a cell; e.g. thingi10k-1181082,
+    -94016, -458128, -85799, -49377). The bake is exact at the samples (worst 9.8e-4 h, f16).
+  - Synthetic (icosphere, displaced sphere, torus, torus knot, box with holes; diag / 64 and
+    diag / 160): 106 407 points, worst 0.641 h (torus knot medial axis), surface worst 0.366 h;
+    smooth solids ≤ 0.26 h.
+  - `with_baked_meshes` on a mesh ∪ sphere graph at h 0.4: worst 0.087 h at the surface.
+- **Done-when 2:** proptest (400 cases × 25 boxes × 21 points) over dense scalar noise grids,
+  a dense sphere distance grid and the baked torus, with boxes inside, across and outside the
+  grid; plus a deterministic run over the grids and 4 graphs (grid ∪ box smooth, rotated and
+  scaled grid minus cylinder, grid-driven offset): 252 000 values, all inside their intervals.
+  Finite differences: worst |Δf| / (L |Δp|) = 0.865 over 8 fields.
+- **Done-when 3:** 1 003 520-tri sphere (r = 50 mm) at 0.25 mm, band 1 mm, release build:
+  test best of 3 1.73 s, criterion 1.96 s (1.83–2.10 s); 21 259 bricks, 32.2 MB. The
+  generic `bake` of the same `MeshSdf` takes 7.46 s.
+- **Done-when 4:** RTX 5060 Ti (DX12), 5 graphs (baked torus, grid ∪ box, transformed grid −
+  cylinder, grid-driven offset, `with_baked_meshes` of box-with-holes ∩ sphere): GPU
+  `eval_points` vs CPU `eval` worst 9.7e-6 mm; `sample()` at 64³: 786 655 common samples,
+  worst 9.2e-4 mm, at most 1.2e-6 mm beyond the f16 quantisation of both (≤ 1e-4 mm); the GPU
+  keeps the same bricks as the CPU and never prunes a CPU sample. A grid graph sampled at
+  512³: GPU 0.52 s, CPU 1.27 s (criterion).
+- **Goldens:** the baked torus (volume 1750.6 mm³; the polygonal input is smaller than the
+  analytic 1776.5) and the dense sphere (within 1 % of 4/3 π 8³), meshed raw at h 0.5,
+  watertight.
+- **Busy feedback:** baking takes about 2 s on 1 M triangles (more on the generic path); it
+  only runs through `JobCtx` (progress, cancel tested). Running it as a UI job with a spinner
+  belongs to the callers (IMP-15 / IMP-08 / GEN-07); no UI was added here.
+- **Deviations:** `from_dense` takes `kind: GridKind` (the S14 choice, see Interface changes).
+  `SampledGrid` lives in `amg_implicit::grid`, not `sdf`. Done-when 1 amended (above). Scalar
+  grids have no bounds as solids. The GPU interval of a ball touching > 512 bricks uses the
+  global range (looser, still conservative).
+- **Leftovers:** (1) Computing the shared apron samples once per brick would cut the mesh bake
+  by about 1.4×. (2) Scalar grids are stored densely (fills only where constant). (3) A bake
+  that bounds the interpolation error (tricubic, or finer h near medial axes) if 0.5 h must
+  hold everywhere. (4) `with_baked_meshes` picks the box per mesh; an explicit region option
+  would help with very large meshes.
+
 ## Interface changes
 None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code. IMP-13 (2026-12-02) changed `amg-features::io::export` (recorded in S12) and the `amg-ui` framework (module line, one pictogram; recorded in S11).
 ### 2026-12-01: IMP-11 (lane C; amg-doc, additive, recorded in S01 Interface changes)
@@ -1239,3 +1353,9 @@ None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-1
 - Coordinator follow-up (2026-12-01): `amg_features::implicit::link()` is now called from
   `amg-app` (`main.rs`, next to `mesh::link()`) and `amg_script::link()`, one line each, so
   `implicit.primitive` is registered in the app and in scripts (lane D / scripting code, additive).
+
+### 2026-12-02: IMP-12 (lane C; resolves the S14 choice above)
+- `SampledGrid::from_dense` takes a `kind: GridKind` argument (`dims` = samples per axis,
+  ≥ 2; values at the corners, x fastest). GEN-07 passes `GridKind::Distance` with distances
+  in mm. Additive: `bake_mesh`, `with_baked_meshes`, `Node::Grid`, `GridKind`, accessors,
+  `Tape::grids`, `OpCode::Grid`, `AMGI` tag 8. No other lane's code changed.

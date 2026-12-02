@@ -10,7 +10,9 @@
 //! n_nodes     u32
 //! root        u32   (always n_nodes − 1)
 //! nodes       n_nodes × (tag u8, fields; see `put_node`); IMP-06 added tags 6 (lattice) and
-//!             7 (lattice in a body) without a version change (older files decode unchanged)
+//!             7 (lattice in a body) without a version change (older files decode unchanged);
+//!             IMP-12 added tag 8 (sampled grid: file `len u64` + `AMGG` grid bytes, hash the
+//!             grid's content hash u64), also without a version change
 //! checksum    32 B  blake3 of every preceding byte (file only)
 //! ```
 //! Node ids are arena indices; the arena is the canonical one produced by
@@ -24,6 +26,7 @@ use amg_jobs::JobCtx;
 use amg_mesh::{BoolOp, BvhOpts, FaceGroupId, MeshBody, MeshSpatial, ShellSide};
 
 use super::{GraphBuilder, Node, NodeId, Primitive, Ramp, RampCurve, Scalar, SdfGraph, Similarity};
+use crate::grid::SampledGrid;
 use crate::lattice::{
     Beam, BeamGraph, LatticeKind, LatticeNode, Skin, SolidRegion, TpmsKind, TpmsMode, UnitCell,
 };
@@ -188,7 +191,7 @@ pub(crate) fn encode(nodes: &[Node], root: NodeId, mode: Mode) -> ImplicitResult
     w.u32(nodes.len() as u32);
     w.id(root);
     for n in nodes {
-        put_node(&mut w, n, &index);
+        put_node(&mut w, n, &index, mode);
     }
     if mode == Mode::File {
         let sum = *blake3::hash(&w.0).as_bytes();
@@ -197,7 +200,7 @@ pub(crate) fn encode(nodes: &[Node], root: NodeId, mode: Mode) -> ImplicitResult
     Ok(w.0)
 }
 
-fn put_node(w: &mut W, n: &Node, payload: &HashMap<*const MeshSdf, u32>) {
+fn put_node(w: &mut W, n: &Node, payload: &HashMap<*const MeshSdf, u32>, mode: Mode) {
     match n {
         Node::Prim(p) => {
             w.u8(0);
@@ -286,6 +289,17 @@ fn put_node(w: &mut W, n: &Node, payload: &HashMap<*const MeshSdf, u32>) {
         Node::Lattice(l) => {
             w.u8(6);
             w.lattice(l);
+        }
+        Node::Grid(g) => {
+            w.u8(8);
+            match mode {
+                Mode::File => {
+                    let bytes = g.encode();
+                    w.u64(bytes.len() as u64);
+                    w.0.extend_from_slice(&bytes);
+                }
+                Mode::Hash => w.u64(g.content_hash()),
+            }
         }
         Node::InBody {
             lattice,
@@ -581,6 +595,10 @@ pub(crate) fn decode(bytes: &[u8]) -> ImplicitResult<SdfGraph> {
                 Node::MeshSdf(m.clone())
             }
             6 => Node::Lattice(r.lattice()?),
+            8 => {
+                let len = usize::try_from(r.u64()?).map_err(|_| enc_err("grid too large"))?;
+                Node::Grid(Arc::new(SampledGrid::decode(r.take(len)?)?))
+            }
             7 => {
                 let lattice = r.id()?;
                 let body = r.id()?;

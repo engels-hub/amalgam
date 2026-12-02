@@ -15,6 +15,7 @@ use rayon::prelude::*;
 use super::prim;
 use super::real::{Dual, Real, mesh_unsigned_grad};
 use super::{Node, NodeId, Primitive, Scalar};
+use crate::grid::SampledGrid;
 use crate::interval::Interval;
 use crate::lattice::beams::BeamIndex;
 use crate::lattice::{BeamGraph, LatticeKind, TpmsMode, strut, tpms};
@@ -78,6 +79,8 @@ pub enum OpCode {
     /// `S[dst] = mesh_unsigned(P[a])` (IMP-06, open faces and solid regions); `param` indexes
     /// [`Tape::meshes`].
     MeshUnsigned,
+    /// `S[dst] = grid(P[a])` (IMP-12), a sampled grid; `param` indexes [`Tape::grids`].
+    Grid,
 }
 
 /// One tape instruction. Unused operands are 0.
@@ -102,6 +105,7 @@ pub struct Tape {
     params: Vec<f64>,
     meshes: Vec<Arc<MeshSdf>>,
     beams: Vec<Arc<BeamIndex>>,
+    grids: Vec<Arc<SampledGrid>>,
     scalar_regs: u16,
     point_regs: u16,
     out: u16,
@@ -121,6 +125,11 @@ impl Tape {
     /// Mesh SDF payloads referenced by `MeshSdf` ops.
     pub fn meshes(&self) -> &[Arc<MeshSdf>] {
         &self.meshes
+    }
+
+    /// Sampled-grid payloads referenced by `Grid` ops (IMP-12).
+    pub fn grids(&self) -> &[Arc<SampledGrid>] {
+        &self.grids
     }
 
     /// Number of scalar registers used.
@@ -285,6 +294,13 @@ impl Tape {
                         s[d][i] = bi.dist(Point3::new(q[0][i], q[1][i], q[2][i]));
                     }
                 }
+                OpCode::Grid => {
+                    let g = &self.grids[o];
+                    let q = &pt[a];
+                    for i in 0..n {
+                        s[d][i] = g.value(Point3::new(q[0][i], q[1][i], q[2][i]));
+                    }
+                }
                 _ => {
                     let (x, y) = (s[a], s[b]);
                     let sd = &mut s[d];
@@ -373,6 +389,14 @@ impl Tape {
                 OpCode::Beams => {
                     let bi = &self.beams[o];
                     s[d] = T::ext_fn(&pt[a], |q| bi.dist(Point3::from_array(q)), |_, _| None);
+                }
+                OpCode::Grid => {
+                    let g = &self.grids[o];
+                    s[d] = T::ext_fn(
+                        &pt[a],
+                        |q| g.value(Point3::from_array(q)),
+                        |q, _| Some(g.gradient(Point3::from_array(q))),
+                    );
                 }
                 OpCode::MeshUnsigned => {
                     let m = &self.meshes[o];
@@ -483,6 +507,10 @@ impl Tape {
                     let e = 1e-12 * (1.0 + c.abs().max_element() + r + v.abs());
                     s[d] = Interval::new(v - r, v + r).widened(e);
                 }
+                OpCode::Grid => {
+                    let (c, r) = pt[a];
+                    s[d] = self.grids[o].interval_ball(c, r);
+                }
                 OpCode::Scale => s[d] = s[a].scale(k[o]),
                 OpCode::Min => s[d] = s[a].min(s[b]),
                 OpCode::Max => s[d] = s[a].max(s[b]),
@@ -560,7 +588,7 @@ impl OpCode {
         match self {
             Xform => (true, true, false),
             Sphere | Box | Cylinder | Capsule | Cone | Torus | HalfSpace | MeshSdf | Tpms
-            | Strut | Beams | MeshUnsigned => (false, true, false),
+            | Strut | Beams | MeshUnsigned | Grid => (false, true, false),
             Scale | Neg | SubC | ShellC | Ramp => (false, false, false),
             Min | Max | SMin | SMax | Sub | Shell => (false, false, true),
         }
@@ -574,6 +602,8 @@ struct Lower {
     mesh_index: HashMap<*const MeshSdf, u32>,
     beams: Vec<Arc<BeamIndex>>,
     beam_index: HashMap<*const BeamGraph, u32>,
+    grids: Vec<Arc<SampledGrid>>,
+    grid_index: HashMap<*const SampledGrid, u32>,
     n_scalar: u32,
     n_point: u32,
 }
@@ -663,6 +693,8 @@ pub(crate) fn lower(nodes: &[Node], root: NodeId) -> ImplicitResult<Tape> {
         mesh_index: HashMap::new(),
         beams: Vec::new(),
         beam_index: HashMap::new(),
+        grids: Vec::new(),
+        grid_index: HashMap::new(),
         n_scalar: 0,
         n_point: 1, // point vreg 0 = the query point
     };
@@ -743,6 +775,14 @@ pub(crate) fn lower(nodes: &[Node], root: NodeId) -> ImplicitResult<Tape> {
                 }
                 // MeshSdf's `param` is the payload index, not a params offset.
                 lw.emit_payload(OpCode::MeshSdf, ctx, idx)
+            }
+            Node::Grid(g) => {
+                let next = lw.grids.len() as u32;
+                let idx = *lw.grid_index.entry(Arc::as_ptr(g)).or_insert(next);
+                if idx == next {
+                    lw.grids.push(g.clone());
+                }
+                lw.emit_payload(OpCode::Grid, ctx, idx)
             }
             Node::Lattice(lat) => {
                 let pc = if lat.frame == amg_core::Transform::IDENTITY {
@@ -986,6 +1026,7 @@ fn allocate(lw: Lower, out: u32) -> ImplicitResult<Tape> {
         params: lw.params,
         meshes: lw.meshes,
         beams: lw.beams,
+        grids: lw.grids,
         scalar_regs: used_s.max(1) as u16,
         point_regs: used_p as u16,
         out: phys_s[out as usize] as u16,

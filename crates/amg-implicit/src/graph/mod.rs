@@ -29,6 +29,7 @@ use amg_core::{Aabb3, Point3, Transform, Vec3};
 use amg_mesh::iso::ScalarField;
 use amg_mesh::{BoolOp, ShellSide};
 
+use crate::grid::SampledGrid;
 use crate::interval::Interval;
 use crate::lattice::{BeamGraph, LatticeKind, LatticeNode, Skin, SolidRegion, TpmsMode, UnitCell};
 use crate::sdf::MeshSdf;
@@ -206,7 +207,7 @@ impl Similarity {
 
 /// A node of the graph. Children must be added before their parents.
 ///
-/// Sampled grids and field nodes are added by IMP-12 and IMP-16, hence `non_exhaustive`.
+/// Field nodes are added by IMP-16, hence `non_exhaustive`.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum Node {
@@ -269,6 +270,10 @@ pub enum Node {
         /// Solid near chosen faces.
         solid_regions: Vec<SolidRegion>,
     },
+    /// A sampled grid (IMP-12; see [`crate::grid`]): trilinear f16 samples, on the CPU and the
+    /// GPU. A [`GridKind::Distance`](crate::GridKind::Distance) grid is bounded (its value grows
+    /// away from its box); a scalar grid is unbounded as a solid. Lipschitz bound from the data.
+    Grid(Arc<SampledGrid>),
 }
 
 impl Node {
@@ -279,7 +284,7 @@ impl Node {
             Scalar::Field { field, .. } => Some(*field),
         };
         match self {
-            Node::Prim(_) | Node::MeshSdf(_) => Vec::new(),
+            Node::Prim(_) | Node::MeshSdf(_) | Node::Grid(_) => Vec::new(),
             Node::Xform { child, .. } => vec![*child],
             Node::Bool { a, b, .. } => vec![*a, *b],
             Node::Offset { child, distance } => {
@@ -311,7 +316,7 @@ impl Node {
             },
         };
         match self {
-            Node::Prim(_) | Node::MeshSdf(_) => self,
+            Node::Prim(_) | Node::MeshSdf(_) | Node::Grid(_) => self,
             Node::Xform { child, xf } => Node::Xform {
                 child: re(child),
                 xf,
@@ -553,6 +558,7 @@ impl GraphBuilder {
                 }
                 Node::MeshSdf(m)
             }
+            Node::Grid(g) => Node::Grid(g),
             Node::Lattice(l) => Node::Lattice(validate_lattice_node(l, Some(self))?),
             Node::InBody {
                 lattice,
@@ -635,6 +641,7 @@ impl GraphBuilder {
         let l = |id: &NodeId| self.lipschitz[id.0 as usize];
         match n {
             Node::Prim(_) | Node::MeshSdf(_) => 1.0,
+            Node::Grid(g) => g.lipschitz(),
             Node::Xform { child, .. } => l(child),
             // Smooth min/max: partial derivatives in [0, 1] summing to 1.
             Node::Bool { a, b, .. } => l(a).max(l(b)),
@@ -1198,7 +1205,7 @@ fn level_bounds(nodes: &[Node], root: NodeId, level: f64) -> Aabb3 {
     // Requests (child, level) of a node for the given level.
     let requests = |n: &Node, l: f64| -> Vec<(NodeId, f64)> {
         match n {
-            Node::Prim(_) | Node::MeshSdf(_) => vec![],
+            Node::Prim(_) | Node::MeshSdf(_) | Node::Grid(_) => vec![],
             Node::Xform { child, xf } => vec![(*child, l / xf.scale)],
             Node::Bool { op, a, b, blend } => match op {
                 BoolOp::Union => {
@@ -1253,6 +1260,7 @@ fn level_bounds(nodes: &[Node], root: NodeId, level: f64) -> Aabb3 {
                     INF_BOX
                 }
             }
+            Node::Grid(g) => g.level_bounds(l),
             Node::Xform { xf, .. } => affine_box(
                 &get(0),
                 &(xf.rigid.matrix3 * xf.scale),

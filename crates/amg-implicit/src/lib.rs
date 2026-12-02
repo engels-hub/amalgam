@@ -16,6 +16,11 @@
 //! - [`meshing`] (IMP-04): [`to_mesh`], dual contouring with one vertex per marching-cubes
 //!   patch, QEF sharp features, a MESH-02 check with a MESH-17 fallback, MESH-19
 //!   self-intersection relaxation and count, and optional MESH-07 decimation.
+//! - [`grid`] (IMP-12): [`SampledGrid`], sparse f16 grids with trilinear values, conservative
+//!   intervals and a data-derived Lipschitz bound, baked from any field
+//!   ([`SampledGrid::bake`], [`SampledGrid::bake_mesh`]) or given densely
+//!   ([`SampledGrid::from_dense`]); [`Node::Grid`] on the CPU and the GPU, and
+//!   [`SdfGraph::with_baked_meshes`] for sampling graphs with mesh SDFs on the GPU.
 //! - [`lattice`] (IMP-06): TPMS (5 kinds, sheet / network), periodic strut lattices from
 //!   [`UnitCell`]s (6 built-ins and custom), explicit [`BeamGraph`]s of round cones with
 //!   [`BeamGraph::from_periodic`] clipping, and [`Node::InBody`] (lattice ∩ body, skin with open
@@ -29,6 +34,7 @@
 
 pub mod eval;
 pub mod graph;
+pub mod grid;
 pub mod interval;
 pub mod lattice;
 pub mod meshing;
@@ -40,6 +46,7 @@ pub use eval::{GpuEvaluator, SampleRequest, SdfBricks, sample};
 pub use graph::{
     GraphBuilder, GraphHash, Node, NodeId, Primitive, Ramp, RampCurve, Scalar, SdfGraph, Similarity,
 };
+pub use grid::{GridKind, SampledGrid};
 pub use interval::Interval;
 pub use lattice::{
     Beam, BeamGraph, LatticeKind, LatticeNode, Skin, SolidRegion, StrutCell, TpmsKind, TpmsMode,
