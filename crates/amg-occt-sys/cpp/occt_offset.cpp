@@ -45,6 +45,7 @@
 #include <Message_ProgressIndicator.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <Message_ProgressScope.hxx>
+#include <ShapeFix_Solid.hxx>
 #include <Standard_ConstructionError.hxx>
 #include <TopExp.hxx>
 #include <TopoDS.hxx>
@@ -393,6 +394,23 @@ TopoDS_Shape only_shell(const TopoDS_Shape &s) {
   return shells.Extent() == 1 ? shells(1) : TopoDS_Shape();
 }
 
+// S20 KH-22: the offset of one solid that OCCT returns as one closed shell without a solid
+// (MakeOffsetShape does so when every edge of the solid is tangent, a fully filleted box) as
+// that shell's solid, oriented to bound a finite volume (ShapeFix_Solid::SolidFromShell). The
+// faces are kept (same TShapes), so the history is unchanged. Anything else comes back as is.
+TopoDS_Shape solid_of_closed_offset(const TopoDS_Shape &input, const TopoDS_Shape &result) {
+  if (solid_count(input) != 1 || solid_count(result) != 0) {
+    return result;
+  }
+  const TopoDS_Shape shell = only_shell(result);
+  if (shell.IsNull() || !BRep_Tool::IsClosed(shell)) {
+    return result;
+  }
+  ShapeFix_Solid fix;
+  const TopoDS_Solid solid = fix.SolidFromShell(TopoDS::Shell(shell));
+  return solid.IsNull() ? result : TopoDS_Shape(solid);
+}
+
 // The history through the copy and the offset, and the roles of the new faces.
 //
 // OCCT's `Modified` and `Generated` of a copied sub-shape (offset faces of faces, arc faces of
@@ -629,6 +647,9 @@ std::unique_ptr<OcOp> offset_op(const OcShape &shape, const OcIndex &index,
   TopoDS_Shape result;
   if (op->errors.empty()) {
     result = maker.Shape();
+    if (params.mode == MODE_OFFSET && !result.IsNull()) {
+      result = solid_of_closed_offset(c.base, result);
+    }
     if (hollow_shell && !result.IsNull()) {
       const TopoDS_Shape offset_shell = only_shell(result);
       if (offset_shell.IsNull()) {

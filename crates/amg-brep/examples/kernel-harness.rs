@@ -5,7 +5,7 @@
 //! calls) so the harness runs from the `amg-brep` crate alone.
 //!
 //! ```text
-//! kernel-harness run [--loft] [--corpus <dir>]... [--seeds <seeds.toml>]... [--tag <tag>]...
+//! kernel-harness run [--loft | --shell] [--corpus <dir>]... [--seeds <seeds.toml>]... [--tag <tag>]...
 //!                    [--limit N] [--strategy raw|hardened|pipe_shell|prepared|builder|all|loft] [--jobs N] [--timeout-s S]
 //!                    [--report out.json] [--baseline <file>] [--write-baseline <file>]
 //! kernel-harness list [--corpus <dir>]... [--seeds <seeds.toml>]... [--tag <tag>]... [--id <s>]...
@@ -18,7 +18,9 @@
 //! loft corpus (`tests/golden/kernel/loft/`, KH-05) and its strategies (`raw` = `ThruSections`,
 //! `pipe_shell` = `MakePipeShell`, `prepared` = `ThruSections` on the sections prepared by
 //! `robust::loft::prepare`, KH-06; `builder` = the loft builder `robust::loft::build`, KH-08) and
-//! prints the loft failure taxonomy. Every case runs in a child
+//! prints the loft failure taxonomy; `--shell` selects the shell corpus
+//! (`tests/golden/kernel/shell/handmade/`, KH-22: `raw` = `MakeThickSolid`, `hardened` = the shell
+//! chain `robust::shell::shell`). Every case runs in a child
 //! process (this program with the hidden `worker` command), so an OCCT access violation is a
 //! `Crash` record and the run goes on. Prints the summary table (markdown, as in
 //! `docs/notes/kernel-metrics.md`) on stdout; `--baseline` exits with 1 when a baseline-passing
@@ -41,6 +43,19 @@ use amg_brep::robust::corpus::harness::{
     Baseline, HarnessConfig, Report, Strategy, describe, run_isolated, select, serve_stdio,
 };
 use amg_brep::robust::corpus::loft::taxonomy_markdown;
+
+/// The per-tag rows of a shell run (KH-22).
+const SHELL_TAGS: [&str; 9] = [
+    "handmade",
+    "smoke",
+    "shell_filleted",
+    "collapse",
+    "tangent_opening",
+    "inward",
+    "outward",
+    "hollow",
+    "sharp",
+];
 
 /// The per-tag rows of a loft run.
 const LOFT_TAGS: [&str; 18] = [
@@ -65,11 +80,11 @@ const LOFT_TAGS: [&str; 18] = [
 ];
 
 const USAGE: &str = "usage:
-  kernel-harness run  [--loft] [--corpus <dir>]... [--seeds <file>]... [--tag <tag>]... [--id <substring>]... [--limit N]
+  kernel-harness run  [--loft | --shell] [--corpus <dir>]... [--seeds <file>]... [--tag <tag>]... [--id <substring>]... [--limit N]
                       [--strategy raw|hardened|pipe_shell|prepared|builder|all|loft] [--jobs N] [--timeout-s S]
                       [--report out.json] [--baseline <file>] [--write-baseline <file>]
-  kernel-harness list [--loft] [--corpus <dir>]... [--seeds <file>]... [--tag <tag>]... [--id <substring>]...
-  kernel-harness show [--loft] [--corpus <dir>]... [--seeds <file>]... [--tag <tag>]... [--id <substring>]...";
+  kernel-harness list [--loft | --shell] [--corpus <dir>]... [--seeds <file>]... [--tag <tag>]... [--id <substring>]...
+  kernel-harness show [--loft | --shell] [--corpus <dir>]... [--seeds <file>]... [--tag <tag>]... [--id <substring>]...";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -93,6 +108,7 @@ struct Opts {
     baseline: Option<PathBuf>,
     write_baseline: Option<PathBuf>,
     loft: bool,
+    shell: bool,
 }
 
 fn parse(args: &[String]) -> Result<Opts, String> {
@@ -106,6 +122,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         };
         match a.as_str() {
             "--loft" => o.loft = true,
+            "--shell" => o.shell = true,
             "--corpus" => o.source.dirs.push(PathBuf::from(value()?)),
             "--seeds" => o.source.seeds.push(PathBuf::from(value()?)),
             "--tag" => o.tags.push(value()?),
@@ -136,7 +153,9 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         o.cfg.strategies = Strategy::LOFT.to_vec();
     }
     if o.source.dirs.is_empty() && o.source.seeds.is_empty() {
-        o.source = if o.loft {
+        o.source = if o.shell {
+            CorpusSource::shell()
+        } else if o.loft {
             CorpusSource::loft()
         } else {
             CorpusSource::fillet()
@@ -205,7 +224,9 @@ fn run_cmd(o: &Opts) -> Result<ExitCode, String> {
     );
     let records = run_isolated(&cases, &o.cfg, &worker).map_err(|e| e.to_string())?;
     let report = Report::new(records, describe(&o.source, &o.tags));
-    let tags: &[&str] = if o.loft {
+    let tags: &[&str] = if o.shell {
+        &SHELL_TAGS
+    } else if o.loft {
         &LOFT_TAGS
     } else {
         &[

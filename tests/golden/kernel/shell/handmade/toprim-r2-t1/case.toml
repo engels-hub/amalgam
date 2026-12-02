@@ -1,0 +1,13 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_shell_corpus`.
+schema = 1
+id = "shell/handmade/toprim-r2-t1"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["handmade", "shell", "shell_filleted", "tangent_opening", "inward"]
+description = "30 × 20 × 15 box, top edges r 2, top removed, 1 mm inward"
+
+[expect]
+outcome = "success"
+volume = 1968.5870038428247
+volume_rel_tol = 0.000001

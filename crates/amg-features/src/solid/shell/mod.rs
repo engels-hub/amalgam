@@ -13,9 +13,15 @@
 //!   ([`tangent_blend_faces`]): the top of a box with filleted top edges removes the fillet
 //!   ring too.
 //! - Joins are sharp (`OffsetJoin::Intersection`), as Fusion's shell.
-//! - A wall thicker than a curvature radius it offsets towards (a convex fillet for an inward
-//!   wall, a concave one for an outward wall) fails the kernel's collapse check; the faces
-//!   are highlighted (`kernel_failure`).
+//! - **Kernel.** Every shell runs the shell chain (S20 KH-22, `amg_brep::robust::shell`, in the
+//!   compute's job): the kernel's shell, then a cavity cut, so a removed face tangent to blends
+//!   that stay opens with the blends kept, and an inward wall thicker than a convex blend's
+//!   radius erodes it to a sharp inner edge. An outward wall thicker than a concave fillet still
+//!   fails the kernel's collapse check; the faces are highlighted (`kernel_failure`). When the
+//!   chain cannot open a face tangent to faces that stay, those are highlighted instead.
+//! - **Tangent chain fallback** (KH-22). When the chain would leave the body's other faces in
+//!   pieces (the blends of a fully filleted box connect every face), only the picked faces are
+//!   removed, with a warning.
 //!
 //! Naming (naming note §5.2 "Shell"): wall faces `ShellInner#0` from the face they offset
 //! (`Topo*`, a propagated input); the rim at each opening `ShellRim#0` from the removed face
@@ -25,8 +31,11 @@
 pub(crate) mod dialog;
 pub mod thicken;
 
+use amg_brep::robust::RobustCtx;
+use amg_brep::robust::shell::NO_WALLS;
 use amg_brep::{
-    FaceId, InputSub, OffsetJoin, OpResult, OpRole, Relation, ShellOpts, SubKind, SubShape,
+    FaceId, InputSub, KernelError, OffsetJoin, OpResult, OpRole, Relation, Shape, ShellOpts,
+    SubKind, SubShape,
 };
 use amg_doc::naming::{NameSource, OperandNaming, Role, TopoKind};
 use amg_doc::{
@@ -37,9 +46,10 @@ use serde::{Deserialize, Serialize};
 
 use super::common::{
     finish_naming, input_solid, live_body, op_kernel, resolve_subs, solid_geom,
-    tangent_blend_faces, with_job,
+    tangent_blend_faces, warning, with_job,
 };
 use super::error::{SolidError, kernel_failure, kerr, remap_offending};
+use super::fillet::fillet_policy;
 
 pub use thicken::Thicken;
 
@@ -125,7 +135,29 @@ impl Shell {
     /// Resolution errors; [`SolidError::Invalid`] for picks that are not faces or nothing to
     /// shell.
     pub fn plan(&self, ctx: &RecomputeCtx<'_>) -> Result<Vec<BodyFaces>, FeatureError> {
+        Ok(self.plan_with_fallback(ctx)?.0)
+    }
+
+    /// [`Shell::plan`] and the bodies whose tangent chain was dropped (KH-22): when the faces the
+    /// chain adds would leave the body's other faces in pieces (on a fully filleted box the
+    /// blends connect every face, so the chain from the top takes all 20 of them and leaves 5
+    /// separate walls), only the picked faces are removed.
+    fn plan_with_fallback(
+        &self,
+        ctx: &RecomputeCtx<'_>,
+    ) -> Result<(Vec<BodyFaces>, Vec<BodyId>), FeatureError> {
         let mut plan = plan_faces(ctx, &self.remove, self.tangent_chain, "faces")?;
+        let mut dropped = Vec::new();
+        for p in &mut plan {
+            if p.faces.iter().all(|f| f.key.is_some()) {
+                continue;
+            }
+            let (shape, _) = input_solid(ctx, p.body)?;
+            if kept_faces_split(shape, &p.face_ids()) {
+                p.faces.retain(|f| f.key.is_some());
+                dropped.push(p.body);
+            }
+        }
         let mut out = FeatureOutput::default();
         for &b in &self.bodies {
             let Some(p) = live_body(ctx, b, &mut out)? else {
@@ -144,8 +176,55 @@ impl Shell {
                 "select faces to remove or bodies to hollow",
             ));
         }
-        Ok(plan)
+        Ok((plan, dropped))
     }
+}
+
+/// Whether the faces of `s` not in `removed` fall into more than one edge-connected piece.
+fn kept_faces_split(s: &Shape, removed: &[FaceId]) -> bool {
+    let kept: Vec<FaceId> = s.faces().filter(|f| !removed.contains(f)).collect();
+    let Some(&first) = kept.first() else {
+        return false;
+    };
+    let mut seen = vec![first];
+    let mut stack = vec![first];
+    while let Some(f) = stack.pop() {
+        for e in s.face_edges(f) {
+            for g in s.edge_faces(*e) {
+                if !removed.contains(g) && !seen.contains(g) {
+                    seen.push(*g);
+                    stack.push(*g);
+                }
+            }
+        }
+    }
+    seen.len() < kept.len()
+}
+
+/// The shell chain (S20 KH-22, `amg_brep::robust::shell`): the kernel's shell, then the cavity
+/// cut for blends that collapse inward and openings tangent to blends. The fillet policies:
+/// `recompute()` for a full compute, `interactive()` without BRepCheck for a preview. Runs in the
+/// compute's job (progress and cancel).
+fn robust_shell(
+    ctx: &RecomputeCtx<'_>,
+    shape: &Shape,
+    removed: &[FaceId],
+    thickness: f64,
+) -> Result<OpResult, KernelError> {
+    let k = op_kernel(ctx);
+    let policy = fillet_policy(ctx.mode());
+    with_job(ctx, |job| {
+        amg_brep::robust::shell::shell(
+            k,
+            shape,
+            removed,
+            &shell_opts(thickness),
+            &policy,
+            &RobustCtx::new(job),
+        )
+    })
+    .map(|o| o.result)
+    .map_err(|e| e.into_kernel_error("shell"))
 }
 
 /// One face of a plan: the face (input index space of the body) and the selection key of a
@@ -266,7 +345,14 @@ impl Shell {
     ) -> Result<(OpResult, BodyNaming), FeatureError> {
         let (shape, _) = input_solid(ctx, p.body)?;
         let removed = p.face_ids();
-        let fail = |e: amg_brep::KernelError, out: &mut FeatureOutput| {
+        let fail = |e: KernelError, out: &mut FeatureOutput| {
+            // The chain could not open it either: explain a removed face tangent to faces that
+            // stay when that is the case.
+            if matches!(&e, KernelError::OpFailed { message, .. } if message == NO_WALLS)
+                && let Err(guard) = tangent_guard(ctx, p.body, shape, &removed)
+            {
+                return guard;
+            }
             kernel_failure(ctx, Some(p.body), e, out)
         };
         let r = self.shell_raw(ctx, p, (inside, outside), out, &fail)?;
@@ -276,8 +362,7 @@ impl Shell {
                 .iter()
                 .any(|(s, role)| s.kind == SubKind::Face && *role == OpRole::ShellInner);
         if !walls {
-            // OCCT returns the body unchanged when it can't open it, e.g. at a removed planar
-            // face tangent to fillets that stay.
+            // The chain only accepts results with walls; kept as a guard.
             tangent_guard(ctx, p.body, shape, &removed)?;
             return Err(FeatureError::Kernel(
                 "shell made no walls (the kernel returned the body unchanged)".into(),
@@ -292,7 +377,7 @@ impl Shell {
         p: &BodyFaces,
         (inside, outside): (f64, f64),
         out: &mut FeatureOutput,
-        fail: &dyn Fn(amg_brep::KernelError, &mut FeatureOutput) -> FeatureError,
+        fail: &dyn Fn(KernelError, &mut FeatureOutput) -> FeatureError,
     ) -> Result<(OpResult, BodyNaming), FeatureError> {
         let k = op_kernel(ctx);
         let (shape, naming) = input_solid(ctx, p.body)?;
@@ -304,8 +389,7 @@ impl Shell {
                 } else {
                     outside
                 };
-                let r = with_job(ctx, |job| k.shell(shape, &removed, &shell_opts(t), job))
-                    .map_err(|e| fail(e, out))?;
+                let r = robust_shell(ctx, shape, &removed, t).map_err(|e| fail(e, out))?;
                 let n = name_shell(ctx, naming, &r, p, out)?;
                 Ok((r, n))
             }
@@ -337,15 +421,8 @@ impl Shell {
                         })
                         .collect::<Result<_, _>>()?,
                 };
-                let r = with_job(ctx, |job| {
-                    k.shell(
-                        &grown.shape,
-                        &mapped.face_ids(),
-                        &shell_opts(-(inside + outside)),
-                        job,
-                    )
-                })
-                .map_err(|e| fail(remap_offending(e, &grown.history), out))?;
+                let r = robust_shell(ctx, &grown.shape, &mapped.face_ids(), -(inside + outside))
+                    .map_err(|e| fail(remap_offending(e, &grown.history), out))?;
                 let n = name_shell(ctx, &grown_names, &r, &mapped, out)?;
                 Ok((r, n))
             }
@@ -359,7 +436,7 @@ impl Shell {
 fn tangent_guard(
     ctx: &RecomputeCtx<'_>,
     body: BodyId,
-    shape: &amg_brep::Shape,
+    shape: &Shape,
     removed: &[FaceId],
 ) -> Result<(), FeatureError> {
     if removed.is_empty() {
@@ -483,8 +560,14 @@ impl Feature for Shell {
 
     fn compute(&self, ctx: &mut RecomputeCtx<'_>) -> Result<FeatureOutput, FeatureError> {
         let t = self.thicknesses(ctx)?;
-        let plan = self.plan(ctx)?;
+        let (plan, dropped) = self.plan_with_fallback(ctx)?;
         let mut out = FeatureOutput::default();
+        for _ in &dropped {
+            out.warnings.push(warning(
+                "Tangent chain would remove every blend of the body and leave its walls apart; \n                 only the picked faces are removed."
+                    .to_owned(),
+            ));
+        }
         for p in &plan {
             ctx.check_cancelled()?;
             let (r, naming) = self.shell_body(ctx, p, t, &mut out)?;

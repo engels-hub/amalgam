@@ -1,0 +1,48 @@
+# KH-22 shell regression baseline: the case ids each strategy passes (raw = OCCT MakeThickSolid,
+# hardened = the shell chain robust::shell::shell). Regenerate after a run on the shell corpus with
+# `cargo run -p amg-brep --features occt --example kernel-harness -- run --shell --strategy all --write-baseline <this file>`
+# (or the ignored test `kernel_corpus::full_shell_corpus` with AMG_HARNESS_WRITE_BASELINE=1).
+# Never drop an id to make a regression pass.
+schema = 1
+kernel_version = "occt-8.0.1;amg-brep-1;policy-7"
+
+[strategy.hardened]
+cases = 26
+passing = [
+    "shell/handmade/puck-r2-t1",
+    "shell/handmade/puck-r2-t3",
+    "shell/handmade/rbox-r1-out-t3",
+    "shell/handmade/rbox-r1-t1",
+    "shell/handmade/rbox-r1-t2",
+    "shell/handmade/rbox-r1-t2-hollow",
+    "shell/handmade/rbox-r2-out-t1",
+    "shell/handmade/rbox-r2-out-t1-hollow",
+    "shell/handmade/rbox-r2-t1",
+    "shell/handmade/rbox-r2-t1-arc",
+    "shell/handmade/rbox-r2-t1-bottom",
+    "shell/handmade/rbox-r2-t1-hollow",
+    "shell/handmade/rbox-r2-t1-tube",
+    "shell/handmade/rbox-r2-t3",
+    "shell/handmade/rbox-r2-t3-tube",
+    "shell/handmade/rbox-r5-t1",
+    "shell/handmade/rbox-r5-t6",
+    "shell/handmade/sharp-box-out-t1",
+    "shell/handmade/sharp-box-t1",
+    "shell/handmade/step-filleted-box-t0p5",
+    "shell/handmade/step-filleted-box-t1",
+    "shell/handmade/step-filleted-box-t2",
+    "shell/handmade/toprim-r2-t1",
+    "shell/handmade/toprim-r2-t3",
+    "shell/handmade/vbox-r3-t1",
+    "shell/handmade/vbox-r3-t4",
+]
+
+[strategy.raw]
+cases = 26
+passing = [
+    "shell/handmade/rbox-r2-out-t1-hollow",
+    "shell/handmade/rbox-r2-t1-hollow",
+    "shell/handmade/sharp-box-out-t1",
+    "shell/handmade/sharp-box-t1",
+    "shell/handmade/vbox-r3-t1",
+]

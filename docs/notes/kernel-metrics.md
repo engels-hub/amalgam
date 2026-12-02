@@ -869,3 +869,53 @@ is the booleans. Above 100 ms, so it only runs inside the chain, which
 `amg-features::solid::fillet` runs
 in an `amg-jobs` job (deadline, cancel, progress); the corner pass checks cancellation between
 steps and quads.
+
+## 2026-12-02 — KH-22: shell on fully filleted parts, raw `MakeThickSolid` vs `robust::shell`
+
+Shell corpus: `tests/golden/kernel/shell/handmade/`, 26 cases written by
+`cargo run -p amg-brep --features occt --example gen_shell_corpus`. Each case has an exact
+volume oracle at rel. 1e-6: Steiner for the rounded boxes, KH-02's top-loop formula for the
+top-rounded box, Pappus for the puck. Run with
+`cargo run -p amg-brep --features occt --example kernel-harness -- run --shell --strategy all --jobs 2`
+(dev profile, optimized + debuginfo, shared machine). `raw` = `BrepKernel::shell`
+(`MakeThickSolid`); `hardened` = `robust::shell::shell` (direct, then the cavity cut). The test
+`kernel_corpus::golden_shell_corpus` gates the numbers against
+`tests/golden/kernel/shell-baseline.toml`.
+
+| set | cases | raw valid Ok | raw invalid Ok | hardened valid Ok | hardened invalid Ok | hardened p50 / p95 ms |
+|---|---|---|---|---|---|---|
+| all | 26 | 5 (19.2 %) | 10 | 26 (100 %) | 0 | 54.4 / 85.6 |
+| `shell_filleted` | 24 | 3 (12.5 %) | 10 | 24 (100 %) | 0 | 55.7 / 85.6 |
+| `collapse` (t ≥ r) | 11 | 0 | 0 | 11 | 0 | 54.2 / 61.9 |
+| `tangent_opening` | 19 | 0 | 10 | 19 | 0 | 60.5 / 228.5 |
+| `inward` | 22 | 3 | 8 | 22 | 0 | 54.4 / 85.6 |
+| `outward` | 4 | 2 | 2 | 4 | 0 | 19.0 / 63.0 |
+| `hollow` (no opening) | 3 | 2 | 0 | 3 | 0 | 24.4 / 47.5 |
+| `sharp` (direct path) | 2 | 2 | 0 | 2 | 0 | 3.8 / 7.9 |
+
+The raw invalid `Ok`s are the body returned unchanged (inward, intersection join) or invalid
+shapes (arc join, outward with an opening). Raw p50 / p95: 3.0 / 19.8 ms. Most raw calls fail
+fast in the collapse check.
+
+`filleted_box.step` and the modelled rounded boxes (`tests/robust_shell.rs`, debug-optimized,
+single runs):
+
+| part (top removed unless noted) | t (mm) | faces | volume | rel. error vs closed form | accepted | ms |
+|---|---|---|---|---|---|---|
+| `filleted_box.step` (r 1) | 0.5 | 54 | 930.8997 | 4.2e-14 | `shell_cavity` | 62 |
+| `filleted_box.step` | 1 | 30 | 1773.8348 | 4.4e-14 | `shell_cavity` | 65 |
+| `filleted_box.step` | 2 | 31 | 3261.8348 | 2.4e-14 | `shell_cavity` | 40 |
+| 30 × 20 × 15, r 1 | 0.5 / 1 / 1.5 | 54 / 30 / 31 | | ≤ 8.3e-16 | `shell_cavity` | 39–73 |
+| 30 × 20 × 15, r 2 | 1 / 2 / 3 | 54 / 30 / 31 | | ≤ 4.9e-16 | `shell_cavity` | 38–67 |
+| 30 × 20 × 15, r 5 | 1 / 5 / 6 | 54 / 30 / 31 | | ≤ 3.2e-16 | `shell_cavity` | 41–67 |
+| r 2, outward | 1 / 3 | 54 | | ≤ 1e-15 | `shell_cavity` | 63–71 |
+| r 2, hollow | −1 / +1 | 52 | | ≤ 2.6e-15 | `direct` | 20–39 |
+| r 2, hollow | −3 | 32 | | 0 | `shell_cavity` | 34 |
+| r 2, top and bottom removed | 1 | 56 | | 1.3e-15 | `shell_cavity` | 163 |
+
+Both joins give the same results. Raw `MakeThickSolid` fails every row except the two direct
+hollow ones.
+
+Regressions: none. The full fillet corpus is unchanged (raw 183 / 191, hardened 189 / 191).
+The full loft corpus is unchanged against its baseline (builder 160 / 162). A sharp box keeps
+the direct result bit for bit (same history, same volume).

@@ -1,0 +1,13 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_shell_corpus`.
+schema = 1
+id = "shell/handmade/puck-r2-t1"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["handmade", "shell", "shell_filleted", "tangent_opening", "inward"]
+description = "cylinder R 10, H 20, both rims r 2, top removed, 1 mm inward"
+
+[expect]
+outcome = "success"
+volume = 1422.2981335806937
+volume_rel_tol = 0.000001

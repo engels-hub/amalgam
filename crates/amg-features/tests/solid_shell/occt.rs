@@ -345,36 +345,152 @@ fn dw2_shelling_a_filleted_box_with_tangent_chain_removes_the_fillet_ring() {
     assert_eq!(rims, 4, "a rim face per removed fillet");
     golden("filleted_box_chain", &sh);
 
-    // Without the chain the fillets stay tangent to the open top, which OCCT can't shell (it
-    // returns the body unchanged): a clear error with the fillets highlighted.
+    // Without the chain the fillets stay, tangent to the open top. Until S20 KH-22 this was an
+    // error (OCCT's MakeThickSolid returns the body unchanged there, so the feature highlighted
+    // the fillets and asked for the tangent chain): that recorded an OCCT limit, not intended
+    // behaviour. The shell chain's cavity cut now opens it with the fillets kept, as Fusion
+    // does: the walls follow the fillets inside and the rim is the top's own outline.
     let mut doc = Document::new("no chain");
     let b = filleted_box(&mut doc);
-    let before = brep(&doc, b);
     let top = pick(doc.evaluated(), b, TopoKind::Face, [20.0, 15.0, 20.0], 1);
     let mut s = Shell::inside(vec![top], "1 mm");
     s.tangent_chain = false;
     let f = add(&mut doc, FeatureBox::new(s));
-    let Health::Error(d) = health(&doc, f) else {
-        panic!("expected an error, got {:?}", health(&doc, f));
+    ok(&doc, f);
+    let sh = brep(&doc, b);
+    valid(&sh);
+    assert_eq!(sh.solids().len(), 1);
+    // A box with its top edges rounded by r: abc - 2(a + b)(1 - pi/4)r^2 + 4(5/3 - pi/2)r^3
+    // (KH-02's top-loop formula); the cavity is the same shape 1 mm smaller with r - 1, and the
+    // opening is the top's flat (a - 2r)(b - 2r) swept through the 1 mm wall.
+    let top_rounded = |a: f64, b: f64, c: f64, r: f64| {
+        a * b * c - 2.0 * (a + b) * (1.0 - std::f64::consts::FRAC_PI_4) * r * r
+            + 4.0 * (5.0 / 3.0 - std::f64::consts::FRAC_PI_2) * r.powi(3)
     };
-    assert!(d.message.contains("Tangent chain"), "{}", d.message);
-    assert_eq!(d.entities.len(), 4, "the 4 fillets");
-    for ent in &d.entities {
-        let EntityRef::Topo(t) = ent else {
-            panic!("{ent:?}");
-        };
-        let r = doc.evaluated().resolve(t).unwrap();
-        let g = kernel()
-            .sub_geom(
-                &before,
-                SubShape {
-                    kind: SubKind::Face,
-                    index: r.index,
-                },
-            )
-            .unwrap();
-        assert_eq!(g.class, amg_brep::geom::GeomClass::Cylinder);
-    }
+    let want = top_rounded(A, B, C, 3.0)
+        - top_rounded(A - 2.0, B - 2.0, C - 2.0, 2.0)
+        - (A - 6.0) * (B - 6.0);
+    let v = volume(&sh);
+    assert!((v - want).abs() <= 1e-6 * want, "{v} vs {want}");
+    let [fs, _, _] = kernel().sub_geom_all(&sh).unwrap();
+    let cylinders = fs
+        .iter()
+        .filter(|g| g.class == amg_brep::geom::GeomClass::Cylinder)
+        .count();
+    assert_eq!(cylinders, 8, "the 4 fillets and their 4 offsets inside");
+}
+
+// ---- S20 KH-22: fully filleted parts ---------------------------------------------------------
+
+/// The exact volume of an `a × b × c` box with every edge rounded by `r` (Steiner).
+fn rounded_box_volume(a: f64, b: f64, c: f64, r: f64) -> f64 {
+    let (x, y, z) = (a - 2.0 * r, b - 2.0 * r, c - 2.0 * r);
+    x * y * z
+        + 2.0 * r * (x * y + y * z + z * x)
+        + std::f64::consts::PI * r * r * (x + y + z)
+        + 4.0 / 3.0 * std::f64::consts::PI * r.powi(3)
+}
+
+/// That box shelled `t < r` inward with its top removed.
+fn rounded_box_shell(a: f64, b: f64, c: f64, r: f64, t: f64) -> f64 {
+    rounded_box_volume(a, b, c, r)
+        - rounded_box_volume(a - 2.0 * t, b - 2.0 * t, c - 2.0 * t, r - t)
+        - (a - 2.0 * r) * (b - 2.0 * r) * t
+}
+
+/// Shells `b` 1 mm inward at the face nearest `top`, tangent chain on (the default): the chain
+/// would take every blend, so it falls back to the picked face with a warning; the result is
+/// one valid solid of volume `want`.
+fn shell_fully_filleted(doc: &mut Document, b: BodyId, top: [f64; 3], want: f64) {
+    let top = pick(doc.evaluated(), b, TopoKind::Face, top, 1);
+    let s = Shell::inside(vec![top], "1 mm");
+    assert_eq!(
+        s.plan(&ctx_after(doc)).unwrap()[0].faces.len(),
+        1,
+        "the chain falls back to the picked face"
+    );
+    let f = add(doc, FeatureBox::new(s));
+    let Health::Warning(warnings) = health(doc, f) else {
+        panic!("expected the fallback warning, got {:?}", health(doc, f));
+    };
+    assert!(
+        warnings.iter().any(|w| w.message.contains("Tangent chain")),
+        "{warnings:?}"
+    );
+    let sh = brep(doc, b);
+    valid(&sh);
+    assert_eq!(sh.solids().len(), 1);
+    let v = volume(&sh);
+    assert!((v - want).abs() <= 5e-3 * want, "{v} vs {want}");
+    assert!((v - want).abs() <= 1e-6 * want, "{v} vs {want} (exact)");
+}
+
+#[test]
+fn kh22_a_fully_filleted_box_shells_with_the_blends_kept() {
+    let mut doc = Document::new("kh22 modelled");
+    let b = block(&mut doc, [0.0, 0.0, A, B], C);
+    let edges: Vec<TopoRef> = (0..12)
+        .map(|i| {
+            let r =
+                topo_ref_at(&**doc.evaluated(), default_kernel(), b, TopoKind::Edge, i).unwrap();
+            TopoRef { key: i + 1, ..r }
+        })
+        .collect();
+    let fil = add(&mut doc, FeatureBox::new(Fillet::constant(edges, "2 mm")));
+    ok(&doc, fil);
+    assert_eq!(faces(&brep(&doc, b)), 26, "6 faces, 12 fillets, 8 corners");
+    shell_fully_filleted(
+        &mut doc,
+        b,
+        [A / 2.0, B / 2.0, C],
+        rounded_box_shell(A, B, C, 2.0, 1.0),
+    );
+}
+
+/// The IO-20 finding: `filleted_box.step` (10 × 20 × 30, every edge r 1) imported through
+/// `io.import_brep`, shelled 1 mm with its top removed ("shell failed on 20 sub-shape(s)").
+#[test]
+fn kh22_the_imported_filleted_box_step_shells() {
+    use amg_features::io::{ImportChoices, ImportSource, import_brep_commands};
+    use amg_io::Format;
+    use amg_io::brep::import_step_with;
+    amg_features::io::link();
+    let Some(path) = amg_testkit::testdata("brep/step/filleted_box.step") else {
+        assert!(
+            std::env::var("AMG_REQUIRE_TESTDATA").as_deref() != Ok("1"),
+            "filleted_box.step is missing"
+        );
+        eprintln!("SKIP: filleted_box.step is not available");
+        return;
+    };
+    let job = amg_jobs::JobCtx::detached();
+    let imported = import_step_with(&path, &Default::default(), &job).unwrap();
+    let source =
+        ImportSource::from_path(&path, Format::Step, imported.report.declared_unit, &job).unwrap();
+    let mut doc = Document::new("kh22 step");
+    let root = doc.design().root();
+    import_brep_commands(imported, source, &ImportChoices::new(root))
+        .unwrap()
+        .apply(&mut doc, root)
+        .unwrap();
+    doc.recompute_blocking(jobs()).unwrap();
+    let b = doc
+        .evaluated()
+        .bodies()
+        .find_map(|(id, e)| matches!(e.geom, BodyGeom::Solid(_)).then_some(id))
+        .expect("a solid body");
+    assert_eq!(faces(&brep(&doc, b)), 26);
+    let t = std::time::Instant::now();
+    shell_fully_filleted(
+        &mut doc,
+        b,
+        [5.0, 10.0, 30.0],
+        rounded_box_shell(10.0, 20.0, 30.0, 1.0, 1.0),
+    );
+    eprintln!(
+        "imported filleted_box.step: shell feature recompute {:?}",
+        t.elapsed()
+    );
 }
 
 // ---- Done-when 3: a wall thicker than a concave radius ----------------------------------------

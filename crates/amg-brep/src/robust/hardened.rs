@@ -9,9 +9,9 @@ use amg_jobs::JobCtx;
 use super::{
     RetryPolicy, RobustCtx, RobustError, RobustOutput, StrategyId, robust_boolean, robust_split,
 };
-use crate::capture::{FailureClass, FailureRecorder};
+use crate::capture::FailureRecorder;
 use crate::check::{CheckOpts, CheckReport};
-use crate::error::{KResult, KernelError};
+use crate::error::KResult;
 use crate::geom;
 use crate::history::{FaceBuild, KernelWarning, OpResult, ThinFace};
 use crate::kernel::BrepKernel;
@@ -27,8 +27,10 @@ use crate::shape::{EdgeId, FaceId, Shape, SubShape};
 use crate::tess::TessMesh;
 
 /// [`BrepKernel`] decorator (S02 §10): routes `boolean` and `split` through
-/// [`robust_boolean`] / [`robust_split`] and `fillet` through [`super::fillet::fillet`] under
-/// `policy`; every other method forwards to `inner` unchanged. Opt-in: features keep taking
+/// [`robust_boolean`] / [`robust_split`], `fillet` through [`super::fillet::fillet`] and `shell`
+/// through [`super::shell::shell`] (KH-22) under `policy`; every other method forwards to
+/// `inner` unchanged. A failed shell returns the direct attempt's error as a failed boolean
+/// does (a collapse stays `LocalOpFailed { op: "shell" }` naming the faces). Opt-in: features keep taking
 /// `&dyn BrepKernel`, and the recompute context decides which kernel they get.
 ///
 /// A non-direct acceptance adds [`KernelWarning::Strategy`] to `OpResult::warnings` (S20 request
@@ -105,23 +107,8 @@ impl<K: BrepKernel> HardenedKernel<K> {
                 }
                 Ok(result)
             }
-            Err(e) => Err(kernel_error(op, e)),
+            Err(e) => Err(e.into_kernel_error(op)),
         }
-    }
-}
-
-/// The kernel error a failed chain is reported as.
-fn kernel_error(op: &'static str, e: RobustError) -> KernelError {
-    if e.class == FailureClass::Cancelled {
-        return KernelError::Cancelled;
-    }
-    match e.error {
-        Some(err) if e.class != FailureClass::Timeout => *err,
-        _ => KernelError::OpFailed {
-            op,
-            message: e.message,
-            offending: Vec::new(),
-        },
     }
 }
 
@@ -325,7 +312,8 @@ impl<K: BrepKernel> BrepKernel for HardenedKernel<K> {
         opts: &ShellOpts,
         ctx: &JobCtx,
     ) -> KResult<OpResult> {
-        self.inner.shell(s, remove, opts, ctx)
+        let r = super::shell::shell(&self.inner, s, remove, opts, &self.policy, &self.cx(ctx));
+        self.hardened("shell", r)
     }
 
     fn offset(

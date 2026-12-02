@@ -554,6 +554,22 @@ impl CorpusSource {
         }
     }
 
+    /// The committed shell corpus (KH-22): `tests/golden/kernel/shell/handmade/`, plus
+    /// `$AMG_TESTDATA_DIR/kernel/shell/{owner,harvested}` when that variable is set (missing
+    /// directories give no cases). No seed list.
+    pub fn shell() -> CorpusSource {
+        let mut dirs = vec![shell_corpus_dir().join("handmade")];
+        if let Some(ext) = std::env::var_os(ENV_TESTDATA_DIR).filter(|v| !v.is_empty()) {
+            let ext = PathBuf::from(ext).join("kernel").join("shell");
+            dirs.push(ext.join("owner"));
+            dirs.push(ext.join("harvested"));
+        }
+        CorpusSource {
+            dirs,
+            seeds: Vec::new(),
+        }
+    }
+
     /// The committed loft corpus (KH-05): `tests/golden/kernel/loft/{handmade/, seeds.toml}`,
     /// plus `$AMG_TESTDATA_DIR/kernel/loft/{owner,harvested}` when that variable is set (the
     /// owner's Fusion lofts, QUESTIONS #7; missing directories give no cases).
@@ -600,6 +616,12 @@ pub fn fillet_corpus_dir() -> PathBuf {
 /// `<workspace>/tests/golden/kernel/loft` of the source checkout this crate was built from.
 pub fn loft_corpus_dir() -> PathBuf {
     golden_kernel_dir().join("loft")
+}
+
+/// `tests/golden/kernel/shell` (KH-22): the handmade shell cases (`handmade/`, written by the
+/// `gen_shell_corpus` example), no seed list.
+pub fn shell_corpus_dir() -> PathBuf {
+    golden_kernel_dir().join("shell")
 }
 
 /// `<workspace>/tests/golden/kernel`, holding the corpora and the `*-baseline.toml` files.

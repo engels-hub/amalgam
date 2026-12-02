@@ -1,0 +1,13 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_shell_corpus`.
+schema = 1
+id = "shell/handmade/step-filleted-box-t2"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["handmade", "shell", "shell_filleted", "step", "collapse", "tangent_opening", "inward"]
+description = "filleted_box.step (10 × 20 × 30, every edge r 1), top removed, 2 mm inward"
+
+[expect]
+outcome = "success"
+volume = 3261.834793498635
+volume_rel_tol = 0.000001

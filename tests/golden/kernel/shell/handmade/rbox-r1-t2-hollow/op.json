@@ -1,0 +1,11 @@
+{
+  "op": "shell",
+  "shape": 0,
+  "remove": [],
+  "opts": {
+    "thickness": -2.0,
+    "join": "Intersection",
+    "per_face": [],
+    "tol": 0.0
+  }
+}

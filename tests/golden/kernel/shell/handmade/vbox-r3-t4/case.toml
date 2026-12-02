@@ -1,0 +1,13 @@
+# Written by `cargo run -p amg-brep --features occt --example gen_shell_corpus`.
+schema = 1
+id = "shell/handmade/vbox-r3-t4"
+op = "op.json"
+source = "handmade"
+licence = "LicenseRef-Amalgam-Personal"
+tags = ["handmade", "shell", "shell_filleted", "inward", "collapse"]
+description = "30 × 20 × 15 box, vertical edges r 3, top removed, 4 mm inward"
+
+[expect]
+outcome = "success"
+volume = 5980.115008234623
+volume_rel_tol = 0.000001
