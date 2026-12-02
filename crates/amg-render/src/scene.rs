@@ -211,6 +211,60 @@ pub struct ExternalLayer {
     pub pick: PickId,
 }
 
+/// A producer that draws the external layer of each view inside [`Renderer::encode`] (additive,
+/// IMP-05; S10 Interface changes 2026-12-02).
+///
+/// The renderer calls [`ExternalLayerSource::encode`] once per view and frame, before the
+/// opaque pass, with the view's exact camera block (the same depth range as the meshes), its
+/// size and lighting, and the frame's encoder: the producer records its own passes (for
+/// example a compute ray march) and returns the layer to composite this frame. `None` composites
+/// nothing (or the static [`RenderScene::external_layer`], if one is set). A layer whose size
+/// differs from the view is skipped, like a static one.
+///
+/// [`Renderer::encode`]: crate::Renderer::encode
+pub trait ExternalLayerSource: Send + Sync + std::fmt::Debug + 'static {
+    /// Records the layer of one view into `frame.encoder`.
+    fn encode(&self, frame: &mut ExternalFrame<'_>) -> Option<ExternalLayer>;
+}
+
+/// What an [`ExternalLayerSource`] gets for one view.
+pub struct ExternalFrame<'a> {
+    /// The device.
+    pub gpu: &'a std::sync::Arc<amg_jobs::gpu::Gpu>,
+    /// The frame's encoder; the producer's passes run before the view's passes.
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    /// The view.
+    pub view: crate::ViewId,
+    /// The view's camera (f64).
+    pub camera: &'a crate::Camera,
+    /// The camera block the view's passes use (design note §14 layout).
+    pub uniform: &'a crate::CameraUniform,
+    /// View size, pixels.
+    pub size_px: [u32; 2],
+    /// The view's lighting model.
+    pub lighting: crate::Lighting,
+}
+
+/// Holder of the scene's [`ExternalLayerSource`] (the trait object has no `Debug`).
+#[derive(Clone)]
+pub(crate) struct SourceSlot(pub(crate) std::sync::Arc<dyn ExternalLayerSource>);
+
+impl std::fmt::Debug for SourceSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ExternalLayerSource")
+    }
+}
+
+impl std::fmt::Debug for ExternalFrame<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExternalFrame")
+            .field("view", &self.view)
+            .field("size_px", &self.size_px)
+            .field("lighting", &self.lighting)
+            .finish_non_exhaustive()
+    }
+}
+
 /// One 128-byte record of the instance storage buffer (`shaders/mesh.wgsl`).
 ///
 /// Camera independent: the eye is subtracted in the shader from the split translation, so a
@@ -566,6 +620,8 @@ pub struct RenderScene {
     fields: SlotMap<FieldKey, GpuField>,
     table: InstanceTable,
     external: Option<ExternalLayer>,
+    /// The per-frame producer of the external layer (IMP-05).
+    external_source: Option<SourceSlot>,
     sections: SlotMap<SectionKey, SectionPlane>,
     /// Section keys in the order they were added (which planes are active when more than
     /// [`MAX_SECTIONS`] are enabled).
@@ -894,6 +950,19 @@ impl RenderScene {
     /// The external layer, if any.
     pub fn external_layer(&self) -> Option<&ExternalLayer> {
         self.external.as_ref()
+    }
+
+    /// Sets or clears the producer that draws the external layer of every view each frame
+    /// (additive, IMP-05). While it returns a layer, that layer is composited instead of
+    /// [`RenderScene::external_layer`].
+    pub fn set_external_source(&mut self, source: Option<std::sync::Arc<dyn ExternalLayerSource>>) {
+        self.revision += 1;
+        self.external_source = source.map(SourceSlot);
+    }
+
+    /// The external layer producer, if any.
+    pub fn external_source(&self) -> Option<&std::sync::Arc<dyn ExternalLayerSource>> {
+        self.external_source.as_ref().map(|s| &s.0)
     }
 
     /// World bounds of the visible instances (meshes, edges and points).

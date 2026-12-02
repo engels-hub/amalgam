@@ -2184,30 +2184,45 @@ impl Renderer {
             );
         }
 
-        let external_bind = scene.external_layer().and_then(|layer| {
-            if layer.size_px != size {
-                tracing::debug!(
-                    layer = ?layer.size_px,
-                    view = ?size,
-                    "external layer skipped: its size differs from the view"
-                );
-                return None;
-            }
-            Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("amg external layer"),
-                layout: &self.external_bind_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&layer.color),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&layer.depth),
-                    },
-                ],
-            }))
+        // IMP-05: a producer draws this view's layer now, with this frame's camera block.
+        let produced = scene.external_source().and_then(|source| {
+            source.encode(&mut crate::scene::ExternalFrame {
+                gpu: &gpu,
+                encoder: &mut *encoder,
+                view: id,
+                camera: &camera,
+                uniform: &camera_uniform,
+                size_px: size,
+                lighting: style.lighting,
+            })
         });
+        let external_bind = produced
+            .as_ref()
+            .or(scene.external_layer())
+            .and_then(|layer| {
+                if layer.size_px != size {
+                    tracing::debug!(
+                        layer = ?layer.size_px,
+                        view = ?size,
+                        "external layer skipped: its size differs from the view"
+                    );
+                    return None;
+                }
+                Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("amg external layer"),
+                    layout: &self.external_bind_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&layer.color),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&layer.depth),
+                        },
+                    ],
+                }))
+            });
 
         let passes = pass_set(
             usize::from(depth_pass)

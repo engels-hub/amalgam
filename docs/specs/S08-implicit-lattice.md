@@ -452,20 +452,49 @@ pub struct GrayImage { pub width: u32, pub height: u32, pub pixels: Vec<f32> /* 
 //   gives the diameter). The periodic `Strut` node keeps `skeleton − ramp(field(p))/2`.
 
 // ───────────── amg_implicit::preview (IMP-05) ─────────────
-/// Must match `amg-render/shaders/camera.wgsl` (viewport-rendering note §14). Copied, not shared.
-#[repr(C)] #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+/// Must match `amg-render/shaders/camera.wgsl` (viewport-rendering note §14). Copied, not shared;
+/// `amg_ui::implicit::preview::camera_block` converts S10's block (tested field by field).
+#[repr(C)] #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct CameraUniform { pub view_rte: [[f32; 4]; 4], pub proj: [[f32; 4]; 4], pub inv_view_proj_rte: [[f32; 4]; 4],
                            pub eye_hi: [f32; 3], pub _p0: f32, pub eye_lo: [f32; 3], pub _p1: f32,
                            pub size_px: [f32; 2], pub pixel_size_at_1mm: f32, pub ortho: u32 }
-pub struct RayMarcher { /* pipelines */ }
-pub struct PreviewVolume { /* GPU copy of SdfBricks + occupancy + colour */ }
+impl CameraUniform {
+    pub fn eye(&self) -> Point3;
+    pub fn perspective(eye: Point3, target: Point3, up: Vec3, fov_y: f64, size_px: [u32; 2], near: f64) -> Self; // tests, benches
+    pub fn orthographic(eye: Point3, target: Point3, up: Vec3, height: f64, size_px: [u32; 2], near: f64, far: f64) -> Self;
+}
+pub enum PreviewLighting { Studio, Matcap, Flat }           // S10 `Lighting`, constants copied (drift-tested)
+pub fn shade_reference(l: PreviewLighting, base: [f32; 3], metallic: f32, roughness: f32,
+                       n: [f32; 3], v: [f32; 3], up: [f32; 3]) -> [f32; 3];
+/// Coarse / fine preview cell sizes of a body (None when unbounded or empty).
+pub struct PreviewCells { pub coarse: f64, pub fine: f64 }
+pub fn preview_cells(bounds: Aabb3) -> Option<PreviewCells>;
+pub fn preview_request(bounds: Aabb3, cell: f64) -> SampleRequest;  // band BAND_CELLS cells
+pub fn brick_lipschitz(bricks: &SdfBricks) -> Vec<f32>;            // per-brick gradient bound
+pub struct RayMarcher { /* pipelines, scratch */ }
+#[derive(Clone)] pub struct PreviewVolume { /* Arc'd GpuBrickGrid + brick bounds, pose, colour */ }
+impl PreviewVolume { pub fn cell_size(&self) -> f64; pub fn brick_count(&self) -> usize; pub fn gpu_bytes(&self) -> u64;
+                     pub fn world_from_volume(&self) -> Transform; pub fn set_world_from_volume(&mut self, xf: Transform);
+                     pub fn color(&self) -> [f32; 4]; pub fn set_color(&mut self, c: [f32; 4]);
+                     pub fn set_material(&mut self, metallic: f32, roughness: f32); pub fn world_bounds(&self) -> Aabb3; }
+#[derive(Default)] pub struct MarchOptions<'a> { pub lighting: PreviewLighting, pub timestamps: Option<(&'a wgpu::QuerySet, u32)> }
+/// Rgba16Float + R32Float storage/sampled textures of one view size.
+pub struct PreviewTargets { pub size_px: [u32; 2], pub color: wgpu::Texture, pub depth: wgpu::Texture,
+                            pub color_view: wgpu::TextureView, pub depth_view: wgpu::TextureView }
+impl PreviewTargets { pub fn new(gpu: &Gpu, size_px: [u32; 2]) -> Self;
+                      pub fn read(&self, gpu: &Gpu) -> ImplicitResult<(Vec<[f32; 4]>, Vec<f32>)>; } // blocking
 impl RayMarcher {
-    pub fn new(gpu: &Gpu) -> ImplicitResult<Self>;
-    pub fn upload(&self, gpu: &Gpu, bricks: &SdfBricks, world_from_volume: Transform, color: [f32; 4]) -> PreviewVolume;
-    /// Writes Rgba16Float premultiplied colour and R32Float reversed-Z depth (0 = empty).
+    pub fn new(gpu: &Arc<Gpu>) -> ImplicitResult<Self>;
+    pub fn gpu(&self) -> &Arc<Gpu>;
+    pub fn upload(&self, gpu: &Gpu, bricks: &SdfBricks, world_from_volume: Transform, color: [f32; 4]) -> ImplicitResult<PreviewVolume>;
+    /// Writes Rgba16Float premultiplied colour and R32Float reversed-Z depth (0 = empty), studio lighting.
     pub fn encode(&self, enc: &mut wgpu::CommandEncoder, cam: &CameraUniform, volumes: &[&PreviewVolume],
                   color: &wgpu::TextureView, depth: &wgpu::TextureView, size_px: [u32; 2]);
+    pub fn encode_with(&self, enc: &mut wgpu::CommandEncoder, cam: &CameraUniform, volumes: &[&PreviewVolume],
+                       color: &wgpu::TextureView, depth: &wgpu::TextureView, size_px: [u32; 2], opts: &MarchOptions<'_>);
 }
+// amg_ui::implicit::preview (IMP-05, lane C): RayMarchLayer (DocLayer "implicit.raymarch"),
+// RayMarchPreview { sync, stats, shown_level, busy, source }, PreviewSource: amg_render::ExternalLayerSource.
 
 // ───────────── amg_features::implicit (IMP-08, IMP-11, IMP-13, IMP-15) ─────────────
 // Registered with `register_feature!`; numeric fields are `Expr`; `OutputMode` is the one from
@@ -563,7 +592,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 | IMP-02 | GPU evaluator: WGSL tape interpreter, tile/brick interval pruning, f16 brick output (`SdfBricks`), `sample()` with CPU fallback | IMP-01, CMP-02, FND-09 | P1 | Done | GPU vs CPU: on 200 random graphs × 10 k points, the difference is ≤ 1e-4 mm plus f16 quantisation. Pruning is conservative: against a dense 128³ CPU reference, no cell with a sign change within the band is pruned. R1 at 512³ effective resolution (band 2 cells) samples in < 1 s on the GPU and < 10 s on the CPU fallback. A parameter-only edit creates no new pipeline (`pipelines_created` unchanged). Tests run on WARP in CI. |
 | IMP-12 | Sampled grids: `SampledGrid` (bake, `from_dense`, trilinear value + interval), `Grid` node on CPU and GPU, baked `MeshSdf` for GPU use | IMP-02, IMP-03 | P1 | Done | (Amended 2026-12-02, see Refinement log.) A baked corpus mesh SDF at cell h equals the exact `MeshSdf` at its samples (f16), differs from it by ≤ √3/2 h everywhere inside the band and by ≤ 0.5 h at ≥ 99.9 % of band points; the error at the surface (\|d\| < h) is reported. Grid interval evaluation is conservative (property test). Baking a 1 M-tri, 100 mm part at 0.25 mm, band 1 mm < 5 s. A graph with a `Grid` node gives the same `sample()` result on GPU and CPU within the IMP-02 tolerance. |
 | IMP-04 | Dual contouring mesher `to_mesh`: one vertex per MC patch, QEF with mass-point bias clamped to cell, edge refinement on the f64 tape, MESH-02 check with MESH-17 fallback, SI relaxation + count (MESH-19), optional MESH-07 decimation | IMP-02, MESH-02, MESH-07, MESH-17, MESH-19 | P1 | Done | Fuzz over 1 000 random CSG graphs (including surfaces through grid points and touching the bounds): output always closed, oriented and manifold; MESH-17 fallback used in ≤ 1 % of cases. Primitive corpus has 0 self-intersections. Sphere and torus: Hausdorff to analytic ≤ 0.1 cell. 20 mm box at 0.5 mm cells: edges and corners within 0.01 mm. Box via `MeshSdf` (from a tessellated cube): corners within 0.02 mm. Golden tests (volume, area, bbox, Hausdorff). Output identical across thread counts. |
-| IMP-05 | Viewport ray-march preview: `RayMarcher` over `SdfBricks` (brick DDA, sphere tracing, bisection, grid normals, S10 lights), `ExternalLayer` output, coarse/fine rebuild; wiring in `amg-ui::implicit` | IMP-02, RND-03, UI-20 | P1 | Todo | R2 at 1920×1080: ray-march pass ≤ 8 ms GPU time on the reference machine. Coarse rebuild after a parameter edit < 300 ms. A WARP golden image (S10 §15 thresholds) of R2 passes. Silhouettes of the ray-march and of the IMP-04 mesh drawn by S10 differ in ≤ 0.5 % of pixels. Never blocks the UI thread (rebuilds are jobs). |
+| IMP-05 | Viewport ray-march preview: `RayMarcher` over `SdfBricks` (brick DDA, sphere tracing, bisection, grid normals, S10 lights), `ExternalLayer` output, coarse/fine rebuild; wiring in `amg-ui::implicit` | IMP-02, RND-03, UI-20 | P1 | Review | R2 at 1920×1080: ray-march pass ≤ 8 ms GPU time on the reference machine. Coarse rebuild after a parameter edit < 300 ms. A WARP golden image (S10 §15 thresholds) of R2 passes. Silhouettes of the ray-march and of the IMP-04 mesh drawn by S10 differ in ≤ 0.5 % of pixels. Never blocks the UI thread (rebuilds are jobs). |
 | IMP-06 | Lattices: TPMS (5 kinds × sheet/network), periodic struts (6 built-in cells + custom `UnitCell`), round-cone beams, `BeamGraph` + `from_periodic` clipping, `InBody` node (lattice ∩ body + skin + solid regions, open faces) | IMP-02, IMP-04 | P1 | Done | Network mode at `c = 0` for gyroid, Schwarz P and diamond gives volume fraction 0.5 ± 0.005 (1e6 Monte Carlo samples). Sheet wall thickness measured on the mesh (MESH-11) within ±5 % of target or ±1 cell. Strut lattice volume matches Monte Carlo of the explicit capsule union within 1 %. `from_periodic` on a cell-aligned box gives the analytic beam count, and every kept beam end lies in the region within 1e-4 mm. R2 full pipeline (sample + mesh at 0.2 mm) < 30 s; output watertight and manifold. Golden tests for each cell type. |
 | IMP-16 | Fields and grading: `FieldNode` (distance, `FieldExpr`, projected image, grid), `Ramp`, field-driven `Scalar` in offset/shell/lattice thickness, Lipschitz bounds for fields | IMP-06, IMP-12 | P1 | Done | A gyroid with thickness ramped linearly in z (0.5 → 1.5 mm over 40 mm): measured wall thickness per 5 mm slab within ±5 % of the ramp. Graded strut radii equal the ramp at the beam end nodes exactly. `FieldExpr` table tests (≥ 60 cases, including errors with spans). Image field equals pixel values at pixel centres. Finite-difference test: no field-driven graph exceeds its Lipschitz bound. |
 | IMP-13 | Implicit display and export plumbing: `BodyTessellator` for `BodyGeom::Implicit` in `amg-ui::implicit`, `mesh_for_export` with a (graph hash, cell size) cache | IMP-04, IMP-11, UI-20 | P1 | Done | Implicit bodies show in the viewport at Preview/Normal/Fine quality without blocking the UI (latest-wins). A second `mesh_for_export` call for the same graph and quality returns the cached `Arc` in < 1 ms. An implicit body exported through IO-11 gives a watertight 3MF that the IO-02 reader loads back with the same triangle count. |
@@ -1471,8 +1500,88 @@ Reference cases (generators and data in `amg-implicit` tests and `testdata/`):
   in lowering (≈ 40 ms each at 4096²); cache them if images get larger. (4) Gyroid walls thicker
   than `≈ 1/k` read thin (IMP-06 leftover 3 extends to the gyroid at t / cell > 0.16).
 
+### 2026-12-02 - IMP-05 Viewport ray-march preview (lane C)
+- **Landed.** `amg_implicit::preview` (`RayMarcher`, `PreviewVolume`, `PreviewTargets`,
+  `CameraUniform`, `preview_cells` / `preview_request`, `brick_lipschitz`, `shade_reference`;
+  shaders `preview/raymarch.wgsl`, `preview/resolve.wgsl`) and `amg_ui::implicit::preview`
+  (`RayMarchLayer` = doc layer `implicit.raymarch`, `RayMarchPreview`, `PreviewSource`).
+  - **March.** Per pixel, an RTE ray from `inv_view_proj_rte`; per volume an f64
+    index-from-RTE affine computed each frame on the CPU (so a part 10⁵ mm from the origin
+    marches like one at the origin). Slab clip to the grid, brick DDA over the CMP-02 root/tile
+    map: empty (Fill0) bricks are skipped, a Fill1 brick is a hit at its entry face, a stored
+    brick is sphere-traced with a per-brick Lipschitz bound of the trilinear interpolant
+    (`brick_lipschitz`, the largest neighbour difference per axis; step `v / (L |d|)`, at least
+    0.05 cell), then 6 bisection steps and one secant step on the sign change. Normals are the
+    trilinear grid gradient (±0.5 cell), mapped by `Aᵀ`. Lighting is S10's studio / matcap / flat
+    with the constants copied (`shade_reference` equals `amg_render::shade_reference`, tested).
+  - **Output.** One compute dispatch per volume into scratch buffers (nearest depth wins,
+    order-independent), then a resolve pass into the Rgba16Float premultiplied colour and R32Float
+    reversed-Z depth textures that S10's external-layer composite expects. Depth is the view's
+    own projection of the hit, so meshes and the layer occlude each other per pixel.
+  - **Rebuilds.** Cell sizes from the body bounds: coarse `max(diag/256, ∛(V/16384)/8)`, fine
+    `max(diag/768, ∛(V/65536)/8)` (bricks budget 16 k / 64 k), band 2 cells. Per body
+    (`BodyId`), a graph-hash change starts a coarse job (Interactive) then a fine job
+    (Background); a newer edit cancels the running job (latest wins), and the previous volume
+    stays shown until its replacement is uploaded. Jobs are labelled "Implicit preview (coarse)" /
+    "(fine)" / "Prepare implicit preview" (pipelines and `GpuEvaluator` are created on a job) and
+    show in the status-bar activity indicator.
+  - **What is ray-marched.** Implicit bodies of a dialog preview that differ from the committed
+    state, and committed implicit bodies without a display mesh (or with an empty one). While the
+    ray march is live, `ImplicitTessellator` returns an empty mesh at `DisplayQuality::Preview`,
+    so dialog previews are not also meshed; Normal / Fine meshes are unchanged. Without a GPU
+    (CPU scene backend) nothing changes: meshes are used.
+- **Measured (RTX 5060 Ti, DX12, test profile; `cargo nextest run -p amg-implicit -E 'binary(preview)'`
+  and `-p amg-ui --features testing -E 'binary(implicit_raymarch)'`).**
+  - Done-when 1, R2 at 1920×1080 on the fine grid (0.193 mm, 70 733 bricks, 104 MB): GPU time
+    from timestamp queries over a 60-frame orbit p50 1.45 ms, max 2.45 ms (a second run: p50
+    1.64, max 5.03 ms; under `AMG_STRICT_TIMING=1` p50 2.48, max 5.82 ms). `cargo bench -p
+    amg-implicit --bench raymarch` (release, 240-frame orbit): GPU p50 1.32 ms, p99 4.84 ms, max
+    6.46 ms; criterion wall time per frame (encode + submit + wait) 1.70 ms. The occasional
+    3–6 ms frames (a few per orbit) were not attributed further. Budget 8 ms; asserted under
+    `AMG_STRICT_TIMING=1` on non-WARP adapters
+    (`gpu_r2_raymarch_1080p_gpu_time`). On WARP (480×270, CPU rasteriser) ≈ 40 ms, informational.
+  - Done-when 2, coarse rebuild after a wall-thickness edit (CPU sampling, lattice ops have no
+    GPU path; 0.482 mm, 5 459 bricks, 8 MB): sample + upload 106–108 ms; through the job system
+    until shown 130–168 ms. Fine: 1.7 s (sample + upload) / 3.3 s as a Background job. Asserted
+    < 300 ms under `AMG_STRICT_TIMING=1` (passes: 125–173 ms in that run).
+  - Done-when 3, WARP goldens `tests/golden/implicit/raymarch_r2.png` and `raymarch_gyroid.png`
+    (480×270, 4× MSAA, through `Renderer` with the scene's external source; R2's skin hides its
+    lattice, so an open gyroid sphere is a second case): WARP 0 mismatching pixels, RTX 0
+    mismatching pixels (worst channel Δ 1). §15 thresholds, `_actual` / `_diff` PNGs to
+    `$CARGO_TARGET_DIR/render-diff/`, `AMG_BLESS=1` (refused unless the adapter is WARP).
+  - Done-when 4, silhouettes vs the IMP-04 mesh (same coarse grid, both drawn by S10, 1 sample,
+    solid background, 960×540): R2 30 px = 0.006 % of the image; open gyroid 261 px = 0.050 %.
+    On WARP (480×270): R2 0.002 %, open gyroid 0.054 %. All IMP-05 GPU tests also pass on WARP
+    with `AMG_REQUIRE_GPU=1`.
+  - Done-when 5, `RayMarchPreview::sync` on the UI thread: slowest 0.57 ms over a first build
+    and three edits; two fine builds superseded; no blocking call on the UI thread
+    (`amg_jobs::mark_ui_thread`).
+  - Accuracy (sphere r = 10 mm, cell 0.2 mm): coverage equals the analytic disc except on the
+    silhouette (0 px off it); depth error 3.1 µm where cos θ ≥ 0.3, 40 µm at grazing angles;
+    colour error 0.0013 against `shade_reference` with the analytic normal. Far origin
+    (1e5 mm): identical depth. Orthographic disc 5 024 px vs 5 027 analytic.
+- **Deviations from the Interfaces block (updated above).** `RayMarcher::new` takes
+  `&Arc<Gpu>` (it keeps the device for scratch buffers); `upload` returns `ImplicitResult`
+  (device loss, oversize grids); `encode_with` + `MarchOptions` add lighting and timestamp queries
+  (`encode` = studio, no timestamps); `PreviewVolume` is `Clone` (shared GPU buffers, per-instance
+  pose and colour); `PreviewTargets`, `preview_cells`, `preview_request`, `brick_lipschitz`,
+  `shade_reference` are new. The Lipschitz bound comes from the data per brick instead of the
+  graph's global bound (the grid is clamped and interpolated, so the graph bound is not a bound of
+  what is marched). The layer reaches S10 through a new per-view `ExternalLayerSource` hook
+  instead of the static `set_external_layer` (S10 Interface changes 2026-12-02): the static layer
+  has one size and camera for all views and would lag a frame.
+- **Leftovers.** (1) Half resolution while orbiting (not needed at 1.5–2.5 ms; revisit for
+  multi-body scenes). (2) Lattice ops have no GPU path, so R2 samples on the CPU; with GPU lattices
+  the fine build (1.7 s) would shrink. (3) Picking the layer: it returns `PickId(0)` (no pick);
+  hover / select of a ray-marched preview body needs a per-pixel body id (S10 external layer pick
+  is one id). (4) Section planes and analysis overlays do not clip / colour the layer. (5) The
+  lighting constants are copied from `amg-render`; the drift test catches changes, a shared WGSL
+  include would remove the copy. (6) `cargo fmt --all` fails on this Windows machine with
+  "filename or extension is too long" (os error 206, rustfmt command line); `cargo fmt -p` per
+  crate passes.
+
 ## Interface changes
-None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code. IMP-13 (2026-12-02) changed `amg-features::io::export` (recorded in S12) and the `amg-ui` framework (module line, one pictogram; recorded in S11). IMP-16 (2026-12-02) changed no other lane's code (additive `amg-implicit` API only; `ImplicitError` gains a `FieldExpr` variant, which `amg_features::implicit`'s `From<ImplicitFeatureError>` maps to `FeatureError::Kernel` until IMP-08 / IMP-15 map it to an input error).
+None yet (the spec has not reached `Ready`). IMP-05 (2026-12-02) changed `amg-render` (additive `ExternalLayerSource` per-view hook; recorded in S10) and the `amg-ui` framework (`LayerOut::external_source`, `SceneAdapter::set_external_source`, `SceneOp::SetExternalSource`; recorded in S11). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code. IMP-13 (2026-12-02) changed `amg-features::io::export` (recorded in S12) and the `amg-ui` framework (module line, one pictogram; recorded in S11). IMP-16 (2026-12-02) changed no other lane's code (additive `amg-implicit` API only; `ImplicitError` gains a `FieldExpr` variant, which `amg_features::implicit`'s `From<ImplicitFeatureError>` maps to `FeatureError::Kernel` until IMP-08 / IMP-15 map it to an input error).
 ### 2026-12-01: IMP-11 (lane C; amg-doc, additive, recorded in S01 Interface changes)
 - `amg_doc::stub::SdfGraph` is `pub use amg_implicit::SdfGraph`; `StubBodyCodec` writes implicit
   bodies as `AMGI` (`SdfGraph::write_binary`) and reads them with `read_binary`; the legacy

@@ -29,6 +29,8 @@
 //!   projected [`GrayImage`]s, sampled grids) that drive offsets, shells and lattice
 //!   thickness through a [`Ramp`], with Lipschitz bounds; [`BeamGraph::graded`] per-node strut
 //!   radii.
+//! - [`preview`] (IMP-05): the viewport ray march of sampled bricks ([`RayMarcher`],
+//!   [`PreviewVolume`]) into the S10 external layer.
 //!
 //! With the `fidget-bench` feature, `tests/fidget_oracle.rs` and `benches/graph_eval.rs`
 //! compare the evaluator with [fidget](https://github.com/mkeeter/fidget) (dev only).
@@ -43,6 +45,7 @@ pub mod grid;
 pub mod interval;
 pub mod lattice;
 pub mod meshing;
+pub mod preview;
 pub mod sdf;
 
 use amg_core::{Diagnostic, Severity};
@@ -59,6 +62,7 @@ pub use lattice::{
     UnitCell,
 };
 pub use meshing::{MeshFallback, MeshOpts, MeshReport, to_mesh};
+pub use preview::{PreviewVolume, RayMarcher};
 pub use sdf::MeshSdf;
 
 /// Errors of the implicit modeling crate.

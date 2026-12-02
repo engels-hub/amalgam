@@ -12,6 +12,8 @@ amg-core.workspace = true
 amg-jobs.workspace = true
 amg-doc.workspace = true
 amg-features.workspace = true
+# S08 IMP-05: the ray-march preview (`amg-ui::implicit::preview`, lane C).
+amg-implicit.workspace = true
 # UI-22: solid bodies are displayed through the BREP-08 tessellation API.
 amg-brep.workspace = true
 # UI-09: sketch mode (solver jobs, queries / inference, profiles).

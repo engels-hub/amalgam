@@ -2218,3 +2218,19 @@ build_up, critical, plate_height, plate_tol })` per plate item through the `amg-
   A field whose length differs from the instance's mesh falls back to the material, as before.
   No shader, pipeline or `RenderScene` change; the `amg-ui` scene adapter binds the field with
   `insert_field` / `remove_field` and `FieldBinding::scalar` as RND-08 documents.
+
+### 2026-12-02: from IMP-05 (lane C; `amg-render`, additive)
+- `RenderScene::{set_external_source, external_source}` and the trait
+  `ExternalLayerSource: Send + Sync + Debug` with `fn encode(&self, frame: &mut ExternalFrame<'_>)
+  -> Option<ExternalLayer>`. `ExternalFrame` carries the `Gpu`, the view's command encoder, its
+  `ViewId`, `Camera`, the exact `CameraUniform` block the meshes use, the view size and the
+  style's `Lighting`. `Renderer::encode_view` calls the source once per view and frame, before
+  the external-layer composite, and composites what it returns; when it returns `None` (or no
+  source is set) the static `set_external_layer` layer is used as before. Setting a source bumps
+  the scene revision.
+- Why: the S10 `ExternalLayer` is one texture pair for the whole scene, while the ray march
+  must be drawn per view with that view's camera block and size (multi-view, resize), on the
+  renderer's encoder (no extra submit, no frame of lag between the mesh and the layer depth).
+- Re-exported at the crate root: `ExternalFrame`, `ExternalLayer`, `ExternalLayerSource`,
+  `Instance`, `Layer`, `LayerMask`, `Material`, `RenderScene` (some were only reachable through
+  `scene::`). No shader, pipeline or existing signature changes; no `amg-doc` types.
