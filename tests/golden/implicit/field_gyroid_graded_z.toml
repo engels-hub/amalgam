@@ -1,0 +1,28 @@
+# Golden metrics for implicit/field_gyroid_graded_z. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 1211.4522775811577
+area = 2831.173884277558
+vertices = 99560
+triangles = 199200
+boundary_edges = 0
+non_manifold_edges = 0
+euler = -40
+
+[metrics.bbox]
+min = [
+    0.3099999999999978,
+    0.3099999999999978,
+    -0.0000000000000007216449660063518,
+]
+max = [
+    10.309999999999999,
+    10.309999999999999,
+    40.0,
+]

@@ -25,6 +25,10 @@
 //!   [`UnitCell`]s (6 built-ins and custom), explicit [`BeamGraph`]s of round cones with
 //!   [`BeamGraph::from_periodic`] clipping, and [`Node::InBody`] (lattice ∩ body, skin with open
 //!   faces, solid regions).
+//! - [`field`] (IMP-16): field nodes ([`FieldNode`]: distance, [`FieldExpr`] expressions,
+//!   projected [`GrayImage`]s, sampled grids) that drive offsets, shells and lattice
+//!   thickness through a [`Ramp`], with Lipschitz bounds; [`BeamGraph::graded`] per-node strut
+//!   radii.
 //!
 //! With the `fidget-bench` feature, `tests/fidget_oracle.rs` and `benches/graph_eval.rs`
 //! compare the evaluator with [fidget](https://github.com/mkeeter/fidget) (dev only).
@@ -33,6 +37,7 @@
 #![warn(missing_docs)]
 
 pub mod eval;
+pub mod field;
 pub mod graph;
 pub mod grid;
 pub mod interval;
@@ -43,6 +48,7 @@ pub mod sdf;
 use amg_core::{Diagnostic, Severity};
 
 pub use eval::{GpuEvaluator, SampleRequest, SdfBricks, sample};
+pub use field::{FieldExpr, FieldExprError, FieldNode, GrayImage};
 pub use graph::{
     GraphBuilder, GraphHash, Node, NodeId, Primitive, Ramp, RampCurve, Scalar, SdfGraph, Similarity,
 };
@@ -88,6 +94,9 @@ pub enum ImplicitError {
     /// The operation was cancelled.
     #[error(transparent)]
     Cancelled(#[from] amg_core::Cancelled),
+    /// A field expression does not parse (IMP-16); the error carries the byte span.
+    #[error("field expression: {0}")]
+    FieldExpr(#[from] FieldExprError),
 }
 
 /// `Result` with [`ImplicitError`].

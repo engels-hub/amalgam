@@ -29,6 +29,7 @@ use amg_core::{Aabb3, Point3, Transform, Vec3};
 use amg_mesh::iso::ScalarField;
 use amg_mesh::{BoolOp, ShellSide};
 
+use crate::field::FieldNode;
 use crate::grid::SampledGrid;
 use crate::interval::Interval;
 use crate::lattice::{BeamGraph, LatticeKind, LatticeNode, Skin, SolidRegion, TpmsMode, UnitCell};
@@ -66,9 +67,20 @@ pub enum Scalar {
     },
 }
 
+impl Scalar {
+    /// The range of values the scalar can take: the constant, or the ramp's output range
+    /// (IMP-16; e.g. for a minimum-feature check of a graded thickness).
+    pub fn range(&self) -> Interval {
+        match self {
+            Scalar::Const(v) => Interval::point(*v),
+            Scalar::Field { ramp, .. } => ramp.output_range(),
+        }
+    }
+}
+
 /// Maps `input[0] → output[0]` and `input[1] → output[1]`; the output is clamped to the
 /// output range.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Ramp {
     /// Field values at the two ends (must differ).
     pub input: [f64; 2],
@@ -79,7 +91,7 @@ pub struct Ramp {
 }
 
 /// Interpolation curve of a [`Ramp`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum RampCurve {
     /// Straight line.
     Linear,
@@ -274,6 +286,11 @@ pub enum Node {
     /// GPU. A [`GridKind::Distance`](crate::GridKind::Distance) grid is bounded (its value grows
     /// away from its box); a scalar grid is unbounded as a solid. Lipschitz bound from the data.
     Grid(Arc<SampledGrid>),
+    /// A field (IMP-16; see [`crate::field`]): a scalar function of the point that drives a
+    /// [`Scalar::Field`]. Not a distance and unbounded as a solid: a graph rooted at a field is
+    /// finished with [`GraphBuilder::finish_field`]. Expression and image fields run on the CPU
+    /// only.
+    Field(FieldNode),
 }
 
 impl Node {
@@ -285,6 +302,10 @@ impl Node {
         };
         match self {
             Node::Prim(_) | Node::MeshSdf(_) | Node::Grid(_) => Vec::new(),
+            Node::Field(f) => match f {
+                FieldNode::Distance { sdf } => vec![*sdf],
+                _ => Vec::new(),
+            },
             Node::Xform { child, .. } => vec![*child],
             Node::Bool { a, b, .. } => vec![*a, *b],
             Node::Offset { child, distance } => {
@@ -317,6 +338,10 @@ impl Node {
         };
         match self {
             Node::Prim(_) | Node::MeshSdf(_) | Node::Grid(_) => self,
+            Node::Field(FieldNode::Distance { sdf }) => {
+                Node::Field(FieldNode::Distance { sdf: re(sdf) })
+            }
+            Node::Field(_) => self,
             Node::Xform { child, xf } => Node::Xform {
                 child: re(child),
                 xf,
@@ -425,6 +450,22 @@ impl GraphBuilder {
     /// the region `d ≤ 0` has no finite bounding box (lattices and half-spaces must be
     /// intersected with a bounded shape), [`ImplicitError::TapeTooLarge`].
     pub fn finish(self, root: NodeId) -> ImplicitResult<SdfGraph> {
+        self.finish_impl(root, true)
+    }
+
+    /// [`finish`](Self::finish) for a field graph (IMP-16): the region `d ≤ 0` may be
+    /// unbounded (a [`Node::Field`] root, a lattice alone). The result evaluates like any graph
+    /// ([`SdfGraph::eval`], [`ScalarField`]), for example to read a field at beam nodes
+    /// ([`crate::BeamGraph::graded`]) or to bake it ([`crate::SampledGrid::bake`]), but it is not
+    /// a body: its [`bounds`](SdfGraph::bounds) may be infinite.
+    ///
+    /// # Errors
+    /// As [`finish`](Self::finish), without [`ImplicitError::Unbounded`].
+    pub fn finish_field(self, root: NodeId) -> ImplicitResult<SdfGraph> {
+        self.finish_impl(root, false)
+    }
+
+    fn finish_impl(self, root: NodeId, bounded: bool) -> ImplicitResult<SdfGraph> {
         if root.0 as usize >= self.nodes.len() {
             return Err(invalid("root", format!("node {} does not exist", root.0)));
         }
@@ -455,7 +496,7 @@ impl GraphBuilder {
         let lipschitz = b.lipschitz[root.0 as usize].max(1.0);
 
         let bounds = level_bounds(&nodes, root, 0.0);
-        if !bounds.is_empty() && !(bounds.min.is_finite() && bounds.max.is_finite()) {
+        if bounded && !bounds.is_empty() && !(bounds.min.is_finite() && bounds.max.is_finite()) {
             return Err(ImplicitError::Unbounded);
         }
         let tape = tape::lower(&nodes, root)?;
@@ -559,6 +600,7 @@ impl GraphBuilder {
                 Node::MeshSdf(m)
             }
             Node::Grid(g) => Node::Grid(g),
+            Node::Field(f) => Node::Field(self.validate_field(f)?),
             Node::Lattice(l) => Node::Lattice(validate_lattice_node(l, Some(self))?),
             Node::InBody {
                 lattice,
@@ -629,6 +671,50 @@ impl GraphBuilder {
         })
     }
 
+    fn validate_field(&self, f: FieldNode) -> ImplicitResult<FieldNode> {
+        Ok(match f {
+            FieldNode::Distance { sdf } => {
+                self.get(sdf, "sdf")?;
+                FieldNode::Distance { sdf }
+            }
+            FieldNode::Expr(e) => {
+                if !e.lipschitz().is_finite() {
+                    return Err(invalid(
+                        "expr",
+                        format!(
+                            "`{e}` has no provable Lipschitz bound on its domain (unbounded slope,                              e.g. a product of coordinates without a domain box, or `sqrt` / `/`                              / `tan` near a singularity); give it a bounded domain or use                              hypot(x, y) for √(x² + y²)"
+                        ),
+                    ));
+                }
+                FieldNode::Expr(e)
+            }
+            FieldNode::Image {
+                image,
+                plane_to_world,
+                size,
+            } => {
+                image.validate()?;
+                let size = [positive(size[0], "size")?, positive(size[1], "size")?];
+                let xf = validate_similarity(Similarity {
+                    rigid: plane_to_world,
+                    scale: 1.0,
+                })?;
+                if (xf.scale - 1.0).abs() > 1e-9 {
+                    return Err(invalid(
+                        "plane_to_world",
+                        "the image plane must be placed rigidly (no scale)",
+                    ));
+                }
+                FieldNode::Image {
+                    image,
+                    plane_to_world: xf.rigid,
+                    size,
+                }
+            }
+            FieldNode::Grid(g) => FieldNode::Grid(g),
+        })
+    }
+
     fn scalar_lipschitz(&self, s: &Scalar) -> f64 {
         match s {
             Scalar::Const(_) => 0.0,
@@ -642,6 +728,13 @@ impl GraphBuilder {
         match n {
             Node::Prim(_) | Node::MeshSdf(_) => 1.0,
             Node::Grid(g) => g.lipschitz(),
+            Node::Field(f) => match f {
+                // |d| is as Lipschitz as d.
+                FieldNode::Distance { sdf } => l(sdf),
+                FieldNode::Expr(e) => e.lipschitz(),
+                FieldNode::Image { image, size, .. } => crate::field::image_lipschitz(image, *size),
+                FieldNode::Grid(g) => g.lipschitz(),
+            },
             Node::Xform { child, .. } => l(child),
             // Smooth min/max: partial derivatives in [0, 1] summing to 1.
             Node::Bool { a, b, .. } => l(a).max(l(b)),
@@ -1108,10 +1201,7 @@ fn validate_similarity(xf: Similarity) -> ImplicitResult<Similarity> {
 }
 
 fn scalar_range(s: &Scalar) -> Interval {
-    match s {
-        Scalar::Const(v) => Interval::point(*v),
-        Scalar::Field { ramp, .. } => ramp.output_range(),
-    }
+    s.range()
 }
 
 // ── bounds (§3.2) ────────────────────────────────────────────────────────────────────────
@@ -1205,7 +1295,7 @@ fn level_bounds(nodes: &[Node], root: NodeId, level: f64) -> Aabb3 {
     // Requests (child, level) of a node for the given level.
     let requests = |n: &Node, l: f64| -> Vec<(NodeId, f64)> {
         match n {
-            Node::Prim(_) | Node::MeshSdf(_) | Node::Grid(_) => vec![],
+            Node::Prim(_) | Node::MeshSdf(_) | Node::Grid(_) | Node::Field(_) => vec![],
             Node::Xform { child, xf } => vec![(*child, l / xf.scale)],
             Node::Bool { op, a, b, blend } => match op {
                 BoolOp::Union => {
@@ -1272,7 +1362,8 @@ fn level_bounds(nodes: &[Node], root: NodeId, level: f64) -> Aabb3 {
                 BoolOp::Difference => get(0),
             },
             Node::Offset { .. } | Node::Shell { .. } | Node::InBody { .. } => get(0),
-            Node::Lattice(_) => INF_BOX,
+            // Fields are not distances: no bound (a scalar grid repeats its border values).
+            Node::Lattice(_) | Node::Field(_) => INF_BOX,
         };
         memo.insert(key(id, l), b);
     }

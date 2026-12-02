@@ -32,7 +32,8 @@ use std::sync::Arc;
 use amg_core::{Point3, Transform, Vec3};
 use amg_mesh::FaceGroupId;
 
-use crate::graph::Scalar;
+use crate::graph::{Ramp, Scalar};
+use crate::{ImplicitError, ImplicitResult};
 
 /// Triply periodic minimal surface kinds. Schwarz D and "diamond" are the same surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -242,6 +243,55 @@ impl BeamGraph {
         let mut out = [0u8; 8];
         out.copy_from_slice(&b.as_bytes()[..8]);
         u64::from_le_bytes(out)
+    }
+
+    /// Grades the strut radii by a field (IMP-16): every beam end at node `n` gets the radius
+    /// `ramp.apply(field(n)) / 2` (the ramp gives the strut diameter, as
+    /// [`LatticeNode::thickness`] does), so a beam is a round cone between the radii at its two
+    /// nodes. The field is read with one [`ScalarField::values`] batch over the nodes (for an
+    /// [`SdfGraph`](crate::SdfGraph) or a [`FieldExpr`](crate::FieldExpr) each value equals
+    /// `value`); a field node of a graph is evaluated through a graph finished with
+    /// [`GraphBuilder::finish_field`](crate::GraphBuilder::finish_field). Ball radii are kept.
+    ///
+    /// # Errors
+    /// [`ImplicitError::InvalidValue`] for a ramp with an empty or non-finite input range or a
+    /// diameter range that is not > 0, or a field value that is NaN at a node;
+    /// [`ImplicitError::Cancelled`].
+    pub fn graded(
+        &mut self,
+        field: &dyn amg_mesh::iso::ScalarField,
+        ramp: &Ramp,
+        ctx: &amg_jobs::JobCtx,
+    ) -> ImplicitResult<()> {
+        let bad = |msg: &str| ImplicitError::InvalidValue {
+            field: "ramp",
+            msg: msg.to_owned(),
+        };
+        let finite = ramp.input.iter().chain(&ramp.output).all(|v| v.is_finite());
+        if !finite || ramp.input[1] - ramp.input[0] == 0.0 {
+            return Err(bad("the ramp needs a finite, non-empty input range"));
+        }
+        if ramp.output_range().lo <= 0.0 {
+            return Err(bad("strut diameters must be > 0 everywhere"));
+        }
+        ctx.checkpoint()?;
+        let mut v = vec![0.0; self.nodes.len()];
+        field.values(&self.nodes, &mut v);
+        ctx.checkpoint()?;
+        ctx.progress(0.8);
+        if v.iter().any(|x| x.is_nan()) {
+            return Err(ImplicitError::InvalidValue {
+                field: "field",
+                msg: "the field is NaN at a beam node".to_owned(),
+            });
+        }
+        let r: Vec<f64> = v.iter().map(|x| 0.5 * ramp.apply(*x)).collect();
+        for b in &mut self.beams {
+            b.r_a = r[b.a as usize];
+            b.r_b = r[b.b as usize];
+        }
+        ctx.progress(1.0);
+        Ok(())
     }
 
     /// Total beam count.
