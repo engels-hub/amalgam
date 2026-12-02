@@ -48,3 +48,7 @@ harness = false
 [[bench]]
 name = "printability"
 harness = false
+
+[[bench]]
+name = "resin"
+harness = false

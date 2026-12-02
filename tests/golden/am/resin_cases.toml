@@ -1,0 +1,81 @@
+# AM-15 golden resin cases (S16). Checked by crates/amg-am/tests/resin.rs (golden_resin_cases).
+# Expected values are analytic, so this file is hand-written and never blessed.
+#
+# Shapes (crates/amg-am/tests/resin_shapes, 256 segments, 128 latitude steps):
+#   cup           = [r_out, r_in, height, floor]: a cup standing on its floor, open at the top;
+#                   cavity π r_in² (height − floor).
+#   hollow_sphere = [r_out, r_in]: cavity 4/3 π r_in³.
+#   cylinder      = [r, height].
+# orient: "up" (as built), "down" (180° about plate X: the opening faces the plate),
+#         "side" (90° about plate X: the opening faces sideways).
+# elevation: mm above the plate (0 = on the plate, which seals the underside).
+# Options: ELEGOO Mars 3 Pro (0.05 mm layers, 0.035 mm pixels).
+#
+# suction / trapped / cavity = expected total volume (mm³); `tol` = relative tolerance (Done-when:
+# 2 %). A zero means "none above the raster noise" (< 0.5 % of the cavity scale `scale`).
+
+[[case]]
+name = "cup_down_elevated"
+cup = [12.0, 10.0, 20.0, 2.0]
+orient = "down"
+elevation = 5.0
+suction = 0.0
+trapped = 5654.866776   # π·10²·18
+cavity = 0.0
+tol = 0.02
+scale = 5654.866776
+
+[[case]]
+name = "cup_down_on_plate"
+cup = [12.0, 10.0, 20.0, 2.0]
+orient = "down"
+elevation = 0.0
+suction = 5654.866776   # sealed by the plate while the walls print
+trapped = 5654.866776
+cavity = 0.0
+tol = 0.02
+scale = 5654.866776
+
+[[case]]
+name = "cup_up_elevated"
+cup = [12.0, 10.0, 20.0, 2.0]
+orient = "up"
+elevation = 5.0
+suction = 5654.866776   # PreForm "cup": open towards the vat film
+trapped = 0.0
+cavity = 0.0
+tol = 0.02
+scale = 5654.866776
+
+[[case]]
+name = "cup_side_elevated"
+cup = [12.0, 10.0, 20.0, 2.0]
+orient = "side"
+elevation = 5.0
+suction = 0.0
+trapped = 0.0
+cavity = 0.0
+tol = 0.02
+scale = 5654.866776
+
+[[case]]
+name = "hollow_sphere_elevated"
+hollow_sphere = [10.0, 8.0]
+orient = "up"
+elevation = 5.0
+suction = 2144.660585   # sealed below until the top closes: a drain hole near the plate breaks it
+trapped = 0.0
+cavity = 2144.660585    # 4/3 π 8³
+tol = 0.02
+scale = 2144.660585
+
+[[case]]
+name = "solid_cylinder_elevated"
+cylinder = [10.0, 20.0]
+orient = "up"
+elevation = 5.0
+suction = 0.0
+trapped = 0.0
+cavity = 0.0
+tol = 0.02
+scale = 6283.185307

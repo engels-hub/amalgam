@@ -6,6 +6,7 @@ use amg_features::am::{PRINT_SETUP_KIND, PlateId, PrintSetup, delete_setup_comma
 use super::layer::AmLayer;
 use super::overhang::{self, Quality};
 use super::printability;
+use super::resin;
 use super::{
     ADD_BODIES, CENTRE, DROP, EXPORT_3MF, MOVE_ROTATE, NEW_SETUP, OVERHANG_SETTINGS,
     PLACE_FACE_DOWN, SEND_TO_SLICER, SETTINGS, active_setup, dialogs::machine_summary,
@@ -176,6 +177,21 @@ fn plate_node(env: &CmdEnv<'_>, k: &ExtKey, s: &PrintSetup, plate: PlateId) -> B
     n
 }
 
+/// The Resin block of one item: findings and the per-layer cross-section plot (AM-15).
+fn resin_ui(ui: &mut egui::Ui, k: usize, r: &resin::ItemResin) {
+    ui.add_space(2.0);
+    ui.label(egui::RichText::new("Resin").italics());
+    rows_grid(ui, &format!("am.resin.{k}"), &resin::report_rows(&r.report));
+    if r.report.approximate() {
+        ui.weak("Approximate: some sections do not close (open mesh).");
+    }
+    if r.highlight.thinned {
+        ui.weak("Large pockets: the highlight shows every n-th face.");
+    }
+    ui.label("Cross-section per layer");
+    resin::area_plot(ui, &r.highlight, &r.report);
+}
+
 // ---- Plate panel --------------------------------------------------------------------------
 
 /// The Plate panel: the active setup and machine, the items with their fit, the main commands
@@ -215,13 +231,20 @@ impl PlatePanel {
             return;
         };
         let p = l.printability();
+        let rs = l.resin();
         if let Some(f) = p.progress() {
             ui.horizontal(|ui| {
                 crate::busy::spinner(ui);
                 ui.label(format!("Checking… {:.0} %", f * 100.0));
             });
         }
-        if let Some(e) = p.error() {
+        if let Some(f) = rs.progress() {
+            ui.horizontal(|ui| {
+                crate::busy::spinner(ui);
+                ui.label(format!("Resin check… {:.0} %", f * 100.0));
+            });
+        }
+        for e in [p.error(), rs.error()].into_iter().flatten() {
             ui.colored_label(ui.visuals().error_fg_color, e.to_owned());
         }
         let status = l.status().to_vec();
@@ -243,6 +266,9 @@ impl PlatePanel {
             if r.report.approximate() {
                 ui.weak("Approximate: some sections do not close (open mesh).");
             }
+            if let Some(rr) = rs.result(s.item) {
+                resin_ui(ui, k, rr);
+            }
             if legend.is_none() {
                 legend = Some((
                     printability::thickness_legend(r.thickest, r.report.thin_walls.threshold),
@@ -253,6 +279,11 @@ impl PlatePanel {
         if let Some((lg, threshold)) = legend {
             crate::mesh::thickness::legend_ui(ui, &lg, threshold);
             ui.weak("Markers: orange = layer island, yellow = small feature, cyan = bridge.");
+        }
+        if !rs.results().is_empty() {
+            ui.weak(
+                "Resin: yellow = suction cup, blue = trapped resin, red = enclosed cavity,                  green = drain / vent hole, magenta = island too small for the pixel grid,                  orange outline = peak cross-section.",
+            );
         }
     }
 
