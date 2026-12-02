@@ -753,11 +753,12 @@ fn insert_plan(
     Ok(import_commands(imported, source, &choices)?)
 }
 
-/// The drop handler: every dropped file is read; the reader sniffs the format, so an
-/// unsupported file ends in the reader's `IoError` toast with its hint.
+/// The drop handler: a STEP (or IGES) file opens the STEP dialog (IO-21,
+/// [`super::brep_import::brep_format`]); every other dropped file is read by this dialog, whose
+/// reader sniffs the format, so an unsupported file ends in the reader's `IoError` toast with
+/// its hint.
 pub(crate) fn on_drop(cx: &mut AppCx<'_>, path: &Path) -> bool {
-    let dialog = ImportDialog::for_path(cx, path);
-    cx.open_dialog(Box::new(dialog));
+    super::brep_import::open_import(cx, path);
     true
 }
 
