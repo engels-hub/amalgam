@@ -12,7 +12,11 @@
 //! nodes       n_nodes × (tag u8, fields; see `put_node`); IMP-06 added tags 6 (lattice) and
 //!             7 (lattice in a body) without a version change (older files decode unchanged);
 //!             IMP-12 added tag 8 (sampled grid: file `len u64` + `AMGG` grid bytes, hash the
-//!             grid's content hash u64), also without a version change
+//!             grid's content hash u64), also without a version change; IMP-16 added
+//!             tag 9 (field: sub-tag 0 distance `id`; 1 expression: domain flag u8 [+ min,
+//!             max], canonical text `len u32` + UTF-8; 2 image: width u32, height u32, file
+//!             pixels as f32 bits / hash the image content hash u64, plane transform, size
+//!             2 × f64; 3 grid as tag 8), again without a version change
 //! checksum    32 B  blake3 of every preceding byte (file only)
 //! ```
 //! Node ids are arena indices; the arena is the canonical one produced by
@@ -26,6 +30,7 @@ use amg_jobs::JobCtx;
 use amg_mesh::{BoolOp, BvhOpts, FaceGroupId, MeshBody, MeshSpatial, ShellSide};
 
 use super::{GraphBuilder, Node, NodeId, Primitive, Ramp, RampCurve, Scalar, SdfGraph, Similarity};
+use crate::field::{FieldExpr, FieldNode, GrayImage};
 use crate::grid::SampledGrid;
 use crate::lattice::{
     Beam, BeamGraph, LatticeKind, LatticeNode, Skin, SolidRegion, TpmsKind, TpmsMode, UnitCell,
@@ -76,6 +81,63 @@ impl W {
             self.f64(v);
         }
         self.vec3(t.translation);
+    }
+    fn grid(&mut self, g: &SampledGrid, mode: Mode) {
+        match mode {
+            Mode::File => {
+                let bytes = g.encode();
+                self.u64(bytes.len() as u64);
+                self.0.extend_from_slice(&bytes);
+            }
+            Mode::Hash => self.u64(g.content_hash()),
+        }
+    }
+    fn field(&mut self, f: &FieldNode, mode: Mode) {
+        match f {
+            FieldNode::Distance { sdf } => {
+                self.u8(0);
+                self.id(*sdf);
+            }
+            FieldNode::Expr(e) => {
+                self.u8(1);
+                match e.domain() {
+                    Some(d) => {
+                        self.u8(1);
+                        self.vec3(d.min);
+                        self.vec3(d.max);
+                    }
+                    None => self.u8(0),
+                }
+                let text = e.to_string();
+                self.u32(text.len() as u32);
+                self.0.extend_from_slice(text.as_bytes());
+            }
+            FieldNode::Image {
+                image,
+                plane_to_world,
+                size,
+            } => {
+                self.u8(2);
+                self.u32(image.width);
+                self.u32(image.height);
+                match mode {
+                    Mode::File => {
+                        self.0.reserve(image.pixels.len() * 4);
+                        for p in &image.pixels {
+                            self.u32(p.to_bits());
+                        }
+                    }
+                    Mode::Hash => self.u64(image.content_hash()),
+                }
+                self.transform(plane_to_world);
+                self.f64(size[0]);
+                self.f64(size[1]);
+            }
+            FieldNode::Grid(g) => {
+                self.u8(3);
+                self.grid(g, mode);
+            }
+        }
     }
     fn groups(&mut self, gs: &[FaceGroupId]) {
         self.u32(gs.len() as u32);
@@ -292,14 +354,11 @@ fn put_node(w: &mut W, n: &Node, payload: &HashMap<*const MeshSdf, u32>, mode: M
         }
         Node::Grid(g) => {
             w.u8(8);
-            match mode {
-                Mode::File => {
-                    let bytes = g.encode();
-                    w.u64(bytes.len() as u64);
-                    w.0.extend_from_slice(&bytes);
-                }
-                Mode::Hash => w.u64(g.content_hash()),
-            }
+            w.grid(g, mode);
+        }
+        Node::Field(f) => {
+            w.u8(9);
+            w.field(f, mode);
         }
         Node::InBody {
             lattice,
@@ -381,6 +440,55 @@ impl<'a> R<'a> {
         Ok(Transform {
             matrix3: Mat3::from_cols_array(&m),
             translation: self.vec3()?,
+        })
+    }
+    fn grid(&mut self) -> ImplicitResult<SampledGrid> {
+        let len = usize::try_from(self.u64()?).map_err(|_| enc_err("grid too large"))?;
+        SampledGrid::decode(self.take(len)?)
+    }
+    fn field(&mut self) -> ImplicitResult<FieldNode> {
+        Ok(match self.u8()? {
+            0 => FieldNode::Distance { sdf: self.id()? },
+            1 => {
+                let domain = match self.u8()? {
+                    0 => None,
+                    1 => Some(amg_core::Aabb3 {
+                        min: self.vec3()?,
+                        max: self.vec3()?,
+                    }),
+                    t => return Err(enc_err(format!("unknown domain tag {t}"))),
+                };
+                let n = self.count(1)?;
+                let text = std::str::from_utf8(self.take(n)?)
+                    .map_err(|_| enc_err("field expression is not UTF-8"))?;
+                let e = FieldExpr::parse(text)?;
+                let e = match domain {
+                    Some(d) => e.with_domain(d)?,
+                    None => e,
+                };
+                FieldNode::Expr(Arc::new(e))
+            }
+            2 => {
+                let width = self.u32()?;
+                let height = self.u32()?;
+                let n = (width as usize)
+                    .checked_mul(height as usize)
+                    .filter(|n| n.saturating_mul(4) <= self.b.len() - self.pos)
+                    .ok_or_else(|| enc_err("truncated AMGI data"))?;
+                let bytes = self.take(n * 4)?;
+                let pixels = bytes
+                    .chunks_exact(4)
+                    .map(|c| f32::from_bits(u32::from_le_bytes([c[0], c[1], c[2], c[3]])))
+                    .collect();
+                let image = Arc::new(GrayImage::new(width, height, pixels)?);
+                FieldNode::Image {
+                    image,
+                    plane_to_world: self.transform()?,
+                    size: [self.f64()?, self.f64()?],
+                }
+            }
+            3 => FieldNode::Grid(Arc::new(self.grid()?)),
+            t => return Err(enc_err(format!("unknown field tag {t}"))),
         })
     }
     fn groups(&mut self) -> ImplicitResult<Vec<FaceGroupId>> {
@@ -595,10 +703,8 @@ pub(crate) fn decode(bytes: &[u8]) -> ImplicitResult<SdfGraph> {
                 Node::MeshSdf(m.clone())
             }
             6 => Node::Lattice(r.lattice()?),
-            8 => {
-                let len = usize::try_from(r.u64()?).map_err(|_| enc_err("grid too large"))?;
-                Node::Grid(Arc::new(SampledGrid::decode(r.take(len)?)?))
-            }
+            8 => Node::Grid(Arc::new(r.grid()?)),
+            9 => Node::Field(r.field()?),
             7 => {
                 let lattice = r.id()?;
                 let body = r.id()?;

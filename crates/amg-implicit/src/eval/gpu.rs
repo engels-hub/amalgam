@@ -62,7 +62,8 @@ struct Params {
 }
 
 /// The shader's op code of a tape op; `None` for ops the GPU cannot run (mesh SDFs and,
-/// until a GPU path exists, the IMP-06 lattice ops).
+/// until a GPU path exists, the IMP-06 lattice ops and the IMP-16 expression and image
+/// fields).
 fn gpu_code(c: OpCode) -> Option<u32> {
     Some(match c {
         OpCode::Xform => 0,
@@ -85,7 +86,13 @@ fn gpu_code(c: OpCode) -> Option<u32> {
         OpCode::Shell => 17,
         OpCode::Ramp => 18,
         OpCode::Grid => 19,
-        OpCode::MeshSdf | OpCode::MeshUnsigned | OpCode::Tpms | OpCode::Strut | OpCode::Beams => {
+        OpCode::MeshSdf
+        | OpCode::MeshUnsigned
+        | OpCode::Tpms
+        | OpCode::Strut
+        | OpCode::Beams
+        | OpCode::FieldExpr
+        | OpCode::Image => {
             return None;
         }
     })
@@ -125,7 +132,7 @@ impl GpuTape {
         for op in tape.ops() {
             let code = gpu_code(op.code).ok_or_else(|| {
                 ImplicitError::Gpu(
-                    "mesh SDF and lattice nodes run on the CPU only (bake mesh SDFs: SdfGraph::with_baked_meshes)"
+                    "mesh SDF, lattice, field expression and image nodes run on the CPU only (bake mesh SDFs: SdfGraph::with_baked_meshes; fields: SampledGrid::bake)"
                         .to_owned(),
                 )
             })?;

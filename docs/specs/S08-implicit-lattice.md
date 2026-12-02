@@ -388,7 +388,8 @@ impl BeamGraph {
 //   first order `f / max(|∇f|, floor)` otherwise and for Neovius, Lidinoid; clamped to
 //   ±1.5 / k_min. `TpmsKind::{ALL, lipschitz()}` (cubic-cell bound; ×(k_max/k_min)²).
 // - Struts: exact distance to the periodic skeleton minus `thickness / 2`; a field-driven
-//   diameter is `skeleton − ramp(field)/2` (IMP-16 replaces it with per-node radii).
+//   diameter is `skeleton − ramp(field)/2` (IMP-16 kept it for the periodic node and added
+//   per-node radii for explicit beam graphs: `BeamGraph::graded`).
 //   `StrutCell::ALL`; `UnitCell::builtin` beam counts: cubic 12, BCC 8, FCC 24, octet 36,
 //   Kelvin 36, diamond 16.
 // - `BeamGraph::{content_hash, len, is_empty}`; `from_periodic` needs a strut lattice with a
@@ -420,6 +421,35 @@ pub struct FieldExpr { /* postfix program */ }
 impl FieldExpr { pub fn parse(src: &str) -> ImplicitResult<FieldExpr>; pub fn eval(&self, p: Point3) -> f64; }
 #[derive(Clone, Debug, PartialEq)]
 pub struct GrayImage { pub width: u32, pub height: u32, pub pixels: Vec<f32> /* 0..1, row-major */ }
+// IMP-16 as built (amg_implicit::field; re-exported at the crate root: FieldExpr,
+// FieldExprError, FieldNode, GrayImage):
+// - `Node::Field(FieldNode)`; `AMGI` node tag 9 (sub-tags 0 distance, 1 expression as its
+//   canonical text + optional domain, 2 image, 3 grid), no version change. A field is not a
+//   distance: `GraphBuilder::finish` refuses a field root (`Unbounded`);
+//   `GraphBuilder::finish_field(root) -> ImplicitResult<SdfGraph>` finishes a field graph
+//   (unbounded allowed) for evaluating or baking a field on its own.
+// - Fields are evaluated at the point of the node that uses them (world frame unless that node
+//   is under an `Xform`). `Distance { sdf }` lowers to `|d|` (`ShellC` with zero params) and
+//   `Grid` to `OpCode::Grid`: both run on the GPU. `Expr` and `Image` are CPU-only tape ops
+//   (`OpCode::{FieldExpr, Image}`, `Tape::exprs()`); `Backend::Auto` falls back.
+// - `FieldExpr`: `parse(src) -> ImplicitResult<FieldExpr>` (errors:
+//   `ImplicitError::FieldExpr(FieldExprError { span: Range<usize> /* bytes */, msg })`),
+//   `with_domain(Aabb3) -> ImplicitResult<FieldExpr>` (the point is clamped into the box),
+//   `domain()`, `lipschitz()` (∞ when unprovable), `is_constant()`, `eval(p)`,
+//   `eval_grad(p) -> (f64, Vec3)`, `interval(&Aabb3) -> Interval`, `Display` (canonical text
+//   that parses back to the same program), `impl ScalarField`. Grammar additions: `pi`,
+//   `hypot(a, b[, c])`; `^` is right-associative and binds tighter than unary minus. Limits
+//   `field::{MAX_EXPR_LEN (16 KiB), MAX_EXPR_DEPTH (64)}`. Constants are folded; a constant
+//   that is not finite is a parse error. `GraphBuilder::add` refuses an expression without a
+//   finite Lipschitz bound (`InvalidValue`, field "expr").
+// - `GrayImage::{new (validates: ≥ 1 pixel, w·h pixels, values in [0, 1], ≤ 2^28 pixels),
+//   pixel(i, j), content_hash}`. The image covers `[−size/2, size/2]²` of the plane's local
+//   XY, first row at local +Y, pixel centres exact, bilinear between, border values outside;
+//   `plane_to_world` must be rigid.
+// - `Scalar::range() -> Interval`; `Ramp` and `RampCurve` derive serde (`RampCurve` also Hash).
+// - `BeamGraph::graded(&mut self, field: &dyn ScalarField, ramp: &Ramp, ctx: &JobCtx)
+//   -> ImplicitResult<()>`: per-node strut radii `ramp.apply(field(node)) / 2` (the ramp
+//   gives the diameter). The periodic `Strut` node keeps `skeleton − ramp(field(p))/2`.
 
 // ───────────── amg_implicit::preview (IMP-05) ─────────────
 /// Must match `amg-render/shaders/camera.wgsl` (viewport-rendering note §14). Copied, not shared.
@@ -535,7 +565,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 | IMP-04 | Dual contouring mesher `to_mesh`: one vertex per MC patch, QEF with mass-point bias clamped to cell, edge refinement on the f64 tape, MESH-02 check with MESH-17 fallback, SI relaxation + count (MESH-19), optional MESH-07 decimation | IMP-02, MESH-02, MESH-07, MESH-17, MESH-19 | P1 | Done | Fuzz over 1 000 random CSG graphs (including surfaces through grid points and touching the bounds): output always closed, oriented and manifold; MESH-17 fallback used in ≤ 1 % of cases. Primitive corpus has 0 self-intersections. Sphere and torus: Hausdorff to analytic ≤ 0.1 cell. 20 mm box at 0.5 mm cells: edges and corners within 0.01 mm. Box via `MeshSdf` (from a tessellated cube): corners within 0.02 mm. Golden tests (volume, area, bbox, Hausdorff). Output identical across thread counts. |
 | IMP-05 | Viewport ray-march preview: `RayMarcher` over `SdfBricks` (brick DDA, sphere tracing, bisection, grid normals, S10 lights), `ExternalLayer` output, coarse/fine rebuild; wiring in `amg-ui::implicit` | IMP-02, RND-03, UI-20 | P1 | Todo | R2 at 1920×1080: ray-march pass ≤ 8 ms GPU time on the reference machine. Coarse rebuild after a parameter edit < 300 ms. A WARP golden image (S10 §15 thresholds) of R2 passes. Silhouettes of the ray-march and of the IMP-04 mesh drawn by S10 differ in ≤ 0.5 % of pixels. Never blocks the UI thread (rebuilds are jobs). |
 | IMP-06 | Lattices: TPMS (5 kinds × sheet/network), periodic struts (6 built-in cells + custom `UnitCell`), round-cone beams, `BeamGraph` + `from_periodic` clipping, `InBody` node (lattice ∩ body + skin + solid regions, open faces) | IMP-02, IMP-04 | P1 | Done | Network mode at `c = 0` for gyroid, Schwarz P and diamond gives volume fraction 0.5 ± 0.005 (1e6 Monte Carlo samples). Sheet wall thickness measured on the mesh (MESH-11) within ±5 % of target or ±1 cell. Strut lattice volume matches Monte Carlo of the explicit capsule union within 1 %. `from_periodic` on a cell-aligned box gives the analytic beam count, and every kept beam end lies in the region within 1e-4 mm. R2 full pipeline (sample + mesh at 0.2 mm) < 30 s; output watertight and manifold. Golden tests for each cell type. |
-| IMP-16 | Fields and grading: `FieldNode` (distance, `FieldExpr`, projected image, grid), `Ramp`, field-driven `Scalar` in offset/shell/lattice thickness, Lipschitz bounds for fields | IMP-06, IMP-12 | P1 | Todo | A gyroid with thickness ramped linearly in z (0.5 → 1.5 mm over 40 mm): measured wall thickness per 5 mm slab within ±5 % of the ramp. Graded strut radii equal the ramp at the beam end nodes exactly. `FieldExpr` table tests (≥ 60 cases, including errors with spans). Image field equals pixel values at pixel centres. Finite-difference test: no field-driven graph exceeds its Lipschitz bound. |
+| IMP-16 | Fields and grading: `FieldNode` (distance, `FieldExpr`, projected image, grid), `Ramp`, field-driven `Scalar` in offset/shell/lattice thickness, Lipschitz bounds for fields | IMP-06, IMP-12 | P1 | Review | A gyroid with thickness ramped linearly in z (0.5 → 1.5 mm over 40 mm): measured wall thickness per 5 mm slab within ±5 % of the ramp. Graded strut radii equal the ramp at the beam end nodes exactly. `FieldExpr` table tests (≥ 60 cases, including errors with spans). Image field equals pixel values at pixel centres. Finite-difference test: no field-driven graph exceeds its Lipschitz bound. |
 | IMP-13 | Implicit display and export plumbing: `BodyTessellator` for `BodyGeom::Implicit` in `amg-ui::implicit`, `mesh_for_export` with a (graph hash, cell size) cache | IMP-04, IMP-11, UI-20 | P1 | Done | Implicit bodies show in the viewport at Preview/Normal/Fine quality without blocking the UI (latest-wins). A second `mesh_for_export` call for the same graph and quality returns the cached `Arc` in < 1 ms. An implicit body exported through IO-11 gives a watertight 3MF that the IO-02 reader loads back with the same triangle count. |
 | IMP-08 | Implicit modeling features: `implicit.from_body`, `implicit.combine` (smooth booleans), `implicit.shell` (variable thickness), `implicit.offset`, `implicit.to_mesh`; their generic dialogs | IMP-11, IMP-12, IMP-13, IMP-16, UI-05 | P1 | Todo | Each is a registered feature: undoable, parametric, serialises round-trip, reports health. Smooth union of two r = 10 mm spheres (blend 2 mm) matches a Monte Carlo volume of the analytic field within 0.5 %. A field-driven shell has measured thickness within ±1 cell of the field. `implicit.to_mesh` gives a watertight `BodyGeom::Mesh`. Golden tests for each. Cross-type inputs (QUESTIONS #63, decided): a solid or mesh combined with an implicit body gives an implicit result (the other operand enters as a `MeshSdf`); test: lattice minus a solid cylinder stays `BodyGeom::Implicit`, no mesh is built until `implicit.to_mesh` or export, and the result volume matches a Monte Carlo reference within 1 %. |
 | IMP-15 | Volumetric Lattice feature (`implicit.lattice`) on solid/mesh/implicit bodies: cell library, cell size, rotation, uniform/graded thickness, skin with open faces, solid regions, min-feature warning; Lattice dialog in `amg-ui::implicit` with ray-march preview | IMP-06, IMP-16, IMP-08, IMP-05, BREP-08, UI-05 | P1 | Todo | Lattice on a corpus STEP bracket (via BREP-08) and on a corpus mesh: undoable, parametric (cell-size edit recomputes only the lattice and dependents), serialises round-trip. No skin within 1 cell of an open face; solid within `distance` of a solid-region face. A thickness below `min_feature` gives a warning. R3 completes (bake + lattice + mesh) < 45 s, watertight. Golden tests `lattice_*`. |
@@ -1335,8 +1365,114 @@ Reference cases (generators and data in `amg-implicit` tests and `testdata/`):
   hold everywhere. (4) `with_baked_meshes` picks the box per mesh; an explicit region option
   would help with very large meshes.
 
+### 2026-12-02 - IMP-16 Fields and grading (lane C)
+- **Landed** in `crates/amg-implicit`: `src/field.rs` (`FieldNode`, `FieldExpr` lexer,
+  recursive-descent parser with byte spans and constant folding, postfix evaluator generic over
+  f64 / value+gradient / interval / interval+interval-gradient, the interval Lipschitz bound,
+  canonical `Display`; `GrayImage` and the crate-private `ImageField`); `Node::Field` in
+  `src/graph/mod.rs` (children, remap, validation, Lipschitz, bounds, `finish_field`,
+  `Scalar::range`, serde on `Ramp` / `RampCurve`); `OpCode::{FieldExpr, Image}` and
+  `Tape::exprs` in `src/graph/tape.rs` (value, batch, gradient, interval); `AMGI` tag 9 in
+  `src/graph/codec.rs`; the GPU op table (`eval/gpu.rs`: both ops CPU only);
+  `BeamGraph::graded` in `src/lattice/mod.rs`. Tests `tests/field.rs` (11, 1 of them an ignored
+  measurement; 3 unit tests in `field.rs`); goldens `tests/golden/implicit/field_*.toml` (6).
+  No new dependency, no change outside `amg-implicit`.
+- **Design as built:**
+  - Field kinds: `Distance { sdf }` = `|d|` (lowered to `ShellC [0, 0]`, so it runs on the
+    GPU; L = the node's), `Expr` (CPU), `Image` (CPU), `Grid` (`OpCode::Grid`, GPU). A field
+    is evaluated at the user's point in the user's frame (IMP-01 semantics); features place
+    them in the world frame.
+  - Expression Lipschitz bound: forward-mode interval arithmetic on the gradient
+    (`IGrad`: interval value + 3 interval partials; `min`/`max`/`abs` take the hull at ties,
+    `hypot` uses `|∂h| ≤ √(a'² + b'²)`), `L = √Σ mag(∂ᵢ)²`. Without a domain: one box = all of
+    space (finite for linear / trigonometric expressions, e.g. `0.5 + z/40` → 0.025 exactly).
+    With a domain the point is clamped into it (1-Lipschitz), and `L` is the smaller of the
+    whole-box bound and the largest bound over 8³ sub-boxes. Unprovable (`x*y` without a
+    domain, `sqrt`/`/` touching 0, `tan` poles) is ∞ and refused by `GraphBuilder::add` with a
+    hint (`hypot(x, y)` for `√(x² + y²)`). Intervals: outward rounding for `+ − * /`, a
+    relative 1e-14 widening for libm functions, exact range reduction for `sin`/`cos`, `0·∞ = 0`
+    on bounds, unknown (whole line) on any NaN.
+  - Image: `u = x·(w/size_x) + (w/2 − ½)`, `v = (h/2 − ½) − y·(h/size_y)` in the plane frame
+    (pixel centres land on integers, so axis-aligned 1 mm pixels are exact), bilinear, clamped.
+    L = max over cells of `√((Δx/pₓ)² + (Δy/p_y)²)` with Δ the largest neighbour difference of
+    the cell per axis; interval = pixel range ∩ `v(c) ± L·r`.
+  - Hash / `AMGI`: expressions are stored as their canonical text (equal programs give equal
+    bytes: `2*x + 1` and ` (1+1) * x+1 ` hash equally) plus the domain; images as pixels
+    (file) or their content hash (hash input); grids as tag 8.
+  - Graded struts: `BeamGraph::graded` sets `r = ramp.apply(field(node)) / 2` at every beam end
+    from one `values` batch (the IMP-15 path: `from_periodic` with a placeholder constant, then
+    `graded`, then `LatticeKind::Beams`). The periodic `Strut` node keeps
+    `skeleton − ramp(field(p))/2` (per-node radii there would need field values at points other
+    than the query inside the tape).
+- **Evidence** (16-thread dev machine; optimised test build unless noted):
+  - Done-when 1 (`graded_gyroid_wall_thickness_follows_the_ramp`): gyroid sheet, 10 mm cell,
+    `t = ramp(z)`, 0.5 → 1.5 mm over z ∈ [0, 40] (expression field `z`), 10 × 10 mm column;
+    each 5 mm slab meshed raw with 2 mm margins at h = t_mid / 12 (0.047–0.120 mm), MESH-11 on
+    vertices inside the slab ≥ 1.5 mm + 2 cells from the side faces, ratio measured / t(z):
+    slab medians 1.0002, 1.0000, 1.0000, 0.9999, 0.9999, 0.9997, 0.9997, 0.9986 (worst
+    0.14 %, limit 5 %); 100 % of 13 552–98 411 vertices per slab within ±5 %; p5–p95
+    0.987–1.010. In an 8 mm cell the top slabs read 0.9835 / 0.9642 (83 % within): the half
+    wall (0.72 mm) leaves IMP-06's Newton-foot zone (`0.5/k` = 0.64 mm), a TPMS distance limit,
+    not a grading one.
+  - Done-when 2 (`graded_strut_radii_equal_the_ramp_at_the_end_nodes`): octet lattice (5 mm
+    cell, rotated frame) clipped to a 9 mm sphere, 717 beams, graded by the expression `z`
+    (0.4 → 1.2 mm) and by the distance to a capsule through `finish_field` (smoothstep
+    1.0 → 0.3 mm): all 1 434 beam-end radii equal `ramp(field(node)) / 2` bit for bit; the
+    meshed beam union reads `−r(node)` at every node within 1e-12 mm. Bad ramps and a cancelled
+    `JobCtx` leave the graph unchanged.
+  - Done-when 3 (`field_expr_table`): 67 value cases at (2, 3, 4) (precedence,
+    associativity, unary minus vs `^`, every function, number forms, folding) and 35 error cases
+    with exact byte spans (empty, unexpected end / token / character incl. non-ASCII, unclosed
+    and unmatched parentheses, missing operator, unknown variable / function, arity, variable
+    called as a function, malformed / out-of-range numbers, non-finite constants, nesting > 64,
+    > 16 KiB); every value case round-trips through its canonical text to the same program and
+    bits. Gradients match central differences on all value cases.
+  - Done-when 4 (`image_field_equals_pixels_at_pixel_centres`): 37 × 23 random image; on an
+    axis-aligned plane with 1 mm pixels all 851 centres equal their pixel bit for bit at an
+    arbitrary depth; on a rotated, translated plane with 0.37 × 0.81 mm pixels and random depths
+    (±20 mm) the worst difference is 6.7e-15. Midpoints are the bilinear mean, outside the border
+    value; L = 2.746, worst ratio 0.82.
+  - Done-when 5 (`field_driven_graphs_respect_their_lipschitz_bounds`): 200 random graphs
+    (sphere / rounded box / torus under a scaled rigid placement; every field kind incl.
+    domain expressions; offset, shell (3 sides), gyroid sheet, BCC struts, skin; linear and
+    smoothstep ramps): 300 000 pairs (steps 1e-4–2 mm), worst `|Δf| / (L·|Δp|)` 0.9988;
+    120 000 interval values all inside; batch and gradient values equal `eval` bit for bit.
+    Expressions alone on a domain (12 sources incl. `x*x + y*y`, `x^3 − 2xy`, `1/(x² + 1)`,
+    `tan`): 48 000 pairs, worst 0.9988, intervals conservative with and without the domain.
+  - `AMGI`: 60 random field graphs re-encode to the same bytes, hash, Lipschitz and values;
+    expression text, domain, pixels, plane, size and grid each change the hash.
+  - GPU (`gpu_runs_distance_and_grid_fields`, RTX 5060 Ti): distance- and grid-driven shells
+    are supported, 10 000 points worst |GPU − CPU| 4.0e-7 / 8.8e-7 mm; an expression-driven
+    shell samples on the CPU under `Auto` and errors under `Gpu`. No new pipeline or shader.
+  - Goldens (raw meshes, watertight, no fallback): `field_gyroid_graded_z` (1 211.5 mm³),
+    `field_offset_expr`, `field_offset_grid`, `field_shell_image`, `field_shell_distance`,
+    `field_graded_beams`.
+  - Existing tests, goldens and `AMGI` round trips unchanged: `cargo nextest run -p
+    amg-implicit` 135 passed, 3 skipped (ignored measurements). `cargo clippy --workspace
+    --all-targets -- -D warnings`, `cargo clippy --workspace -- -D warnings` and `cargo clippy
+    -p amg-implicit --all-targets --features fidget-bench -- -D warnings` clean; `cargo fmt -p
+    <pkg> --check` passes for every workspace package (`--all` still hits os error 206).
+- **Busy feedback / costs** (release, `measure_field_costs`): 4096² image: `GrayImage::new`
+  15 ms, `add` (Lipschitz) 39 ms, `finish` 37 ms (after hashing pixels in one blake3 update:
+  was 256 ms), `AMGI` write 75 ms (67 MB), read 114 ms. Expression parse + domain Lipschitz
+  0.6 ms; 1 M expression values 17 ms; baking it to a 200³-cell scalar grid
+  (`SampledGrid::bake`, `JobCtx` progress + cancel) 0.28 s; grading 480 408 beams 3 ms
+  (`graded`: checkpoints + progress, cancel tested). Only the bake and large-image load pass
+  100 ms; both already run inside feature compute / document load jobs. No UI was added here:
+  the spinner belongs to the IMP-15 / IMP-08 dialogs.
+- **Deviations:** `FieldExpr` carries an optional domain (`with_domain`) and the grammar adds
+  `pi` and `hypot`; field graphs use `finish_field`; graded per-node radii live on
+  `BeamGraph::graded` (periodic strut nodes keep the IMP-06 form); `FieldNode::Grid` accepts
+  either grid kind. The graded gyroid uses a 10 mm cell (Done-when names no cell; reason
+  above).
+- **Leftovers:** (1) GPU ops for expression and image fields (bake to a scalar grid meanwhile).
+  (2) `amg_features::implicit` should map `ImplicitError::FieldExpr` to an input error with the
+  span (IMP-08 / IMP-15). (3) The image Lipschitz bound and range are computed on `add` and again
+  in lowering (≈ 40 ms each at 4096²); cache them if images get larger. (4) Gyroid walls thicker
+  than `≈ 1/k` read thin (IMP-06 leftover 3 extends to the gyroid at t / cell > 0.16).
+
 ## Interface changes
-None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code. IMP-13 (2026-12-02) changed `amg-features::io::export` (recorded in S12) and the `amg-ui` framework (module line, one pictogram; recorded in S11).
+None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code. IMP-13 (2026-12-02) changed `amg-features::io::export` (recorded in S12) and the `amg-ui` framework (module line, one pictogram; recorded in S11). IMP-16 (2026-12-02) changed no other lane's code (additive `amg-implicit` API only; `ImplicitError` gains a `FieldExpr` variant, which `amg_features::implicit`'s `From<ImplicitFeatureError>` maps to `FeatureError::Kernel` until IMP-08 / IMP-15 map it to an input error).
 ### 2026-12-01: IMP-11 (lane C; amg-doc, additive, recorded in S01 Interface changes)
 - `amg_doc::stub::SdfGraph` is `pub use amg_implicit::SdfGraph`; `StubBodyCodec` writes implicit
   bodies as `AMGI` (`SdfGraph::write_binary`) and reads them with `read_binary`; the legacy

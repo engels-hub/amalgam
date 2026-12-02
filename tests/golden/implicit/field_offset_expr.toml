@@ -1,0 +1,28 @@
+# Golden metrics for implicit/field_offset_expr. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 2168.817498298842
+area = 839.7047330505435
+vertices = 20108
+triangles = 40212
+boundary_edges = 0
+non_manifold_edges = 0
+euler = 2
+
+[metrics.bbox]
+min = [
+    -8.974780185585493,
+    -8.246506318810344,
+    -8.617953191855447,
+]
+max = [
+    7.449898885967501,
+    8.246506318810344,
+    8.617953191855447,
+]

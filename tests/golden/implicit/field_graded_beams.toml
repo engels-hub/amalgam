@@ -1,0 +1,28 @@
+# Golden metrics for implicit/field_graded_beams. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 864.8604660626951
+area = 3582.628579532852
+vertices = 231836
+triangles = 465156
+boundary_edges = 0
+non_manifold_edges = 0
+euler = -742
+
+[metrics.bbox]
+min = [
+    -9.060696482133071,
+    -9.450000000000006,
+    -9.02222925076985,
+]
+max = [
+    9.615485752145972,
+    9.16927863950405,
+    9.69593988148423,
+]

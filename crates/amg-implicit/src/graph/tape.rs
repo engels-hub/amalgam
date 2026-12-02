@@ -15,6 +15,7 @@ use rayon::prelude::*;
 use super::prim;
 use super::real::{Dual, Real, mesh_unsigned_grad};
 use super::{Node, NodeId, Primitive, Scalar};
+use crate::field::{FieldExpr, FieldNode, ImageField};
 use crate::grid::SampledGrid;
 use crate::interval::Interval;
 use crate::lattice::beams::BeamIndex;
@@ -81,6 +82,12 @@ pub enum OpCode {
     MeshUnsigned,
     /// `S[dst] = grid(P[a])` (IMP-12), a sampled grid; `param` indexes [`Tape::grids`].
     Grid,
+    /// `S[dst] = expr(P[a])` (IMP-16), a field expression; `param` indexes
+    /// [`Tape::exprs`]. CPU only.
+    FieldExpr,
+    /// `S[dst] = image(P[a])` (IMP-16), a projected image field; `param` indexes the image
+    /// payloads. CPU only.
+    Image,
 }
 
 /// One tape instruction. Unused operands are 0.
@@ -106,6 +113,8 @@ pub struct Tape {
     meshes: Vec<Arc<MeshSdf>>,
     beams: Vec<Arc<BeamIndex>>,
     grids: Vec<Arc<SampledGrid>>,
+    exprs: Vec<Arc<FieldExpr>>,
+    images: Vec<Arc<ImageField>>,
     scalar_regs: u16,
     point_regs: u16,
     out: u16,
@@ -130,6 +139,11 @@ impl Tape {
     /// Sampled-grid payloads referenced by `Grid` ops (IMP-12).
     pub fn grids(&self) -> &[Arc<SampledGrid>] {
         &self.grids
+    }
+
+    /// Field expression payloads referenced by `FieldExpr` ops (IMP-16).
+    pub fn exprs(&self) -> &[Arc<FieldExpr>] {
+        &self.exprs
     }
 
     /// Number of scalar registers used.
@@ -301,6 +315,20 @@ impl Tape {
                         s[d][i] = g.value(Point3::new(q[0][i], q[1][i], q[2][i]));
                     }
                 }
+                OpCode::FieldExpr => {
+                    let e = &self.exprs[o];
+                    let q = &pt[a];
+                    for i in 0..n {
+                        s[d][i] = e.eval_arr([q[0][i], q[1][i], q[2][i]]);
+                    }
+                }
+                OpCode::Image => {
+                    let im = &self.images[o];
+                    let q = &pt[a];
+                    for i in 0..n {
+                        s[d][i] = im.eval([q[0][i], q[1][i], q[2][i]]);
+                    }
+                }
                 _ => {
                     let (x, y) = (s[a], s[b]);
                     let sd = &mut s[d];
@@ -405,6 +433,18 @@ impl Tape {
                         |q| m.unsigned(Point3::from_array(q)),
                         |q, v| Some(mesh_unsigned_grad(m, Point3::from_array(q), v)),
                     );
+                }
+                OpCode::FieldExpr => {
+                    let e = &self.exprs[o];
+                    s[d] = T::ext_fn(
+                        &pt[a],
+                        |q| e.eval_arr(q),
+                        |q, _| Some(e.eval_grad(Point3::from_array(q)).1),
+                    );
+                }
+                OpCode::Image => {
+                    let im = &self.images[o];
+                    s[d] = T::ext_fn(&pt[a], |q| im.eval(q), |_, _| None);
                 }
             }
         }
@@ -511,6 +551,14 @@ impl Tape {
                     let (c, r) = pt[a];
                     s[d] = self.grids[o].interval_ball(c, r);
                 }
+                OpCode::FieldExpr => {
+                    let (c, r) = pt[a];
+                    s[d] = self.exprs[o].interval_ball(c, r);
+                }
+                OpCode::Image => {
+                    let (c, r) = pt[a];
+                    s[d] = self.images[o].interval_ball(c, r);
+                }
                 OpCode::Scale => s[d] = s[a].scale(k[o]),
                 OpCode::Min => s[d] = s[a].min(s[b]),
                 OpCode::Max => s[d] = s[a].max(s[b]),
@@ -588,7 +636,7 @@ impl OpCode {
         match self {
             Xform => (true, true, false),
             Sphere | Box | Cylinder | Capsule | Cone | Torus | HalfSpace | MeshSdf | Tpms
-            | Strut | Beams | MeshUnsigned | Grid => (false, true, false),
+            | Strut | Beams | MeshUnsigned | Grid | FieldExpr | Image => (false, true, false),
             Scale | Neg | SubC | ShellC | Ramp => (false, false, false),
             Min | Max | SMin | SMax | Sub | Shell => (false, false, true),
         }
@@ -604,6 +652,9 @@ struct Lower {
     beam_index: HashMap<*const BeamGraph, u32>,
     grids: Vec<Arc<SampledGrid>>,
     grid_index: HashMap<*const SampledGrid, u32>,
+    exprs: Vec<Arc<FieldExpr>>,
+    expr_index: HashMap<*const FieldExpr, u32>,
+    images: Vec<Arc<ImageField>>,
     n_scalar: u32,
     n_point: u32,
 }
@@ -695,6 +746,9 @@ pub(crate) fn lower(nodes: &[Node], root: NodeId) -> ImplicitResult<Tape> {
         beam_index: HashMap::new(),
         grids: Vec::new(),
         grid_index: HashMap::new(),
+        exprs: Vec::new(),
+        expr_index: HashMap::new(),
+        images: Vec::new(),
         n_scalar: 0,
         n_point: 1, // point vreg 0 = the query point
     };
@@ -776,13 +830,39 @@ pub(crate) fn lower(nodes: &[Node], root: NodeId) -> ImplicitResult<Tape> {
                 // MeshSdf's `param` is the payload index, not a params offset.
                 lw.emit_payload(OpCode::MeshSdf, ctx, idx)
             }
-            Node::Grid(g) => {
+            Node::Grid(g) | Node::Field(FieldNode::Grid(g)) => {
                 let next = lw.grids.len() as u32;
                 let idx = *lw.grid_index.entry(Arc::as_ptr(g)).or_insert(next);
                 if idx == next {
                     lw.grids.push(g.clone());
                 }
                 lw.emit_payload(OpCode::Grid, ctx, idx)
+            }
+            // |d| = |d + 0| - 0 (runs on the GPU).
+            Node::Field(FieldNode::Distance { sdf }) => {
+                let v = val(&memo, *sdf, ctx);
+                lw.emit(OpCode::ShellC, v, 0, &[0.0, 0.0])
+            }
+            Node::Field(FieldNode::Expr(e)) => {
+                let next = lw.exprs.len() as u32;
+                let idx = *lw.expr_index.entry(Arc::as_ptr(e)).or_insert(next);
+                if idx == next {
+                    lw.exprs.push(e.clone());
+                }
+                lw.emit_payload(OpCode::FieldExpr, ctx, idx)
+            }
+            Node::Field(FieldNode::Image {
+                image,
+                plane_to_world,
+                size,
+            }) => {
+                lw.images.push(Arc::new(ImageField::new(
+                    image.clone(),
+                    plane_to_world,
+                    *size,
+                )));
+                let idx = lw.images.len() as u32 - 1;
+                lw.emit_payload(OpCode::Image, ctx, idx)
             }
             Node::Lattice(lat) => {
                 let pc = if lat.frame == amg_core::Transform::IDENTITY {
@@ -1027,6 +1107,8 @@ fn allocate(lw: Lower, out: u32) -> ImplicitResult<Tape> {
         meshes: lw.meshes,
         beams: lw.beams,
         grids: lw.grids,
+        exprs: lw.exprs,
+        images: lw.images,
         scalar_regs: used_s.max(1) as u16,
         point_regs: used_p as u16,
         out: phys_s[out as usize] as u16,
