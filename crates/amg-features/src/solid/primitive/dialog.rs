@@ -38,7 +38,7 @@ const MAJOR: &str = "major_radius";
 const MINOR: &str = "minor_radius";
 
 // Option labels differ from every field label (the UI harness finds fields by label).
-const PLANES: [(&str, &str); 4] = [
+pub(crate) const PLANES: [(&str, &str); 4] = [
     ("xy", "XY plane"),
     ("yz", "YZ plane"),
     ("xz", "XZ plane"),
@@ -149,7 +149,7 @@ fn values_of(
 }
 
 /// The preselected planar face or construction plane, else the XY plane.
-fn preselected_frame(init: &DialogInit<'_>) -> PrimitiveFrame {
+pub(crate) fn preselected_frame(init: &DialogInit<'_>) -> PrimitiveFrame {
     let plane = init
         .preselection
         .iter()
@@ -166,7 +166,7 @@ fn preselected_frame(init: &DialogInit<'_>) -> PrimitiveFrame {
     PrimitiveFrame::on(plane)
 }
 
-fn preselected_target(init: &DialogInit<'_>) -> OpTarget {
+pub(crate) fn preselected_target(init: &DialogInit<'_>) -> OpTarget {
     OpTarget {
         participants: preselected_bodies(init),
         ..OpTarget::default()
@@ -213,7 +213,7 @@ fn build_parts<const N: usize>(
 // ---- manipulator anchors --------------------------------------------------------------------
 
 /// The value of a length or angle expression outside a recompute.
-fn value(design: &Design, e: &Expr, dim: Dim) -> Option<f64> {
+pub(crate) fn value(design: &Design, e: &Expr, dim: Dim) -> Option<f64> {
     design
         .params()
         .resolve(e, dim, &design.meta().default_units)
@@ -223,7 +223,7 @@ fn value(design: &Design, e: &Expr, dim: Dim) -> Option<f64> {
 }
 
 /// The placed frame from the evaluated design (world space of the root component).
-fn frame_of(f: &PrimitiveFrame, design: &Design, eval: &Evaluated) -> Option<Plane> {
+pub(crate) fn frame_of(f: &PrimitiveFrame, design: &Design, eval: &Evaluated) -> Option<Plane> {
     let r = resolve_in(eval, design, &f.plane).ok()?;
     let base = math::plane_of(&r.geom).ok()?;
     Some(placed(
@@ -235,7 +235,7 @@ fn frame_of(f: &PrimitiveFrame, design: &Design, eval: &Evaluated) -> Option<Pla
 }
 
 /// A distance arrow whose value is zero at `origin`.
-fn arrow(field: &'static str, origin: Point3, axis: Vec3) -> ManipAnchor {
+pub(crate) fn arrow(field: &'static str, origin: Point3, axis: Vec3) -> ManipAnchor {
     ManipAnchor {
         field: FieldKey(field),
         origin,

@@ -58,6 +58,9 @@ pub enum SolidError {
     /// A sweep whose solid crosses itself.
     #[error("the sweep intersects itself")]
     SweepSelfIntersects,
+    /// A coil whose turns overlap, or whose section reaches the coil's axis (SOL-19).
+    #[error("the coil intersects itself")]
+    CoilSelfIntersects,
     /// A pattern seed without a [`crate::solid::ToolRegistration`].
     #[error("feature kind `{0}` can't be patterned")]
     NotPatternable(String),
@@ -99,7 +102,8 @@ impl SolidError {
             SolidError::NoSplit => Some("tool"),
             SolidError::NothingToCut
             | SolidError::NothingToIntersect
-            | SolidError::SweepSelfIntersects => None,
+            | SolidError::SweepSelfIntersects
+            | SolidError::CoilSelfIntersects => None,
         }
     }
 }
@@ -131,6 +135,9 @@ impl amg_core::Diagnostic for SolidError {
             SolidError::NoSplit => "Extend the tool so it crosses the body.",
             SolidError::SweepSelfIntersects => {
                 "Use a smaller profile, taper or twist, or a path with wider bends."
+            }
+            SolidError::CoilSelfIntersects => {
+                "Use a pitch larger than the section size, a smaller section or a larger diameter."
             }
             _ => return None,
         };

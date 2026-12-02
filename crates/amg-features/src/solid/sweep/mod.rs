@@ -201,7 +201,7 @@ pub(crate) fn edge_sources(ctx: &RecomputeCtx<'_>, f: &ProfileFace) -> Vec<(Edge
 }
 
 /// Which tag each edge of a wire built by `make_wire` carries.
-fn wire_tags(r: &OpResult) -> Vec<(u32, u64)> {
+pub(crate) fn wire_tags(r: &OpResult) -> Vec<(u32, u64)> {
     r.history
         .tags
         .iter()
@@ -210,12 +210,12 @@ fn wire_tags(r: &OpResult) -> Vec<(u32, u64)> {
         .collect()
 }
 
-fn tagged(tags: &[(u32, u64)], edge: u32) -> Option<u64> {
+pub(crate) fn tagged(tags: &[(u32, u64)], edge: u32) -> Option<u64> {
     tags.iter().find(|(e, _)| *e == edge).map(|(_, t)| *t)
 }
 
 /// The faces `r` generated from each edge of operand `operand`.
-fn generated_faces(r: &OpResult, operand: u16) -> impl Iterator<Item = (u32, u32)> + '_ {
+pub(crate) fn generated_faces(r: &OpResult, operand: u16) -> impl Iterator<Item = (u32, u32)> + '_ {
     r.history
         .entries
         .iter()
@@ -235,9 +235,9 @@ fn generated_faces(r: &OpResult, operand: u16) -> impl Iterator<Item = (u32, u32
 }
 
 /// One face's name.
-type FaceName = (u32, Role, Option<NameSource>);
+pub(crate) type FaceName = (u32, Role, Option<NameSource>);
 
-fn named(
+pub(crate) fn named(
     ctx: &RecomputeCtx<'_>,
     k: &dyn BrepKernel,
     shape: &Shape,
@@ -252,7 +252,7 @@ fn named(
 }
 
 /// A kernel failure of the sweep itself, with a hint.
-fn sweep_error(e: amg_brep::KernelError) -> FeatureError {
+pub(crate) fn sweep_error(e: amg_brep::KernelError) -> FeatureError {
     match kerr(e) {
         FeatureError::Kernel(m) => FeatureError::Kernel(format!(
             "{m}. The sweep failed; check that the profile fits the path's bends and the guide."
@@ -445,7 +445,7 @@ fn loft_loop(
 }
 
 /// The result of a boolean of named operands, with their names carried over.
-fn combined(
+pub(crate) fn combined(
     ctx: &RecomputeCtx<'_>,
     k: &dyn BrepKernel,
     r: &OpResult,
@@ -469,7 +469,7 @@ fn combined(
 }
 
 /// The self-intersection failure, with its hint.
-fn self_intersects() -> FeatureError {
+pub(crate) fn self_intersects() -> FeatureError {
     let e = SolidError::SweepSelfIntersects;
     match amg_core::Diagnostic::hint(&e) {
         Some(h) => FeatureError::Kernel(format!("{e}. {h}")),
@@ -478,7 +478,7 @@ fn self_intersects() -> FeatureError {
 }
 
 /// Fails if the tessellated solid has crossing triangles.
-fn check_self_intersection(
+pub(crate) fn check_self_intersection(
     ctx: &RecomputeCtx<'_>,
     k: &dyn BrepKernel,
     shape: &Shape,
@@ -588,7 +588,7 @@ fn profile_solid(
 
 /// The naming index of every path curve: sketch curves by (sketch, entity), then edges in
 /// travel order.
-fn ranks(picks: &[Pick], path: &Chain) -> Vec<u32> {
+pub(crate) fn ranks(picks: &[Pick], path: &Chain) -> Vec<u32> {
     let mut keys: Vec<(u8, u64, u64, usize)> = path
         .order
         .iter()

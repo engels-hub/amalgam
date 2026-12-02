@@ -10,6 +10,7 @@
 //! - [`revolve`]: `solid.revolve` (SOL-03).
 //! - [`pattern`]: `solid.pattern` and `solid.mirror` (SOL-08).
 //! - [`primitive`]: `solid.box`, `solid.cylinder`, `solid.sphere` and `solid.torus` (SOL-04).
+//! - [`coil`]: `solid.coil` (SOL-19); [`pipe`]: `solid.pipe` (SOL-19).
 //! - [`component`]: "New component", component patterns and mirrors (SOL-24).
 //! - [`combine`]: `solid.combine` (SOL-07).
 //! - [`split`]: `solid.split_body` and `solid.split_face` (SOL-07).
@@ -36,6 +37,7 @@
 //! in this build", so solid features compute to a clear `Kernel` error.
 
 pub mod boundary_fill;
+pub mod coil;
 pub mod combine;
 pub mod common;
 pub mod component;
@@ -50,6 +52,7 @@ pub mod hole;
 pub mod loft;
 pub mod moves;
 pub mod pattern;
+pub mod pipe;
 pub mod primitive;
 pub mod profile;
 pub mod revolve;
@@ -63,6 +66,7 @@ pub mod thread;
 pub mod transform;
 
 pub use boundary_fill::{BoundaryFill, CellRef};
+pub use coil::{Coil, CoilSection, CoilSize, SectionPosition};
 pub use combine::Combine;
 pub use common::{
     BodyOp, OpTarget, SolidTool, ToolBody, ToolRegistration, apply_body_op, input_solid, op_kernel,
@@ -87,6 +91,7 @@ pub use pattern::{
     AngleSpan, ComputeType, Mirror, PathOrientation, Pattern, PatternDir, PatternKind,
     PatternObjects, Spacing,
 };
+pub use pipe::Pipe;
 pub use primitive::{BoxPrim, CylinderPrim, PrimitiveFrame, SpherePrim, TorusPrim};
 pub use profile::{
     ProfileFace, ProfileSource, Wall, WallBoundary, WallEdge, cap_source, face_edge_source,

@@ -20,7 +20,7 @@
 //! `StartCap#0` (on the placement plane) and `EndCap#0`; sphere and torus `Surface#0`. Size
 //! and placement edits therefore keep every name.
 
-mod dialog;
+pub(crate) mod dialog;
 
 use std::f64::consts::TAU;
 
@@ -97,11 +97,11 @@ impl PrimitiveFrame {
         Ok(placed(&base, u, v, angle))
     }
 
-    fn exprs(&self) -> [&Expr; 3] {
+    pub(crate) fn exprs(&self) -> [&Expr; 3] {
         [&self.u, &self.v, &self.angle]
     }
 
-    fn exprs_mut(&mut self) -> [(&mut Expr, Dim); 3] {
+    pub(crate) fn exprs_mut(&mut self) -> [(&mut Expr, Dim); 3] {
         [
             (&mut self.u, Dim::LENGTH),
             (&mut self.v, Dim::LENGTH),

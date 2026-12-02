@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol19_pipe_box_edges (S04 SOL-19). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 313.01472220234564
+area = 624.8849013529812
+faces = 8
+edges = 28
+vertices = 12
+bbox_min = [-1.0, -1.0, 9.0]
+bbox_max = [31.0, 21.0, 11.0]

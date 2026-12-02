@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol19_pipe_hollow_triangle (S04 SOL-19). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 486.53512198864166
+area = 1944.1247037966273
+faces = 20
+edges = 42
+vertices = 24
+bbox_min = [-2.598076211353316, -3.0000000000000018, 0.0]
+bbox_max = [40.0, 3.0000000000000018, 32.598076211353316]

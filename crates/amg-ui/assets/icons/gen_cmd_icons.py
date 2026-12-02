@@ -356,6 +356,13 @@ icon("solid-hole", box(2, 11, 14, 10, 6), ellipse(12, 8, 3.2, 1.3, RES),
      P("M8.8 8v7.5l3.2 2.5 3.2-2.5V8", DASH))
 # Thread (SOL-25): a rod with helical thread lines over its lower part.
 icon("solid-thread", cyl(12, 5, 20, 5, 2), P("M7 10.5l10 2M7 13.5l10 2M7 16.5l10 2", RES))
+# Coil (SOL-19): a spring along a dashed axis, the near half of each turn drawn over the far half.
+icon("solid-coil", line(12, 2, 12, 22, 'stroke-dasharray="4 2 1 2"'),
+     P("M5 19c0 1.6 14 1.6 14 0M5 14c0 1.6 14 1.6 14 0M5 9c0 1.6 14 1.6 14 0", RES),
+     P("M19 19c0-1.6-14-3.4-14-5M19 14c0-1.6-14-3.4-14-5M19 9c0-1.6-14-3.4-14-5", THIN))
+# Pipe (SOL-19): a hollow tube bent along a dashed path.
+icon("solid-pipe", P("M6 22V13a7 7 0 0 1 7-7h9", DASH), P("M3 22V13a10 10 0 0 1 10-10h9"),
+     P("M9 22V13a4 4 0 0 1 4-4h9"), ellipse(6, 22, 3, 1), ellipse(22, 6, 1, 3, RES))
 icon("solid-boundary-fill", circle(9, 12, 6, DASH), circle(15, 12, 6, DASH),
      P("M12 6.8A6 6 0 0 1 12 17.2A6 6 0 0 1 12 6.8Z", RES))
 icon("solid-box", box(3, 9, 12, 12, 6, RES))

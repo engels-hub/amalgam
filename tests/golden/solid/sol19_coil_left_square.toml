@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol19_coil_left_square (S04 SOL-19). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 1259.180957003249
+area = 2526.378931922144
+faces = 22
+edges = 44
+vertices = 24
+bbox_min = [-11.000183292295254, -11.000183542894225, -0.9979798151867827]
+bbox_max = [11.000183575165737, 11.00018354289428, 20.997979815186778]

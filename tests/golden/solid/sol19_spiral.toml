@@ -1,0 +1,13 @@
+# B-rep metrics of solid/sol19_spiral (S04 SOL-19). Written by `AMG_BLESS=1`.
+
+[tolerances]
+rel = 0.000001
+
+[metrics]
+volume = 948.2700013085357
+area = 1902.8230956634138
+faces = 3
+edges = 3
+vertices = 2
+bbox_min = [-21.01011907490668, -22.00963788440507, -1.000000100000001]
+bbox_max = [22.999581680182274, 20.010650783222754, 1.0000001000000027]
