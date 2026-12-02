@@ -240,6 +240,7 @@ macro_rules! command_icons {
 command_icons! {
     /// Framework commands (`builtin`).
     APP_SET {
+        APP_PREFERENCES = "app-preferences",
         APP_SEARCH = "app-search",
         EDIT_REDO = "edit-redo",
         EDIT_UNDO = "edit-undo",

@@ -15,7 +15,7 @@ use crate::select::naming;
 /// Display quality of a tessellation. Solid bodies map these to BREP-08 presets
 /// ([`quality_preset`](super::solid::quality_preset)); preview bodies are always tessellated at
 /// `Preview`.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum DisplayQuality {
     /// Coarse, for previews.
     Preview,
@@ -145,6 +145,14 @@ pub trait BodyTessellator: Send + Sync + 'static {
     /// are tessellated again when the quality changes.
     fn depends_on_quality(&self) -> bool {
         false
+    }
+
+    /// The key of a per-kind quality override (additive, UI-11): when it returns `Some(key)`
+    /// and [`SceneAdapter::set_quality_override`](super::SceneAdapter::set_quality_override)
+    /// set a quality for `key`, committed bodies of this tessellator use that quality instead
+    /// of the scene's. Default `None` (the scene's quality).
+    fn quality_key(&self) -> Option<&'static str> {
+        None
     }
 }
 

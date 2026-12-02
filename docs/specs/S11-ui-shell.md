@@ -395,6 +395,9 @@ Frame (eframe 0.37 `App::logic` then `App::ui`; note §3):
 ### 16. Preferences (UI-11)
 - The preferences are stored in `%APPDATA%\Amalgam\prefs.toml` (`directories`), with a schema
   `version` field. Unknown keys are kept on save.
+- Opened with File > Preferences… or `Ctrl+,` (`app.preferences`). Like Fusion: a page list on the
+  left, the page on the right, Restore Defaults (shown page) / Apply / OK / Cancel at the bottom.
+  While it is open, app shortcuts and tool keys are off.
 - Pages:
   - General: theme, default units for new documents, preview debounce, autosave interval.
   - Navigation: preset, orbit about cursor, zoom direction, invert.
@@ -823,13 +826,66 @@ pub struct Notification { pub severity: amg_core::Severity, pub title: String, p
                           pub hint: Option<String>, pub details: Option<String>, pub sticky: bool }
 impl Notification { pub fn from_diagnostic(e: &dyn amg_core::Diagnostic) -> Option<Notification>; } // None if cancelled
 
-// ===== amg_ui::prefs (UI-11) / theme =====
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct Prefs { pub version: u32, pub theme: Theme, pub nav: NavPreset, pub nav_custom: Option<NavBindings>,
-                   pub preview_debounce_ms: u32, pub autosave_s: u32, pub default_units: amg_doc::UnitPrefs,
-                   pub snap_length_mm: f64, pub snap_angle_rad: f64,
-                   #[serde(flatten)] pub modules: std::collections::BTreeMap<String, toml::Value> }
-pub struct PrefsPageDef { pub id: &'static str, pub title: &'static str, pub ui: fn(&mut egui::Ui, &mut toml::Value) }
+// ===== amg_ui::prefs (UI-11, as built) / theme =====
+// prefs.toml: `version`, then one table per page: [general] [navigation] [graphics] [shortcuts] and one per
+// module page. Unknown top-level tables and unknown keys inside the known tables are kept on save.
+pub const PREFS_VERSION: u32 = 1;
+pub const RESERVED_TABLES: [&str; 5] = ["version", "general", "navigation", "graphics", "shortcuts"];
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Prefs { pub version: u32, pub general: GeneralPrefs, pub navigation: NavPrefs, pub graphics: GraphicsPrefs,
+                   pub shortcuts: BTreeMap<String, String>,            // shortcuts.toml shape, laid over that file
+                   #[serde(flatten)] pub modules: BTreeMap<String, toml::Value>, /* + the raw table read */ }
+impl Prefs {
+    pub fn from_toml(text: &str) -> Result<Prefs, PrefsError>;      // migrates; a damaged table -> its defaults
+    pub fn to_toml(&self) -> Result<String, PrefsError>;
+    pub fn load(path: &Path) -> Result<Prefs, PrefsError>;           // missing file -> defaults
+    pub fn load_or_default(path: &Path) -> Prefs;                    // damaged file moved to prefs.toml.bad
+    pub fn save(&self, path: &Path) -> Result<(), PrefsError>;       // temp file + rename
+    pub fn module(&self, id: &str) -> Option<&toml::Table>;
+    pub fn module_mut(&mut self, id: &str) -> &mut toml::Table;
+    pub fn module_effective(&self, page: &PrefsPageDef) -> toml::Table; // defaults overlaid with stored
+    pub fn shortcut_overrides(&self, base: &ShortcutOverrides) -> ShortcutOverrides;
+}
+pub struct GeneralPrefs { pub theme: Theme, pub default_length_unit: amg_core::units::LengthUnit,
+                          pub preview_debounce_ms: u32, pub autosave_s: u32 }
+pub struct NavPrefs { pub preset: NavPreset, pub custom: Vec<NavDrag>, pub orbit_about_cursor: bool,
+                      pub zoom_to_cursor: bool, pub reverse_wheel_zoom: bool }   // fn bindings(&self) -> NavBindings
+pub struct NavDrag { pub button: NavButton, pub mods: NavMods, pub action: NavAction }
+pub struct GraphicsPrefs { pub display_quality: DisplayQuality, pub backend: GpuBackendPref, pub msaa: u32 }
+pub enum GpuBackendPref { Auto, Dx12, Vulkan, Warp }                 // fn env_value(self) -> Option<&'static str>
+#[derive(Debug, thiserror::Error)] pub enum PrefsError { Io { path: PathBuf, source: std::io::Error },
+                                                         Parse(toml::de::Error), Serialize(toml::ser::Error) }
+pub fn default_prefs_path() -> Option<PathBuf>;                       // %APPDATA%\Amalgam\prefs.toml
+
+// Module pages: `Registrar::prefs_page(PrefsPageDef)`. The page owns the top-level table `id`.
+#[derive(Clone, Copy, Debug)]
+pub struct PrefsPageDef { pub id: &'static str, pub title: &'static str, pub order: i32,
+                          pub defaults: fn() -> toml::Table,
+                          pub ui: fn(&mut egui::Ui, &mut toml::Table),      // over a working copy
+                          pub apply: Option<fn(&toml::Table, &mut PrefsApplyCx<'_>)> } // start-up, Apply, OK
+pub struct PrefsApplyCx<'a> { /* scene + jobs */ }
+impl PrefsApplyCx<'_> { pub fn set_display_quality(&mut self, key: &'static str, q: Option<DisplayQuality>);
+                        pub fn display_quality(&self) -> DisplayQuality; }
+pub fn table_str<'a>(t: &'a toml::Table, key: &str) -> Option<&'a str>;
+impl UiRegistry { pub fn prefs_pages(&self) -> Vec<PrefsPageDef>; }   // by order, then id
+
+// The dialog and the app side.
+pub enum PrefsPage { General, Navigation, Shortcuts, Graphics, Module(&'static str) }
+pub struct PrefsDialog { /* page, working copy, module tables, shortcut editor */ }
+impl PrefsDialog { pub fn page(&self) -> PrefsPage; pub fn set_page(&mut self, p: PrefsPage); pub fn draft(&self) -> Prefs;
+                   pub fn draft_mut(&mut self) -> &mut Prefs; pub fn module_mut(&mut self, id: &str) -> Option<&mut toml::Table>;
+                   pub fn set_shortcut_filter(&mut self, f: &str); pub fn capturing(&self) -> Option<CmdId>;
+                   pub fn pending_conflict(&self) -> Option<(CmdId, String, CmdId)>; }
+impl AmalgamApp { pub fn with_prefs(cfg: AppConfig, prefs: Prefs) -> AmalgamApp; pub fn prefs(&self) -> &Prefs;
+                  pub fn set_prefs(&mut self, p: Prefs);           // applies live (not backend / MSAA)
+                  pub fn save_prefs(&self) -> Result<(), PrefsError>; pub fn set_prefs_path(&mut self, p: Option<PathBuf>);
+                  pub fn prefs_path(&self) -> Option<&Path>; pub fn open_preferences(&mut self);
+                  pub fn preferences(&self) -> Option<&PrefsDialog>; pub fn preferences_mut(&mut self) -> Option<&mut PrefsDialog>;
+                  pub fn file_shortcut_overrides(&self) -> &ShortcutOverrides; }
+impl AppCx<'_> { pub fn open_preferences(&mut self); }
+// Scene (additive): BodyTessellator::quality_key(&self) -> Option<&'static str> { None };
+// SceneAdapter::{quality, set_quality_override(key, Option<DisplayQuality>, &JobSystem), quality_overrides}.
+// DisplayQuality derives Serialize/Deserialize. ShortcutOverrides::{entries, get, overlaid}.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)] pub enum Theme { Light, Dark, System }
 #[derive(Clone, Debug)]
 pub struct ThemeTokens { pub accent: egui::Color32, pub hover: egui::Color32, pub selected: egui::Color32,
@@ -947,7 +1003,7 @@ All lane D. Phases are proposals (roadmap not edited here; see the Refinement lo
 | UI-14 | Constraint & dimension UX: 12 constraint tools, smart sketch dimension (linear/aligned/angular/radial/diameter by pick), glyph rendering with hover-related highlight and delete, inline dimension editing (`ExprInput` at label), label drag (needs R5/R6), over-constraint "create as driven?" flow, fix/unfix | UI-09 | P0 | Done (app check pending owner; R6 label-drag recompute leftover) | 1. Kittest: dimensioning a fully constrained rectangle's side offers "driven" and creates a driven dimension on Yes. 2. Double-click a dimension → typing `w/2` (with user param `w`) sets the expression, the sketch re-solves, and DOF is unchanged. 3. Each constraint tool applies to a valid selection and refuses invalid kinds with a status hint. 4. Glyph hover highlights exactly the constrained entities. |
 | UI-16 | Sketch modify tools: trim, extend, break, fillet, chamfer, offset, mirror, rect/circ pattern, move/copy/rotate/scale; **sketch tutorial acceptance script** | UI-13, UI-14, SK-07, SK-16, SK-17, SK-18 | P0 | Done (by-hand tutorial check pending owner) | 1. One kittest per tool matching the S03 edit op's fixture outcome. 2. The scripted "Fusion sketch basics" scenario passes: a bracket profile with outer rectangle, filleted corners, two concentric hole pairs, a slot, mirror about a centreline and dimensions driven by 3 user parameters reaches **DOF 0**, with all entities `Full`, 6 profiles (plate with holes, 4 hole discs, slot; SK-06 makes each inner loop its own profile) and the expected areas within 1e-9 relative. Changing a parameter keeps DOF 0. ≤ 60 scripted UI actions; script in `crates/amg-ui/tests/sketch_tutorial.rs`. |
 | UI-17 | Project / include / intersect tool: pick edges, faces or bodies → `ProjectionLink`s, locked projected entities in the "locked" colour, refresh on upstream edits | UI-09, SK-09 | P0 | Done | 1. Kittest: project the edges of an extruded box face into a sketch, dimension to them, edit the extrude → the projected edges and dependent geometry move. 2. Projected entities cannot be dragged. |
-| UI-11 | Preferences: `prefs.toml` (versioned, unknown keys kept), pages (general, navigation presets SolidWorks/Blender/custom, shortcuts editor with conflicts, graphics), module pages | UI-02, UI-03 | P1 | Todo | 1. Every preference round-trips through `prefs.toml`, and an unknown module key survives a save. 2. Switching to the Blender preset makes middle-drag orbit and Shift+middle pan (kittest on camera deltas). 3. Assigning an in-use shortcut shows the conflict and keeps the old binding until confirmed. |
+| UI-11 | Preferences: `prefs.toml` (versioned, unknown keys kept), pages (general, navigation presets SolidWorks/Blender/custom, shortcuts editor with conflicts, graphics), module pages | UI-02, UI-03 | P1 | Review | 1. Every preference round-trips through `prefs.toml`, and an unknown module key survives a save. 2. Switching to the Blender preset makes middle-drag orbit and Shift+middle pan (kittest on camera deltas). 3. Assigning an in-use shortcut shows the conflict and keeps the old binding until confirmed. |
 | UI-18 | Advanced sketch tools: spline (fit/control), conic, text, insert DXF/SVG, canvas image, intersection curve, project to surface | UI-13, SK-08, SK-10, SK-11 | P1 | Review (Canvas waits for IO-10, Project to Surface for S03; visual check pending owner) | 1. One kittest per tool on the S03 fixtures. 2. A text block "AgB" creates 3 outer + 4 hole profiles. 3. DXF insert of a sample file shows the expected entity count. |
 | UI-24 | Descriptive command icons (owner 2026-11-29): replace the generic and repeated icons with custom ones, one per command, that show what the button does (Fusion-style pictograms: the operation's result on a small sample shape), same style, both themes; register through UI-23's `Registrar::icon` | UI-23 | P1 | Done | 1. No two commands in any toolbar, menu or context menu share an icon; a test over the registry fails on duplicates and on commands without their own icon. 2. Each icon reads at 16, 24 and 32 px in both themes (owner visual check). 3. Hover text keeps the command name. |
 | UI-25 | Hit-target size (a11y, owner 2026-11-29): every clickable target (buttons, toggles, combo boxes, tree rows, eye icons, tabs) is at least 24 px tall at 100 % scale (WCAG 2.2 target size, minimum), through the shared theme (`spacing.interact_size`, button padding) rather than per-call fixes | UI-02 | P1 | Done | 1. A UI test walks every panel, toolbar, dialog and the browser at 100 % scale and finds no clickable widget smaller than 24 × 24 px. 2. Layouts do not clip at 1280 × 720. |
@@ -3045,6 +3101,124 @@ loaded machine):*
   use the shared spinner but not `DialogFrame::busy`. Each owning lane can opt in with one
   builder call.
 
+### 2026-12-02 - UI-11 preferences (lane D; status Review)
+
+*Landed in `amg-ui`:*
+- **`prefs`** (new public module): `Prefs` (`version` + `[general]` `[navigation]` `[graphics]`
+  `[shortcuts]` + one table per module page), `GeneralPrefs` (theme, length unit of new designs,
+  preview debounce ms, autosave = recovery snapshot interval s), `NavPrefs` (preset, custom drag
+  table `Vec<NavDrag>`, orbit / zoom about the cursor, reversed wheel; `bindings()`),
+  `GraphicsPrefs` (display quality, `GpuBackendPref` Auto/DX12/Vulkan/WARP, MSAA 1/4),
+  `PrefsError`, `PREFS_VERSION` = 1, `RESERVED_TABLES`, `default_prefs_path`
+  (`%APPDATA%\Amalgam\prefs.toml`). `from_toml` migrates (version 0 = no `version` key), keeps
+  the raw table and deserialises each table on its own (a damaged table falls back to its
+  defaults, the rest is used); `to_toml` writes the known values over the raw table, so unknown
+  keys inside known tables and unknown top-level tables survive; a newer file keeps its version.
+  `load` (missing file = defaults), `load_or_default` (a damaged file is moved to
+  `prefs.toml.bad`), `save` (temp file + rename).
+- **Module-page API:** `Registrar::prefs_page(PrefsPageDef { id, title, order, defaults, ui,
+  apply })`, `UiRegistry::prefs_pages`. The page owns the table `id`; `ui` edits a working copy
+  (`Prefs::module_effective`: defaults overlaid with the stored values, unknown keys kept);
+  `apply(&table, &mut PrefsApplyCx)` runs at start-up, Apply and OK.
+  `PrefsApplyCx::set_display_quality(key, Option<DisplayQuality>)`. Ids clash like other
+  registrations (debug panic, release log); framework table names are refused.
+- **Dialog** (`prefs::dialog`, an `egui::Modal` of fixed size: 150 pt page list + 560 x 400 pt
+  page): page list (General, Navigation, Shortcuts, Graphics, then module pages), the page,
+  Restore Defaults (shown page only) / Apply / OK / Cancel; Esc cancels. File > Preferences…
+  and `Ctrl+,` (`app.preferences`, own pictogram `cmd-app-preferences`, search keywords
+  "settings", "options"). App shortcuts and tool keys are off while it is open.
+  - General: theme, units of new designs, preview delay, recovery snapshot interval (the shared
+    `NumberField`).
+  - Navigation: preset combo; the preset's table as text; Custom shows an editable table
+    (button, Shift/Ctrl/Alt, action, Remove, Add binding; duplicate rows warned) seeded from the
+    preset shown before; orbit about the cursor, zoom to the cursor, reversed wheel.
+  - Shortcuts (`prefs::shortcuts`): filter, every command with its bindings, Change… / Clear /
+    Reset per row (accessible labels "Change shortcut: <label>" …), the conflict count of the
+    current map. Change… captures the next key (Esc cancels the capture); the command keeps the
+    scope of its default binding. A key that another command uses in that scope is held as a
+    conflict ("S is already assigned to “Search commands”. Reassign it to “Clear selection”?",
+    Reassign / Keep current): nothing changes until Reassign, which gives the key to the new
+    command and leaves the old owner its other bindings (or unbinds it).
+  - Graphics: display quality (live), backend and anti-aliasing under "Applies after a restart"
+    with a restart note when they differ from the running values.
+- **App:** `AmalgamApp::{with_prefs, prefs, set_prefs, save_prefs, set_prefs_path, prefs_path,
+  open_preferences, preferences, preferences_mut, file_shortcut_overrides}`,
+  `AppCx::open_preferences`. `set_prefs` applies theme, navigation of every open document,
+  preview debounce, shortcuts (`[shortcuts]` laid over `shortcuts.toml`), display quality
+  (`SceneAdapter::change_quality`, jobs), the recovery interval of documents opened afterwards,
+  and every module page's `apply`. New documents get the navigation, the debounce and the
+  preferred unit (`SetDesignMeta`, history cleared, not dirty). `set_scene_backend` keeps the
+  quality and its overrides; `set_nav_preset` keeps the other navigation preferences.
+- **Scene (additive):** `BodyTessellator::quality_key` (default `None`),
+  `SceneAdapter::{quality, set_quality_override, quality_overrides}`; only bodies whose effective
+  quality changes are tessellated again. `DisplayQuality` is serde.
+- **`amg-ui::implicit` (lane C, minimal):** new file `implicit/prefs.rs` with the "Implicit" page
+  (`[implicit] display_quality = "graphics" | "preview" | "normal" | "fine"`, default follows
+  Graphics); `implicit.rs` registers it and `ImplicitTessellator::quality_key` = `"implicit"`.
+  This resolves IMP-13 leftover (1) (the display quality was fixed at Normal).
+- **`amg-app`:** reads `prefs.toml` before the GPU opens: backend (`AMG_WGPU_BACKEND` still
+  wins), MSAA (`RendererConfig::msaa_samples`), the recovery snapshot interval; builds the app
+  with `AmalgamApp::with_prefs` and `set_prefs_path`. `--theme` is now optional and wins for the
+  session.
+
+*Evidence (`tests/prefs.rs`, 7 tests; `prefs::tests`, 7 unit tests; test profile):*
+1. `dw1_every_preference_round_trips_through_prefs_toml_and_unknown_keys_survive`: a file with
+   `[general] from_a_newer_build`, `[unloaded_module]` (nested table) and an unknown key in
+   `[implicit]`; the theme changed through its combo box, every other value in the working copy,
+   OK. The file reads back equal for every table, the unknown keys are there, and the running
+   app has the theme, navigator bindings, scene quality and implicit override, the
+   `Ctrl+Shift+K` binding, the recovery interval and the preview debounce; a new document is in
+   inches with no undo step and not dirty; a fresh app from the file is configured the same.
+   Unit tests: `every_preference_round_trips_through_the_text` (stable text),
+   `unknown_keys_survive_a_save`, `versions_migrate_and_newer_files_keep_their_version`,
+   `a_damaged_table_falls_back_to_its_defaults_only`,
+   `files_round_trip_and_damaged_files_move_aside`.
+2. `dw2_blender_preset_makes_middle_drag_orbit_and_shift_middle_pan`: under Fusion a plain middle
+   drag pans; Navigation page, preset combo → Blender (the page shows "Pan: Shift+Middle drag"),
+   OK (saved). Then a middle drag orbits (target fixed, distance kept, view turned 0.355 rad),
+   Shift+middle pans (target moved 21.5 mm, eye − target unchanged), Ctrl+middle zooms.
+3. `dw3_an_in_use_shortcut_shows_the_conflict_and_keeps_the_old_binding_until_confirmed`:
+   Change… on "Clear selection", press `S`: the conflict naming "Search commands" is shown, the
+   working copy and the app map are unchanged and search did not open; Keep current drops it;
+   again + Reassign → working copy `select.clear = "S"`, `app.search = ""`, app unchanged until
+   OK; after OK `S` resolves to Clear selection, search has no binding, no conflicts. A free
+   chord (`Ctrl+Shift+F`) is assigned at once, Esc during capture cancels only the capture,
+   Reset goes back to the default.
+- Module page: `the_implicit_module_page_sets_the_display_quality` (page registered, combo →
+  "Fine (slow)", Apply → override + `[implicit]`, Restore Defaults + OK → follows Graphics again,
+  a new scene backend keeps the override); `a_quality_override_remeshes_implicit_bodies_in_jobs`
+  (torus 15/4 mm: 169 024 → 680 704 triangles at Fine; the call takes 29–43 µs on the UI thread,
+  the mesh runs as a job; equal overrides and Graphics changes do not re-mesh overridden bodies).
+- `cancel_esc_and_restore_defaults`, `preferences_command_menu_shortcut_and_search`.
+- **Busy feedback (UI-29):** nothing new runs long on the UI thread. Measured: OK = apply + write
+  `prefs.toml` + 4 frames, 9.2 ms in total; the file save alone (folder, temp file, rename)
+  4.3 ms (`files_round_trip_and_damaged_files_move_aside`), far below the 100 ms busy
+  threshold, so it stays on the UI thread; a quality change only
+  queues jobs (29–43 µs) and the re-mesh shows the existing status-bar activity indicator.
+- Existing tests pass unchanged (`cargo nextest run -p amg-ui --features testing`); the
+  hit-target and busy audits now also walk the dialog through `app.preferences`.
+
+*Deviations:*
+- `Prefs` is grouped into one table per page instead of the flat draft struct of §Interfaces;
+  `snap_length_mm` / `snap_angle_rad` are not preferences yet (the snap and nudge steps stay
+  1 display unit / 5°, UI-06 / UI-15), and `default_units` is the length unit only
+  (`UnitPrefs` has nothing else).
+- `PrefsPageDef::ui` takes `&mut toml::Table` (not `toml::Value`) and gained `order`, `defaults`
+  and `apply`.
+- "Invert" on the Navigation page is the reversed wheel; RND-11's controller has no inverted
+  orbit / pan.
+- The dialog is a `Modal` (the shell is not usable while it is open), like Fusion's.
+- `cargo fmt --all --check` fails here with "The filename or extension is too long (os error
+  206)" (as in UI-29); `cargo fmt -p <crate> --check` is clean for every workspace crate.
+
+*Leftovers:*
+- Owner check in `cargo app`: the dialog's look, `Ctrl+,`, a backend / MSAA change after a
+  restart (headless tests only).
+- Search recency is still not persisted (UI-02 leftover). The Manufacture settings
+  (`am/settings.rs`), the IO dialog memory (`io-prefs.json`) and the view prefs
+  (`view-prefs.json`) can move into module pages (each owning lane, `Registrar::prefs_page`).
+- Snap / nudge steps and display precision as preferences (UI-06 / UI-15 leftovers).
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -3829,3 +4003,16 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
 - Domain module `amg_ui::implicit` (lane C) registers the doc layer `implicit.raymarch`, and its
   tessellator returns an empty mesh at `DisplayQuality::Preview` while the ray march is live, so
   dialog previews of implicit bodies are ray-marched instead of meshed.
+
+### 2026-12-02: UI-11 (lane D) - preferences; one minimal change in `amg-ui::implicit` (lane C)
+- Additive framework API: `Registrar::prefs_page`, `UiRegistry::prefs_pages`, `amg_ui::prefs`
+  (see §Interfaces), `AppCx::open_preferences`, `AmalgamApp::{with_prefs, prefs, set_prefs, …}`,
+  `BodyTessellator::quality_key` (default `None`), `SceneAdapter::{quality,
+  set_quality_override, quality_overrides}`, serde on `DisplayQuality`,
+  `ShortcutOverrides::{entries, get, overlaid}`. `AppConfig` is unchanged.
+- `amg_ui::implicit` (lane C): new file `implicit/prefs.rs` (the "Implicit" page);
+  `implicit.rs` gains `pub mod prefs;`, one `r.prefs_page(prefs::PAGE)` line in `register` and
+  `ImplicitTessellator::quality_key` → `Some("implicit")`. No behaviour change until the user
+  picks a quality (the default follows the Graphics page, Normal).
+- `amg-app`: `--theme` is optional; `prefs.toml` is read at start-up (backend, MSAA, recovery
+  interval).

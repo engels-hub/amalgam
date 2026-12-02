@@ -814,7 +814,7 @@ impl AmalgamApp {
     /// Key and text events of this frame → the active tool, then Esc / Enter. Runs before
     /// the shortcut map; consumed key presses are removed from the frame's input.
     pub(crate) fn route_keys(&mut self, ctx: &egui::Context) {
-        if self.search.is_open() || ctx.egui_wants_keyboard_input() {
+        if self.search.is_open() || self.prefs_dialog.is_some() || ctx.egui_wants_keyboard_input() {
             return;
         }
         let events = ctx.input(key_events);

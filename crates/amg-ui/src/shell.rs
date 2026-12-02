@@ -74,6 +74,7 @@ pub(crate) fn draw(app: &mut AmalgamApp, ui: &mut egui::Ui) {
     job_panel(app, ui.ctx());
     toasts(app, ui.ctx());
     app.draw_file_dialogs(ui.ctx());
+    app.draw_preferences(ui.ctx());
 }
 
 /// The text of the device-lost banner (saving needs no GPU, so nothing is disabled).
@@ -136,7 +137,8 @@ fn search_popup(app: &mut AmalgamApp, ctx: &egui::Context) {
 /// Skipped while the search popup is open (it owns the keys). While a text field has focus only
 /// Ctrl/Alt chords fire, and never the ones a text field edits with.
 fn shortcuts(app: &mut AmalgamApp, ctx: &egui::Context) {
-    if app.search.is_open() {
+    // The Preferences dialog owns the keys (its shortcut editor captures them; UI-11).
+    if app.search.is_open() || app.prefs_dialog.is_some() {
         return;
     }
     let sketch = app.docs[app.active].contexts.contains(&SKETCH_CONTEXT);
