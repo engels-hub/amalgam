@@ -355,6 +355,7 @@ command_icons! {
         CONSTRUCT_AXIS = "construct-axis",
         CONSTRUCT_PLANE = "construct-plane",
         CONSTRUCT_POINT = "construct-point",
+        IMPLICIT_PRIMITIVE = "implicit-primitive",
         SOLID_ALIGN = "solid-align",
         SOLID_BOUNDARY_FILL = "solid-boundary-fill",
         SOLID_BOX = "solid-box",

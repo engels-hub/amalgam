@@ -325,6 +325,8 @@ fn placements(
 ///
 /// - A solid body is tessellated in component space with its [`ExportRefinement`] (BREP-08,
 ///   welded: a closed solid gives a closed mesh) through the tessellation cache.
+/// - An implicit body is meshed by [`mesh_for_export`](crate::implicit::mesh_for_export)
+///   (cached; quality from its refinement, Medium when none is set; IMP-13).
 /// - An imported body no feature changed is exported as its object-space mesh with the import
 ///   transform on the root, so a re-export reproduces the file's objects and build transforms.
 /// - Materials: with `prep.filaments` the filament table and `body_filament`; otherwise the
@@ -337,7 +339,8 @@ fn placements(
 /// [`ImportPrepError::NeedsTessellation`] for solid bodies without a refinement,
 /// [`ImportPrepError::Tessellation`] when the kernel fails (or this build has none),
 /// [`ImportPrepError::NoFaces`] for a solid body with nothing to mesh,
-/// [`ImportPrepError::UnsupportedBody`] for implicit/form bodies,
+/// [`ImportPrepError::UnsupportedBody`] for form bodies, [`ImportPrepError::Feature`] when an
+/// implicit body cannot be meshed,
 /// [`ImportPrepError::EmptySelection`], or a cancellation.
 pub fn scene_from_document(
     design: &Design,
@@ -367,7 +370,23 @@ pub fn scene_from_document_with_report(
         let mesh = match &body.geom {
             BodyGeom::Mesh(m) => Some(Arc::clone(m)),
             BodyGeom::Solid(_) => None,
-            BodyGeom::Implicit(_) | BodyGeom::Form(_) => {
+            // IMP-13: implicit bodies export their cached dual-contouring mesh, at the
+            // quality matching the body's refinement (Medium when none is set).
+            BodyGeom::Implicit(g) => {
+                let refinement = prep
+                    .per_body_refinement
+                    .get(&id)
+                    .copied()
+                    .or(prep.refinement)
+                    .unwrap_or_default();
+                let q = crate::implicit::ExportQuality::from_surface_deviation(
+                    refinement.surface_deviation_mm(),
+                );
+                let m = crate::implicit::mesh_for_export(g, q, ctx)
+                    .map_err(amg_doc::FeatureError::from)?;
+                Some(m)
+            }
+            BodyGeom::Form(_) => {
                 return Err(ImportPrepError::UnsupportedBody(id));
             }
         };
