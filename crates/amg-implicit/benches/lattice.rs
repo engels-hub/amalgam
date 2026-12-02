@@ -1,6 +1,8 @@
 //! IMP-06 budget (S08 Performance targets): R2 "lattice-bracket" full pipeline to a watertight
 //! mesh < 30 s (rounded box 100 × 60 × 40 mm, gyroid sheet 8 mm cell, 0.8 mm wall, 1.5 mm
 //! skin, meshed at 0.2 mm), CPU sampling, raw extraction (`budget/implicit-r2-lattice-h0.2`).
+//! IMP-17: the same with the default options, decimation on
+//! (`budget/implicit-r2-lattice-h0.2-default`, < 2× the raw case).
 //! Also timed: the sampling step alone and lattice evaluation throughput per kind.
 //! Run with `cargo bench -p amg-implicit --bench lattice`.
 
@@ -65,6 +67,13 @@ fn bench(c: &mut Criterion) {
     grp.measurement_time(Duration::from_secs(60));
     grp.bench_function("implicit-r2-lattice-h0.2", |b| {
         b.iter(|| to_mesh(black_box(&r2), &raw, None, &ctx).expect("mesh"))
+    });
+    let default = MeshOpts {
+        backend: Backend::Cpu,
+        ..MeshOpts::new(0.2)
+    };
+    grp.bench_function("implicit-r2-lattice-h0.2-default", |b| {
+        b.iter(|| to_mesh(black_box(&r2), &default, None, &ctx).expect("mesh"))
     });
     let bounds = r2.bounds();
     let req = SampleRequest {

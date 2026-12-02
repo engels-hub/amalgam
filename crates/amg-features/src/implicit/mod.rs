@@ -57,7 +57,7 @@ pub use base::{emit, emit_created, input_graph};
 pub use combine::{ImplicitCombineFeature, MAX_IMPLICIT_TOOLS};
 pub use error::ImplicitFeatureError;
 pub use export::{
-    ExportQuality, MeshCache, MeshCacheStats, MeshPurpose, SHARED_BUDGET, cached_mesh, has_lattice,
+    ExportQuality, MeshCache, MeshCacheStats, MeshPurpose, SHARED_BUDGET, cached_mesh,
     mesh_for_export,
 };
 pub use faces::{

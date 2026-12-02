@@ -5,8 +5,8 @@
 //! ([`amg_implicit::to_mesh`], CPU sampling): closed, oriented and manifold.
 //!
 //! - [`mesh_for_export`]: the export mesh at an [`ExportQuality`] (cell 0.4 / 0.2 / 0.1 mm),
-//!   decimated to half a cell (the IMP-04 default); lattices are meshed raw (IMP-15, until
-//!   IMP-17 makes decimation usable on lattice meshes).
+//!   decimated to half a cell (the IMP-04 default; lattices too since IMP-17 made the
+//!   decimation chunked, parallel and bounded by the level set).
 //! - [`cached_mesh`]: any cell size and [`MeshPurpose`]; the display uses the raw mesh (no
 //!   decimation, which is ~10× the extraction, IMP-04 log).
 //!
@@ -78,26 +78,6 @@ impl MeshPurpose {
         }
         o
     }
-
-    /// The mesher options of this purpose for `g` at `cell` mm: [`MeshPurpose::opts`], except
-    /// that graphs with a lattice are meshed raw for export too (IMP-15): MESH-07 decimation
-    /// costs ~13× the extraction on lattice meshes and its acceptance test rejects the result
-    /// (IMP-06 log), until IMP-17 makes it usable on lattices.
-    pub fn opts_for(self, g: &SdfGraph, cell: f64) -> MeshOpts {
-        let mut o = self.opts(cell);
-        if has_lattice(g) {
-            o.decimate_tolerance = None;
-        }
-        o
-    }
-}
-
-/// Whether `g` holds a lattice node (meshed without decimation, see
-/// [`MeshPurpose::opts_for`]).
-pub fn has_lattice(g: &SdfGraph) -> bool {
-    g.nodes()
-        .iter()
-        .any(|n| matches!(n, amg_implicit::Node::Lattice(_)))
 }
 
 /// The mesh other crates use for an implicit body (export, AM, mesh-only features), at the
@@ -264,7 +244,7 @@ impl MeshCache {
         let mesh = if g.bounds().is_empty() {
             IndexedMesh::default()
         } else {
-            to_mesh(g, &purpose.opts_for(g, cell), None, ctx)?.0
+            to_mesh(g, &purpose.opts(cell), None, ctx)?.0
         };
         let mesh = Arc::new(mesh);
         self.insert((g.hash(), cell.to_bits(), purpose), &mesh);

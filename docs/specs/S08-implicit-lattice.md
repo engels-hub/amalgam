@@ -330,6 +330,12 @@ pub fn to_mesh(g: &SdfGraph, opts: &MeshOpts, gpu: Option<&GpuEvaluator>, ctx: &
 //   `faces_before_decimation`, `decimated_to: Option<f64>` (accepted tolerance; None = raw
 //   kept) and `flipped_faces` (pinch repair, see the IMP-04 log).
 // - `meshing::SECANT_STEPS` (2): regula-falsi steps per edge crossing on the f64 tape.
+// IMP-17 (additive): decimation is MESH-07 `decimate_chunked` in chunks of
+// `meshing::DECIMATE_CHUNK_CELLS` (32) cells with a level-set `CollapseFilter`: the field stays
+// within `meshing::DECIMATE_POINT_FRACTION` (0.5) × tolerance at each collapse's moved vertex,
+// edge midpoints and face centroids, inside the bounds; faces still intersecting are kept; no
+// intersecting pair is added. `MeshReport` adds `decimation_reverted_chunks` and
+// `decimation_seconds`.
 
 // ───────────── amg_implicit::lattice (IMP-06, IMP-09, IMP-14) ─────────────
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -598,7 +604,7 @@ pub fn mesh_for_export(g: &Arc<SdfGraph>, q: ExportQuality, ctx: &JobCtx) -> Res
 //   pub fn resolve_faces(ctx, &[TopoRef], field) -> Result<Vec<FacePick>, FeatureError>;  pub struct FacePick { body, group }
 //   pub fn sub_mesh(&IndexedMesh, &[FaceGroupId]) -> Result<IndexedMesh, ImplicitFeatureError>;
 //   pub fn tessellate_grouped(&amg_brep::Shape, &JobCtx) -> Result<IndexedMesh, FeatureError>;  pub fn clear_prepared_bodies();
-//   pub fn has_lattice(&SdfGraph) -> bool;   // lattices are meshed raw by MeshPurpose::opts_for and implicit.to_mesh
+//   (`has_lattice` and `MeshPurpose::opts_for`, the IMP-15 "mesh lattices raw" rule, were removed by IMP-17.)
 //   pub fn cell_pictogram(&LatticeCellParam) -> Vec<u8>; pub fn mode_pictogram(TpmsMode) -> Vec<u8>;   // 24 px SVG
 //   pub const LATTICE_KIND: &str; pub fn cell_option_ids() -> Vec<(&str, &str, LatticeCellParam)>;
 #[derive(Debug, thiserror::Error)]
@@ -653,7 +659,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 | IMP-14 | Stochastic (Voronoi foam) lattice: jittered-grid seeds, own Bowyer–Watson 3D Delaunay (`robust` predicates), Voronoi edges → `BeamGraph::stochastic`, `LatticeCellParam::Stochastic` | IMP-06, IMP-15 | P2 | Todo | Delaunay of 10 k jittered seeds passes the empty-circumsphere check with exact predicates. Same seed gives a bit-identical beam graph. Mean beam length within ±15 % of the target cell size. A 100 mm part at 5 mm mean cell builds its beam graph in < 5 s. Meshed result watertight and manifold. |
 | IMP-09 | Conformal lattices: `UvwMap` (cylindrical, spherical, sweep along a curve), strut instancing in UVW → `BeamGraph`, TPMS through the map | IMP-06, IMP-15 | P2 | Todo | A cylindrical strut lattice in a tube (r 20–30 mm, 100 mm long, 24 cells around) closes across the seam (shared nodes within 1e-6 mm, no duplicate beams). Measured cell size within ±10 % of target across the wall. A conformal TPMS in the tube is watertight and within the IMP-06 thickness tolerance. Beam graph exports through IO-18 when present. |
 | IMP-10 | Automated modeling: connect selected faces with generated shapes that avoid obstacle bodies (approach per QUESTIONS #62: implicit tube heuristic first, small topology-optimisation mode later via S14) | IMP-08 | P2 | Todo | On 3 reference cases (2–4 connect faces, 1–2 obstacles): the result touches every connect face (gap ≤ 0.01 mm), keeps the clearance to obstacles (≥ set value − 1 cell), is watertight, and finishes in < 10 s. Approach (owner, QUESTIONS #62): the implicit heuristic (smooth-union tubes between connect faces, obstacles subtracted with a clearance offset, smoothed) ships first; a small topology-optimisation mode (S14 GEN, connect faces as preserves, obstacles as keep-outs, minutes per run) is added later as an option, as a new WP once S13/S14 exist. |
-| IMP-17 | Fast decimation for lattice meshes (IMP-06 follow-up): chunked parallel MESH-07 decimation (MESH-10 pattern) or a cheaper first pass inside `to_mesh`, so default options are usable on lattices | IMP-04, IMP-06, MESH-07 | P1 | Todo | R2 lattice bracket at 0.2 mm with default `to_mesh` options (decimation on) completes in < 2× the raw mesh time and actually reduces the triangle count by ≥ 30 % within the default tolerance; output stays watertight and manifold; result identical across thread counts. |
+| IMP-17 | Fast decimation for lattice meshes (IMP-06 follow-up): chunked parallel MESH-07 decimation (MESH-10 pattern) or a cheaper first pass inside `to_mesh`, so default options are usable on lattices | IMP-04, IMP-06, MESH-07 | P1 | Review | R2 lattice bracket at 0.2 mm with default `to_mesh` options (decimation on) completes in < 2× the raw mesh time and actually reduces the triangle count by ≥ 30 % within the default tolerance; output stays watertight and manifold; result identical across thread counts. |
 
 ## Testing
 - **Analytic:** primitive SDFs, booleans, smooth booleans, TPMS formulas and their volume fractions
@@ -1801,8 +1807,120 @@ None yet (the spec has not reached `Ready`). IMP-05 (2026-12-02) changed `amg-re
   only (the preview ray-march samples the CPU tape). (6) A self-intersection repair for thin
   lattice walls at coarse cells (IMP-04 / MESH-19).
 
+### 2026-12-02 - IMP-17 Fast decimation for lattice meshes (lane C)
+- **Why decimation was rejected on lattices** (measured first, `measure_single_piece_mesh07_on_r2`,
+  quarter-scale R2, raw 216 376 triangles, 0 intersecting pairs, raw extraction 0.25 s):
+  single-piece MESH-07 `MaxError(t)` reduced 93–96 % and stayed watertight at every
+  tolerance, but failed both other acceptance checks of IMP-04. (1) **Deviation:** MESH-07's
+  bound is an area-weighted RMS per collapse and accumulates; on the 0.8 mm (4-cell) gyroid
+  walls single vertices ended up far off: at t = 0.1 mm the worst vertex was 0.496 mm off
+  (5 t), midpoints 0.315, centroids 0.221, 5.5 % of the tested points over t; at t/2 still
+  0.29 %, at t/4 0.004 % of the points over t (the check is a maximum, so every rung of the
+  t, t/2, t/4 ladder failed). (2) **Self-intersections:** 26 / 6 / 6 new intersecting pairs at
+  t, t/2, t/4 (walls folding through each other) against 0 raw. Watertightness and the bounds
+  were never the problem. (3) **Cost:** one piece, single-threaded, 0.49 s per try (2× the
+  raw extraction; 13× over three tries with their checks).
+- **Landed.** `amg-mesh` (additive; S07 Interfaces and Interface changes): `CollapseFilter`
+  (a caller test of every collapse after MESH-07's own rules; it sees the moved vertex and its
+  ring at output positions), `decimate_filtered`, and `decimate_chunked` with
+  `ChunkedDecimateOpts` / `ChunkedDecimateReport` / `CHUNK_MIN_FACES` / `FINAL_PASS_MAX_FACES`
+  in `src/decimate/chunked.rs`: the MESH-10 pattern moved into `amg-mesh`, with direct vertex
+  locks instead of degenerate faces and colour tags (an internal `run` takes extra locks and
+  returns the source vertex of each output vertex and which faces changed; `decimate` is the
+  same code path and bit-identical, all MESH-07 tests and goldens unchanged). Faces go by
+  centroid into cubic chunks, shared vertices are locked, chunks decimate in parallel and are
+  stitched by the locked vertices; a second pass runs on a grid shifted by half a chunk; a
+  final one-piece pass only when the result has ≤ 100 k faces (on R2's 0.77 M faces it took
+  10 s single-threaded and one new pair reverted all of it). After each pass a MESH-19 check:
+  a chunk whose *changed* faces are in an intersecting pair is redone at a quarter of the
+  error, then kept as it was; after a redo only faces whose boxes touch the redone chunks are
+  checked again (same pairs as a full check). So every output pair was an input pair.
+  `FaceCount` / `Ratio` goals hold for the whole run. `amg-implicit::meshing`: step 5 of
+  `to_mesh` is `decimate_chunked` in chunks of `DECIMATE_CHUNK_CELLS` = 32 cells, QEM target
+  `MaxError(t/2)`, with a `LevelSetBound` filter: the moved vertex stays inside the domain and
+  `|f| ≤ DECIMATE_POINT_FRACTION · t` (0.5 t) at the moved vertex, the midpoints of the edges
+  from it and the centroids of its faces (cap points skipped as before). Faces still in an
+  intersecting pair after the relaxation are protected (without that every chunk near a raw
+  pair was reverted: octet struts with 388 raw pairs reduced 14 % instead of 77 %). The
+  deviation bound now holds by construction, so the ladder (t, t/2, t/4, raw, each with
+  MESH-02 + deviation + MESH-19) is gone; the result is kept if MESH-02 says watertight (always
+  in the tests). `MeshReport` adds `decimation_reverted_chunks` and `decimation_seconds`.
+  Half of t at the tested points leaves a margin for the points between them: with the full t
+  the decimated r = 10 sphere was 0.27 mm off for t = 0.25 mm (dense two-sided Hausdorff).
+  `amg-features::implicit`: the IMP-15 special case is removed; `implicit.to_mesh` and
+  `mesh_for_export` decimate lattices like any graph (`has_lattice` and
+  `MeshPurpose::opts_for` deleted; `cached_mesh` uses `MeshPurpose::opts`). Display meshes stay
+  raw (`MeshPurpose::Display`, unchanged).
+- **Evidence** (16-thread dev machine shared with another worker; release unless noted):
+  - Done-when, R2 at 0.2 mm (`budget_r2_default_options_within_twice_the_raw_time`,
+    `AMG_STRICT_TIMING=1`, raw and default back to back in one process): raw **16.75 s**,
+    default options **25.61 s = 1.53×** (decimation 9.20 s; an earlier run under heavier load
+    20.01 → 26.22 s = 1.31×); **13 862 612 → 794 240 triangles (−94.3 %)**; largest `|f|` at
+    vertices, edge midpoints and centroids **0.0984 mm** (tolerance 0.1 mm); closed, manifold,
+    oriented; intersecting pairs 64 (= raw 64, the protected raw pairs); 22 of 1 120 + 1 189
+    chunks kept raw after demotions; 4 threads vs the whole pool bit-identical. Breakdown: first
+    pass 7.6 s (chunk decimation 6.3 s, about half of it the level-set filter: 0.29 µs per graph
+    evaluation, ~13 per collapse; batched evaluation is no faster), second pass 0.9 s.
+    Criterion (`benches/lattice.rs`, 10 samples): `budget/implicit-r2-lattice-h0.2` (raw) **16.50 s** [15.91, 17.12], `budget/implicit-r2-lattice-h0.2-default` **23.18 s** [22.43, 24.07] = **1.41×**.
+  - Quarter-scale R2 (always runs, `r2_quarter_default_options_*`): 216 376 → 14 240 (−93.4 %),
+    deviation 0.056 mm, 0 pairs, watertight; bit-identical for 1, 4 and 16 threads; 0.17 →
+    0.53 s release (3.1×: only 24 chunks for 16 threads; under 0.4 s absolute).
+  - Other lattices (`other_lattices_decimate_with_default_options`): octet struts in a sphere
+    256 548 → 59 660 (−77 %), deviation 0.099 mm, 388 pairs = raw; gyroid network cut by the
+    mesh bounds 94 548 → 8 464 (−91 %), deviation 0.050 mm, inside the bounds (caps kept).
+  - R3 (`budget_r3_lattice_of_a_million_triangle_model`, amg-features, `AMG_STRICT_TIMING=1`):
+    `implicit.to_mesh` now decimates: 6.47 M → **0.90 M triangles**, mesh step 13.8 s, total
+    **19.7 s** (budget 45 s; IMP-15: 10.7 s raw, 89 s with the old MESH-07), watertight, 19
+    intersecting pairs (as before).
+  - `amg-mesh` (`tests/decimate_chunked.rs`, 9 tests): displaced sphere (82 k faces, 2.5 mm
+    chunks, > 50 chunks) watertight, genus 0, volume within 0.5 %, Hausdorff ≤ 0.2 % of the
+    diagonal, identical output and report for 1 / 4 / 13 threads; a 0.02 mm thin shell where
+    unchecked chunked decimation makes 504 crossing pairs gives 0 (47 demotions, still −86 %);
+    existing pairs never multiply; protected faces bit-identical; the filter bounds every
+    collapse (one piece and chunked) although MESH-07's target is 10× looser; an accept-all
+    filter equals `decimate` bit for bit, a reject-all one returns the input; a `FaceCount`
+    goal is hit within 10 %; errors and cancellation. Sphere (20 k faces, 4 mm chunks): one
+    pass 4 692 faces, two passes 3 182, plus the final pass 638, one piece 526.
+  - Bench `mesh_decimate` (criterion, loaded machine): 1.31 M → 100 k one piece 2.89 s,
+    chunked (1 mm chunks, all passes and MESH-19 checks) **0.32 s**; to a 0.01 mm error 2.83 s
+    vs **0.37 s**.
+  - Goldens re-blessed (decimation changed: per-collapse bound and chunks instead of the
+    whole-mesh ladder; each still passes its own volume / Hausdorff / Monte Carlo checks),
+    triangles before → after: `to_mesh_sphere_r10_h05_decimated` 454 → 336 (Hausdorff
+    0.130 mm, limit 0.25), `to_mesh_box20_offset_h05` 22 → 16, `to_mesh_napkin_ring_h04`
+    928 → 672, `to_mesh_smooth_union_h04` 578 → 408, `to_mesh_sphere_clipped_h05` 10 116 → 430
+    (the ladder had rejected every tolerance), `imp08_combine_smooth_union` 2 082 → 1 608
+    (Monte Carlo 0.23 %), `imp08_offset_uniform` 26 460 → 168 (volume 0.32 % off exact),
+    `imp08_offset_graded_x` 23 108 → 128, `imp08_shell_distance_torus` 3 010 → 2 320,
+    `imp08_to_mesh_box_sharp` 26 → 12, and the lattice features (now decimated)
+    `lattice_feature_gyroid_sphere` 89 268 → 22 584, `lattice_feature_octet_box` 142 544 →
+    66 848, `lattice_feature_diamond_open_box` 211 636 → 87 486 (open-face / skin / region
+    checks unchanged).
+  - Busy feedback: no new UI operation; decimation runs inside `to_mesh`, i.e. in the
+    `implicit.to_mesh` recompute job and the export job, with progress (0.85–0.98 of
+    `to_mesh`, per pass) and cancellation (per chunk).
+  - `cargo nextest run -p amg-mesh -p amg-implicit`: 508 passed, 6 skipped; `-p amg-features`:
+    593 passed, 1 skipped; `cargo clippy --workspace --all-targets -- -D warnings`,
+    `cargo clippy --workspace -- -D warnings` and `-p amg-implicit --all-targets --features
+    fidget-bench` clean; `cargo fmt -p <pkg> --check` passes for the three packages.
+- **Deviations.** (1) The decimation change applies to every graph, not only lattices (one
+  algorithm; `decimate_tolerance` now means "the field stays within half of it at the tested
+  points", which kept whole triangles within it in the tests); 13 goldens re-blessed, all with
+  fewer triangles. (2) Faces of raw intersecting pairs are never decimated (the pairs stay as
+  the relaxation left them; the old rule only compared counts). (3) Removed
+  `amg_features::implicit::{has_lattice, MeshPurpose::opts_for}` (added by IMP-15 only for the
+  raw-lattice rule; no other user). (4) The R2 ratio is measured back to back in one process;
+  it varied 1.31–1.53× with the other worker's load.
+- **Leftovers.** (1) MESH-10's robust shell keeps its own copy of the chunked decimation
+  (`amg-features::mesh::shell`); it could call `amg_mesh::decimate_chunked` (and gain the
+  MESH-19 demotion) in a mesh-lane follow-up. (2) Small lattices decimate at 2–3× the raw time
+  (quarter R2 0.53 s vs 0.17 s): few chunks for the threads; a chunk size adapted to the face
+  count would help. (3) The level-set filter is about half the decimation time (CPU tape,
+  ~13 evaluations per collapse). (4) `decimate_chunked` carries no attributes or face groups.
+  (5) Raw intersecting pairs are kept (64 on R2; IMP-04 leftover 2).
+
 ## Interface changes
-None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code. IMP-13 (2026-12-02) changed `amg-features::io::export` (recorded in S12) and the `amg-ui` framework (module line, one pictogram; recorded in S11). IMP-16 (2026-12-02) changed no other lane's code (additive `amg-implicit` API only; `ImplicitError` gains a `FieldExpr` variant, which `amg_features::implicit`'s `From<ImplicitFeatureError>` maps to `FeatureError::Kernel` until IMP-08 / IMP-15 map it to an input error). IMP-08 (2026-12-02) maps it to `FeatureError::InvalidValue { field: "expression" }` and changed the `amg-ui` framework additively: five `FEATURE_SET` entries in `crates/amg-ui/src/icons.rs` (`IMPLICIT_COMBINE`, `IMPLICIT_FROM_BODY`, `IMPLICIT_OFFSET`, `IMPLICIT_SHELL`, `IMPLICIT_TO_MESH`) with their SVGs in `assets/icons/cmd/` (recorded in S11); no other lane's code changed. IMP-15 (2026-12-02) changed the `amg-ui` framework additively: one `FEATURE_SET` entry (`IMPLICIT_LATTICE`, `assets/icons/cmd/implicit-lattice.svg`) and `widgets::ChoiceField` button rows of more than `MAX_ROW_BUTTONS` (4) options wrapping into balanced rows (recorded in S11); no other lane's code changed (faces of imported STEP bodies cannot be referenced because `io.import_brep` emits no naming: proposed to S12 in QUESTIONS, not changed).
+None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code. IMP-13 (2026-12-02) changed `amg-features::io::export` (recorded in S12) and the `amg-ui` framework (module line, one pictogram; recorded in S11). IMP-16 (2026-12-02) changed no other lane's code (additive `amg-implicit` API only; `ImplicitError` gains a `FieldExpr` variant, which `amg_features::implicit`'s `From<ImplicitFeatureError>` maps to `FeatureError::Kernel` until IMP-08 / IMP-15 map it to an input error). IMP-08 (2026-12-02) maps it to `FeatureError::InvalidValue { field: "expression" }` and changed the `amg-ui` framework additively: five `FEATURE_SET` entries in `crates/amg-ui/src/icons.rs` (`IMPLICIT_COMBINE`, `IMPLICIT_FROM_BODY`, `IMPLICIT_OFFSET`, `IMPLICIT_SHELL`, `IMPLICIT_TO_MESH`) with their SVGs in `assets/icons/cmd/` (recorded in S11); no other lane's code changed. IMP-15 (2026-12-02) changed the `amg-ui` framework additively: one `FEATURE_SET` entry (`IMPLICIT_LATTICE`, `assets/icons/cmd/implicit-lattice.svg`) and `widgets::ChoiceField` button rows of more than `MAX_ROW_BUTTONS` (4) options wrapping into balanced rows (recorded in S11); no other lane's code changed (faces of imported STEP bodies cannot be referenced because `io.import_brep` emits no naming: proposed to S12 in QUESTIONS, not changed). IMP-17 (2026-12-02) changed no other lane's code: additive `amg-mesh` decimation API (lane C; recorded in S07 Interface changes), additive `MeshReport` fields, and the removal of `amg_features::implicit::{has_lattice, MeshPurpose::opts_for}` (lane C, IMP-15 helpers).
 ### 2026-12-01: IMP-11 (lane C; amg-doc, additive, recorded in S01 Interface changes)
 - `amg_doc::stub::SdfGraph` is `pub use amg_implicit::SdfGraph`; `StubBodyCodec` writes implicit
   bodies as `AMGI` (`SdfGraph::write_binary`) and reads them with `read_binary`; the legacy

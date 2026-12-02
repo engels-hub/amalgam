@@ -654,6 +654,34 @@ pub struct DecimateOpts {
 #[derive(Clone, Debug)]
 pub struct DecimateReport { pub faces_before: usize, pub faces_after: usize, pub max_quadric_error: f64, pub dropped_attributes: Vec<&'static str> }
 pub fn decimate(m: &IndexedMesh, opts: &DecimateOpts, ctx: &JobCtx) -> MeshResult<(IndexedMesh, DecimateReport)>;
+// IMP-17 (additive): a caller test of every collapse, and MESH-07 in parallel chunks.
+pub trait CollapseFilter: Sync {
+    // p = new position of the surviving vertex; ring = its faces after the collapse, moved
+    // vertex first, at output positions. false rejects (retried when an end vertex changes).
+    fn accept(&self, p: Point3, ring: &[[Point3; 3]]) -> bool;
+}
+pub fn decimate_filtered(m: &IndexedMesh, opts: &DecimateOpts, filter: &dyn CollapseFilter, ctx: &JobCtx)
+    -> MeshResult<(IndexedMesh, DecimateReport)>;   // = decimate when the filter accepts everything
+pub const CHUNK_MIN_FACES: usize = 64;              // smaller chunks are kept as they are
+pub const FINAL_PASS_MAX_FACES: usize = 100_000;    // the one-piece final pass runs only below this
+#[derive(Clone, Debug)]
+pub struct ChunkedDecimateOpts {
+    pub decimate: DecimateOpts,   // per chunk; FaceCount / Ratio are goals of the whole run
+    pub chunk_edge: f64,          // mm, finite > 0 (IMP-04 uses 32 cells)
+    pub second_pass: bool,        // grid shifted by half a chunk (default true)
+    pub final_pass: bool,         // whole reduced mesh in one piece, ≤ FINAL_PASS_MAX_FACES (default true)
+    pub avoid_new_self_intersections: bool, // MESH-19 after each pass; demote chunks (default true)
+}
+impl ChunkedDecimateOpts { pub fn new(decimate: DecimateOpts, chunk_edge: f64) -> Self; }
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChunkedDecimateReport { pub faces_before: usize, pub faces_after: usize, pub chunks: usize,
+    pub demotions: usize, pub reverted_chunks: usize, pub self_intersections: Option<usize>, pub max_quadric_error: f64 }
+// Faces by centroid into cubic chunks; vertices shared by chunks are locked, chunks decimate in
+// parallel and stitch back by them. A chunk whose changed faces intersect anything is redone at
+// a quarter of the error, then kept as it was, so every output pair was an input pair.
+// Attributes and face groups are not carried (default group). Identical across thread counts.
+pub fn decimate_chunked(m: &IndexedMesh, opts: &ChunkedDecimateOpts, filter: Option<&dyn CollapseFilter>, ctx: &JobCtx)
+    -> MeshResult<(IndexedMesh, ChunkedDecimateReport)>;
 
 // ── protected regions (MESH-33) ──
 pub struct AutoProtectOpts { pub kinds: Vec<PrimitiveKind> /* [Plane, Cylinder] */, pub segment: SegmentOpts, pub fit: Option<FitOpts> /* None: default, epsilon = min(0.1, 1e-3 × diag) */ }
@@ -1902,3 +1930,5 @@ Code: `crates/amg-features/src/mesh/` (`mod.rs`, `base.rs` OutputMode + input/em
 - Additive in `amg-features::mesh`: `MeshSoftMoveFeature` (`mesh.soft_move` v1), `SoftMoveParams`, `FalloffKind`, `soft_move_transform`.
 - `amg-ui::mesh` (lane C module): `soft_move` module, `SOFT_MOVE_CMD`, `SoftMoveTool`.
 - Cross-lane, additive: the `MESH_SOFT_MOVE` icon in `icons::cmd::MESH_SET` and its `gen_cmd_icons.py` entry (S11 Interface changes). No framework API change.
+### 2026-12-02 - IMP-17 (chunked parallel decimation; lane C, from S08)
+- Additive in `amg-mesh::decimate` (Interfaces above): `CollapseFilter`, `decimate_filtered`, `decimate_chunked`, `ChunkedDecimateOpts`, `ChunkedDecimateReport`, `CHUNK_MIN_FACES`, `FINAL_PASS_MAX_FACES` (new file `src/decimate/chunked.rs`). `decimate` itself is unchanged (same code path, bit-identical; the MESH-07 tests and goldens pass as they were). Used by `amg_implicit::to_mesh` (S08 IMP-17 log: R2 lattice decimation 13.9 M → 0.79 M triangles at 1.53× the raw mesh time). Bench `mesh_decimate` gains chunked cases (1.31 M → 100 k: 2.89 s one piece, 0.32 s chunked). `amg-features::mesh::shell` (MESH-10) still has its own chunked copy; switching it is a possible follow-up.
