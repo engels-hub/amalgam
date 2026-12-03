@@ -133,7 +133,14 @@ transfer is exact there; with fTetWild it is exact except on triangles straddlin
 that fTetWild rounded inside its envelope, which the quality report counts (`ambiguous_tags`).
 
 Sharp edges matter for BCs: fTetWild preserves them within ε but may cut them. FEM-02 sets
-ε = min(1e-3 × diag, 0.05 × min element size) and the Done-when measures tag ambiguity.
+ε = min(1e-3 × diag, 0.1 × min element size) (0.05 × min size, the first choice, made the 120k-tet
+case take 39 s instead of 24 s on a cylinder; see §11.1) and the Done-when measures tag
+ambiguity. As implemented (FEM-02): corner near-patch sets use δ = max(2.5 ε, 1e-6 diag) (a
+facet within ε of the surface that cuts a right-angle edge has its corners within 2ε of it); a
+facet with no patch common to its corners straddles a patch edge and takes the centroid's patch;
+it counts as *ambiguous* only if the input normals at its corners differ by more than 30°
+(`FEATURE_ANGLE`, a feature edge). Straddling a smooth (tangent) patch edge, e.g. a fillet
+boundary, is normal for fTetWild and not ambiguous.
 
 ### 4.3 Sizing
 `SizeField` = global average size h, min size h_min = 0.2 h, growth 1.5, plus local controls:
@@ -372,17 +379,79 @@ differs) and are informative, not gating.
 
 ## 11. Corpus (`testdata/fem/`)
 
-`testdata/fem/corpus/` holds ≥ 40 bodies: 20 STEP parts from the S02 fixture set (brackets,
+`testdata/fem/corpus/` holds ≥ 40 bodies (as built by FEM-02: 46, see §11.1): 20 STEP parts from the S02 fixture set (brackets,
 housings, thin walls, fillets, threads cut as helical sweeps), 10 meshes from the MESH-28 corpus
 (scans, generative outcomes, lattices excluded), and 10 printed-part STLs with small features.
 "Meshes without user intervention" means: default settings, no error, every element det J > 0,
 `ambiguous_tags` < 1 % of boundary facets, and the volume within 1 % of the input volume.
+
+### 11.1 FEM-02 measurements (2026-12-03)
+
+Machine: Ryzen 7 5700X3D (8 cores / 16 threads), release build, shared with other
+workers (timings vary with their load). Corpus: 46 bodies, `testdata/fem/corpus.toml` (24 cad
+bodies from S02 fixtures and kernel-built machine parts, 14 clean and 8 dirty Thingi10K meshes
+from MESH-28). Default settings (10 % model-based size, `MeshSettings::default()`). Test:
+`crates/amg-fem/tests/corpus.rs` (`corpus_full`, `corpus_120k_tets`; `--release --ignored`).
+
+**fTetWild** (all 46 bodies): 46 meshed, 0 inverted TET4 on every body, volume error ≤ 0.85 %
+(max: `brep_plate_with_holes` 0.848 %, `thingi10k-94016` 0.684 %, `brep_torus` 0.468 %; n/a on
+4 dirty bodies with holes or inconsistent orientation, which enclose no volume). Ambiguous tags
+≥ 1 % on 2 bodies: `gusset_bracket` 1.74 % (acute 45° gusset edges, 1417 tets) and
+`thingi10k-125947` 1.22 % (companion dodecahedron, many sharp edges); next highest `l_bracket`
+0.85 %, `bearing_housing` 0.43 %. So **44 / 46 = 95.7 %** meet every per-body criterion of §11.
+Times: median 2.8 s, p95 18.6 s, max 107.6 s (`brep_plate_with_holes`, 205k input triangles,
+106k tets); the next slowest are `thingi10k-125947` 32.6 s (69k tets), `brep_filleted_box`
+18.6 s, `thingi10k-94016` 17.4 s. "poor" elements: 2 on `heat_sink`, 1 on `thingi10k-475828`,
+0 elsewhere. Tet counts differ between runs by a few % (TBB-parallel fTetWild is not
+deterministic).
+
+**TetGen** (`tetgen` feature, the 38 bodies that pass `is_clean`, `thingi10k-94016` excluded
+because TetGen crashes on it, see below): 38 / 38 meet every criterion (volume error ≤ 0.044 %,
+ambiguous ≤ 0.2 %: TetGen keeps the input triangles). Median 0.15 s, p95 3.4 s, max 95.4 s.
+TetGen does not coarsen the boundary: the input triangulation sets the boundary element size,
+so finely tessellated inputs give far more tets than the size target asks for
+(`brep_plate_with_holes` 4.07 M tets in 95 s, `thingi10k-125947` 1.55 M tets in 38 s) and
+"poor" counts up to 1.5 % (boundary slivers). FEM-14 should remesh the surface to the size field
+(S07 remesh) before TetGen.
+
+**120k-tet case** (`corpus_120k_tets`, the corpus flange at an absolute size): fTetWild at
+h = 1.5 mm, about 142k tets: 65.5 s on a quiet machine, 109 s under load; options tried (envelope
+1e-3 × diag: 57 s; `stop_energy` 20 or `max_its` 20: no gain) do not reach 30 s; fTetWild keeps
+only 2–3 of 16 hardware threads busy (its edge operations are mostly serial). `Auto` with
+`tetgen` (TetGen, clean input) at h = 1.9 mm: 142.7k tets in **1.8 s**. Done-when 3 as amended
+(coordinator, 2026-12-03): the 30 s budget is met by `Auto` = TetGen on clean input; a default
+build (`tetgen` off) misses it on large parts. Recommendation on Gmsh/HXT: QUESTIONS #72.
+
+**Cancel** (fTetWild has no cancellation; the overlay port's `amg-cancel.patch` adds 60 polls
+in loops and 18 progress points, each also a poll): cancelling a 140k-tet cylinder (`timing_cancel_returns_within_one_second`) at 0.05 / 0.3 / 1.5 / 4 / 9 s
+returns `Cancelled` within 1–18 ms; the longest gap between polls is 0.21 s at 140k tets and
+1.4 s at 1M tets (TBB's parallel sort of all edges in `get_all_edges`, the final winding-number
+filter). TetGen: polled in its main loops (`ports/tetgen/amg-cancel.patch`).
+
+**One TBB** (Done-when 5): Manifold and fTetWild both link the static `tbb12` of the same vcpkg
+tree; `tests/tbb_single.rs` runs a Manifold union and an fTetWild meshing in one process and
+lists the loaded modules: `mpir.dll` present, no TBB DLL.
+
+**Crashes in-process.** TetGen segfaults (access violation) deterministically on
+`thingi10k-94016` (13:30 Printable Headphones), which passes `is_clean`; fTetWild crashed once
+with an access violation on the same body in 1 of 3 full corpus runs (not reproducible alone).
+Either kills the calling process. FEM-26 moves the meshers into a helper process (note §12).
+
+**Busy feedback.** Meshing reports progress per fTetWild stage (stage weights 5/5/20/65/5 %;
+stage 4, the optimisation, advances per iteration and can sit near its start for a while
+because fTetWild usually stops on its energy criterion long before `max_its`), and the tagging
+step 90–100 %. Every operation above 100 ms in FEM-02 runs inside `tet_mesh(…, ctx)` (a job).
 
 ## 12. Open points for the implementing WPs
 - FEM-02 confirms the fTetWild build on Windows (MPIR DLL, vcpkg overlay, TBB unification) and
   whether fTetWild's library API (`floatTetWild::tetrahedralization`) can be called in-process
   without its CLI, including `--bg-mesh` sizing. If in-process calls are not possible, the
   fallback is spawning the fTetWild binary with `.msh` I/O (slower, but isolates crashes).
+  *Answered (FEM-02, 2026-12-03):* the in-process API works on Windows, background sizing
+  included (`Parameters::{apply_sizing_field, V_sizing_field, T_sizing_field,
+  values_sizing_field}`, exposed as `amg_tetwild_sys::BackgroundMesh`). Calls are serialised
+  (fTetWild has global state). But both meshers can crash the process (§11.1), so FEM-26 adds
+  the helper process anyway, for isolation rather than for the API.
 - FEM-04 measures the faer supernodal Cholesky on a 500 k DOF TET10 model and records fill and
   time in this note.
 - FEM-08 records the p-multigrid iteration counts and the GPU/CPU time split.

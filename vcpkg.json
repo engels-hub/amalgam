@@ -3,8 +3,12 @@
   "name": "amalgam",
   "version": "0.1.0",
   "builtin-baseline": "9eec002df1cd109f8f104cd966a763daf9751489",
-  "dependencies": ["manifold"],
+  "dependencies": ["manifold", "ftetwild"],
   "features": {
+    "tetgen": {
+      "description": "TetGen for amg-tetwild-sys (cargo feature `amg-fem/tetgen`, S13 FEM-02). AGPL-3.0 (ADR-012): personal builds only. Install with `vcpkg install --x-feature=tetgen`.",
+      "dependencies": ["tetgen"]
+    },
     "occt": {
       "description": "OpenCASCADE for amg-occt-sys (cargo feature `occt`, BREP-01). Install with `vcpkg install --x-feature=occt`.",
       "dependencies": [

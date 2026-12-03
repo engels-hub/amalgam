@@ -1,8 +1,24 @@
 //! Analysis surface, tet-mesh settings and quality report.
 //!
 //! FEM-01 added the settings and the report (record data), FEM-13 the analysis surface
-//! ([`SurfaceInput`], [`PatchInfo`], [`SurfaceProjector`]) that targets are resolved against;
-//! meshing itself is FEM-02 and FEM-14.
+//! ([`SurfaceInput`], [`PatchInfo`], [`SurfaceProjector`]) that targets are resolved against.
+//! FEM-02 added meshing: the [`TetMesh`], the global [`SizeField`], the [`TetMesher`] backends
+//! (fTetWild in-process through `amg-tetwild-sys`, feature `tetwild`; TetGen behind `tetgen`),
+//! [`transfer_patches`] and [`tet_mesh`]. FEM-14 adds TET10 promotion and local sizing.
+
+mod mesher;
+mod size;
+mod tags;
+mod tet;
+#[cfg(feature = "tetgen")]
+mod tetgen;
+
+pub use mesher::{FTetWild, TetMesher, is_clean, mesher, tet_mesh};
+pub use size::SizeField;
+pub use tags::{FEATURE_ANGLE, TagReport, transfer_patches};
+pub use tet::{BoundaryFacet, NodeId, TET_FACES, TetElems, TetMesh, UNASSIGNED_PATCH, tet_volume};
+#[cfg(feature = "tetgen")]
+pub use tetgen::TetGen;
 
 use std::collections::BTreeMap;
 
@@ -74,6 +90,18 @@ impl SurfaceBody {
             .sum()
     }
 
+    /// Signed volume enclosed by the surface (divergence theorem), mm³; the reference for the
+    /// mesh volume check (positive for a closed outward surface).
+    pub fn signed_volume(&self) -> f64 {
+        self.tris
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.map(|v| self.positions[v as usize]);
+                a.dot(b.cross(c)) / 6.0
+            })
+            .sum()
+    }
+
     /// The patches of this body, ascending, without duplicates.
     pub fn patches(&self) -> Vec<PatchId> {
         let mut v = self.patch.clone();
@@ -140,6 +168,17 @@ pub struct MeshSettings {
     pub order: ElementOrder,
     /// Which mesher to run.
     pub mesher: MesherChoice,
+}
+
+impl MeshSettings {
+    /// blake3 of the canonical JSON of the settings (part of the mesh cache key, FEM-14).
+    pub fn cache_key(&self) -> [u8; 32] {
+        let json = serde_json::to_vec(self).unwrap_or_default();
+        let mut h = blake3::Hasher::new();
+        h.update(b"amg-fem MeshSettings 1");
+        h.update(&json);
+        *h.finalize().as_bytes()
+    }
 }
 
 impl Default for MeshSettings {
@@ -219,7 +258,7 @@ pub struct QualityReport {
     pub aspect_max: f64,
     /// Histogram of the Jacobian ratio in bins of 0.1.
     pub jacobian_ratio_hist: [u32; 10],
-    /// Elements with radius ratio < 0.1 or dihedral < 5°.
+    /// Elements with radius ratio < 0.1 or dihedral < 5° (inverted ones included).
     pub poor: usize,
     /// Elements with det J ≤ 0 anywhere (the solver refuses if > 0).
     pub inverted: usize,

@@ -1,0 +1,14 @@
+{
+  "name": "tetgen",
+  "version": "1.6.0",
+  "port-version": 0,
+  "description": "TetGen constrained Delaunay tetrahedral mesher (Hang Si) as a static library with a C API (Amalgam S13 FEM-02).",
+  "homepage": "https://wias-berlin.de/software/tetgen/",
+  "license": "AGPL-3.0-or-later",
+  "dependencies": [
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    }
+  ]
+}

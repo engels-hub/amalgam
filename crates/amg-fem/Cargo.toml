@@ -20,10 +20,30 @@ thiserror.workspace = true
 # workspace dependencies; `float_roundtrip` as in amg-materials, so f64 values parse bit-exact).
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 blake3.workspace = true
+# FEM-02: tag transfer runs per facet / per node in parallel; facet node lists.
+rayon.workspace = true
+smallvec = "1.16.3"
+# FEM-02: fTetWild in-process (vcpkg overlay port `ftetwild`, MPL-2.0; ADR-008, ADR-012).
+amg-tetwild-sys = { workspace = true, optional = true, features = ["native"] }
 
 [dev-dependencies]
 # FEM-13: serde round trips of every constraint and load variant.
 proptest.workspace = true
+# FEM-02: reads the S13 meshing corpus manifest (testdata/fem/corpus.toml).
+toml.workspace = true
+# FEM-02: corpus meshes (MESH-28 manifest and readers) for the meshing corpus test; Manifold
+# for Done-when 5 (one TBB in a process with both Manifold and fTetWild, tests/tbb_single.rs).
+amg-mesh = { workspace = true, features = ["corpus", "manifold"] }
+amg-testkit.workspace = true
+
+[features]
+default = ["tetwild"]
+# fTetWild backend (needs the vcpkg-built `ftetwild` port, see amg-tetwild-sys). Without it,
+# `mesher(FTetWild | Auto)` returns `MesherUnavailable`.
+tetwild = ["dep:amg-tetwild-sys"]
+# TetGen backend (AGPL-3.0, ADR-012: off by default, on in the owner's build). Needs the
+# vcpkg-built `tetgen` port. `MesherChoice::Auto` uses it for clean closed input (QUESTIONS #71).
+tetgen = ["dep:amg-tetwild-sys", "amg-tetwild-sys/tetgen"]
 
 [lints]
 workspace = true

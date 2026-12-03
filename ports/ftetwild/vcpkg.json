@@ -1,0 +1,22 @@
+{
+  "name": "ftetwild",
+  "version-date": "2026-09-23",
+  "description": "fTetWild tetrahedral mesher (Hu et al. 2020) as one static library with a C API (Amalgam S13 FEM-02). Uses vcpkg oneTBB (shared with Manifold) and MPIR as a DLL.",
+  "homepage": "https://github.com/wildmeshing/fTetWild",
+  "license": "MPL-2.0",
+  "supports": "x64 & (windows | linux)",
+  "dependencies": [
+    "eigen3",
+    "fmt",
+    "mpir",
+    "spdlog",
+    {
+      "name": "tbb",
+      "default-features": false
+    },
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    }
+  ]
+}

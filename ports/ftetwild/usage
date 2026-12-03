@@ -1,0 +1,6 @@
+ftetwild provides one static library and a C header (Amalgam overlay, S13 FEM-02):
+
+  include/amg_tetwild/amg_tetwild.h
+  lib/amg_tetwild.lib   (link with fmt, spdlog, tbb12 and mpir)
+
+amg-tetwild-sys (feature `native`) links it; there is no CMake package.

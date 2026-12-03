@@ -131,3 +131,8 @@ manifold = ["amg-mesh/manifold"]
 
 [lints]
 workspace = true
+
+# FEM-02: regenerates testdata/fem/corpus/*.obj, the CAD part of the S13 meshing corpus.
+[[example]]
+name = "gen_fem_corpus"
+required-features = ["occt"]

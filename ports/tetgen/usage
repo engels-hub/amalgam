@@ -1,0 +1,6 @@
+tetgen provides one static library and a C header (Amalgam overlay, S13 FEM-02, AGPL-3.0):
+
+  include/amg_tetgen/amg_tetgen.h
+  lib/amg_tetgen.lib
+
+amg-tetwild-sys (feature `tetgen`) links it; there is no CMake package.

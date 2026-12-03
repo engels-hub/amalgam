@@ -1,0 +1,406 @@
+# S13 meshing corpus manifest (FEM-02, note §11). Format 1. One [[body]] entry per body.
+#
+# - `file`: path relative to testdata/ (resolved with `amg_testkit::testdata`, so un-fetched
+#   git-LFS pointers are skipped unless AMG_REQUIRE_TESTDATA=1).
+# - `kind`: `cad` (B-rep tessellated by OCCT, one OBJ group `patch_<FaceId>` per B-rep face:
+#   the surface study_geometry produces), `printed` (clean Thingi10K mesh from the MESH-28
+#   corpus), `dirty` (MESH-28 mesh with defects; fTetWild must still mesh it).
+# - Mesh bodies (STL) get patches from `amg_mesh::segment_face_groups` (default options).
+# - The reference volume is the input surface's enclosed volume where the input is watertight;
+#   for dirty inputs with holes or inconsistent orientation it is undefined (reported as n/a).
+#
+# Regenerate the cad OBJ files with
+#   cargo run -p amg-features --features occt --example gen_fem_corpus
+# Licences: cad bodies are Amalgam's own (same licence as the repo); mesh bodies keep the
+# MESH-28 licence and attribution (see testdata/mesh/real/thingi10k/README.md).
+
+[corpus]
+format = 1
+
+[[body]]
+id = "brep_box"
+file = "fem/corpus/brep_box.obj"
+kind = "cad"
+description = "S02 fixture box.brep"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "brep_cylinder"
+file = "fem/corpus/brep_cylinder.obj"
+kind = "cad"
+description = "S02 fixture cylinder.brep"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "brep_cone"
+file = "fem/corpus/brep_cone.obj"
+kind = "cad"
+description = "S02 fixture cone.brep"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "brep_sphere"
+file = "fem/corpus/brep_sphere.obj"
+kind = "cad"
+description = "S02 fixture sphere.brep"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "brep_torus"
+file = "fem/corpus/brep_torus.obj"
+kind = "cad"
+description = "S02 fixture torus.brep"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "brep_filleted_box"
+file = "fem/corpus/brep_filleted_box.obj"
+kind = "cad"
+description = "S02 fixture filleted_box.brep (26 faces)"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "brep_plate_with_holes"
+file = "fem/corpus/brep_plate_with_holes.obj"
+kind = "cad"
+description = "S02 fixture plate_with_holes.brep (1030 faces)"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "step_bolt_pattern_base"
+file = "fem/corpus/step_bolt_pattern_base.obj"
+kind = "cad"
+description = "S02 STEP bolt_pattern.step, first solid"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "step_inch_block"
+file = "fem/corpus/step_inch_block.obj"
+kind = "cad"
+description = "S02 STEP inch_block.step (read in mm)"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "l_bracket"
+file = "fem/corpus/l_bracket.obj"
+kind = "cad"
+description = "L-bracket 60×40×50, t 6, three holes, inner fillet r 4"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "flange"
+file = "fem/corpus/flange.obj"
+kind = "cad"
+description = "flange Ø80×8 with hub Ø32×25, bore Ø16, 6 × Ø6.4 holes"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "shelled_box"
+file = "fem/corpus/shelled_box.obj"
+kind = "cad"
+description = "box 60×40×30 shelled to 2 mm walls, open top"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "tube"
+file = "fem/corpus/tube.obj"
+kind = "cad"
+description = "tube Ø24/Ø20 × 80"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "stepped_shaft"
+file = "fem/corpus/stepped_shaft.obj"
+kind = "cad"
+description = "stepped shaft Ø20/Ø14/Ø10, chamfered ends"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "rib_plate"
+file = "fem/corpus/rib_plate.obj"
+kind = "cad"
+description = "plate 80×60×4 with three 2 mm ribs, 15 mm high"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "pocket_block"
+file = "fem/corpus/pocket_block.obj"
+kind = "cad"
+description = "block 50×50×30 with a 30×30×20 pocket"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "clevis"
+file = "fem/corpus/clevis.obj"
+kind = "cad"
+description = "clevis 30×20×40, 8 mm slot, Ø8 cross hole"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "gusset_bracket"
+file = "fem/corpus/gusset_bracket.obj"
+kind = "cad"
+description = "angle bracket 50×30×50, t 5, with a 4 mm gusset"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "hex_nut"
+file = "fem/corpus/hex_nut.obj"
+kind = "cad"
+description = "hex nut 24 a/c × 10, bore Ø12"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "pulley"
+file = "fem/corpus/pulley.obj"
+kind = "cad"
+description = "pulley Ø60 with a V groove and Ø12 bore"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "bearing_housing"
+file = "fem/corpus/bearing_housing.obj"
+kind = "cad"
+description = "bearing housing: base 70×40×10, boss Ø40×30, bore Ø26"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "star_gear"
+file = "fem/corpus/star_gear.obj"
+kind = "cad"
+description = "24-tooth star gear Ø50 × 8, bore Ø10"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "heat_sink"
+file = "fem/corpus/heat_sink.obj"
+kind = "cad"
+description = "heat sink 40×40×3 base, eight 1.2 mm fins 20 mm high"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "filleted_block"
+file = "fem/corpus/filleted_block.obj"
+kind = "cad"
+description = "block 40×30×20, all edges filleted r 3"
+license = "LicenseRef-Amalgam-Personal"
+
+[[body]]
+id = "thingi10k-122866"
+file = "mesh/real/thingi10k/122866.stl"
+kind = "printed"
+description = "Tube roller"
+license = "CC-BY-SA-3.0"
+author = "pintokitkat"
+source_url = "https://www.thingiverse.com/thing:44200"
+defects = []
+
+[[body]]
+id = "thingi10k-73156"
+file = "mesh/real/thingi10k/73156.stl"
+kind = "printed"
+description = "Tyree--the Smiling; Tail Wagging Robot by mrigs"
+license = "CC-BY-SA-3.0"
+author = "unknown"
+source_url = "https://www.thingiverse.com/thing:24152"
+defects = []
+
+[[body]]
+id = "thingi10k-204953"
+file = "mesh/real/thingi10k/204953.stl"
+kind = "printed"
+description = "iOS App Icon Keychains"
+license = "CC-BY-3.0"
+author = "pixil3d"
+source_url = "https://www.thingiverse.com/thing:93320"
+defects = []
+
+[[body]]
+id = "thingi10k-71711"
+file = "mesh/real/thingi10k/71711.stl"
+kind = "printed"
+description = "Cat gears key chain."
+license = "CC-BY-3.0"
+author = "Daid"
+source_url = "https://www.thingiverse.com/thing:23589"
+defects = []
+
+[[body]]
+id = "thingi10k-635747"
+file = "mesh/real/thingi10k/635747.stl"
+kind = "printed"
+description = "Adabot"
+license = "CC-BY-SA-3.0"
+author = "adafruit"
+source_url = "https://www.thingiverse.com/thing:367226"
+defects = []
+
+[[body]]
+id = "thingi10k-51490"
+file = "mesh/real/thingi10k/51490.stl"
+kind = "printed"
+description = "Tri-Track dual servo robot tank chassis"
+license = "CC-BY-SA-3.0"
+author = "Ktronics"
+source_url = "https://www.thingiverse.com/thing:14599"
+defects = []
+
+[[body]]
+id = "thingi10k-232912"
+file = "mesh/real/thingi10k/232912.stl"
+kind = "printed"
+description = "1st Printed ESRA Talking Robot"
+license = "CC-BY-3.0"
+author = "pattonsrobots"
+source_url = "https://www.thingiverse.com/thing:111008"
+defects = []
+
+[[body]]
+id = "thingi10k-1535139"
+file = "mesh/real/thingi10k/1535139.stl"
+kind = "printed"
+description = "Sand Spirograph"
+license = "CC-BY-SA-3.0"
+author = "burton15"
+source_url = "https://www.thingiverse.com/thing:971527"
+defects = []
+
+[[body]]
+id = "thingi10k-124375"
+file = "mesh/real/thingi10k/124375.stl"
+kind = "printed"
+description = "VEND - the totally printed candy dispenser"
+license = "CC-BY-3.0"
+author = "Mr_MegaTronic"
+source_url = "https://www.thingiverse.com/thing:45347"
+defects = []
+
+[[body]]
+id = "thingi10k-240292"
+file = "mesh/real/thingi10k/240292.stl"
+kind = "printed"
+description = "Modular Honeycomb Frame"
+license = "CC-BY-3.0"
+author = "TheKretchfoop"
+source_url = "https://www.thingiverse.com/thing:115469"
+defects = []
+
+[[body]]
+id = "thingi10k-58879"
+file = "mesh/real/thingi10k/58879.stl"
+kind = "printed"
+description = "Supportless Kazoo"
+license = "CC-BY-SA-3.0"
+author = "elk"
+source_url = "https://www.thingiverse.com/thing:18154"
+defects = []
+
+[[body]]
+id = "thingi10k-78736"
+file = "mesh/real/thingi10k/78736.stl"
+kind = "printed"
+description = "Almost Impossible Heart"
+license = "CC-BY-3.0"
+author = "GregFrost"
+source_url = "https://www.thingiverse.com/thing:26334"
+defects = []
+
+[[body]]
+id = "thingi10k-125947"
+file = "mesh/real/thingi10k/125947.stl"
+kind = "printed"
+description = "Companion Dodecahedron"
+license = "CC-BY-SA-3.0"
+author = "cobbal"
+source_url = "https://www.thingiverse.com/thing:46251"
+defects = []
+
+[[body]]
+id = "thingi10k-94016"
+file = "mesh/real/thingi10k/94016.stl"
+kind = "printed"
+description = "13:30 Printable Headphones"
+license = "CC-BY-SA-3.0"
+author = "jmabry"
+source_url = "https://www.thingiverse.com/thing:31392"
+defects = []
+
+[[body]]
+id = "thingi10k-119051"
+file = "mesh/real/thingi10k/119051.stl"
+kind = "dirty"
+description = "Detailed Wankel Engine Model"
+license = "CC-BY-SA-3.0"
+author = "petropixel"
+source_url = "https://www.thingiverse.com/thing:42579"
+defects = ["inconsistent_orientation"]
+
+[[body]]
+id = "thingi10k-42290"
+file = "mesh/real/thingi10k/42290.stl"
+kind = "dirty"
+description = "Harry Potter Glasses"
+license = "CC-BY-SA-3.0"
+author = "Tunell"
+source_url = "https://www.thingiverse.com/thing:12993"
+defects = ["inconsistent_orientation"]
+
+[[body]]
+id = "thingi10k-90225"
+file = "mesh/real/thingi10k/90225.stl"
+kind = "dirty"
+description = "Duals of Polyhedra"
+license = "CC-BY-3.0"
+author = "pmoews"
+source_url = "https://www.thingiverse.com/thing:30958"
+defects = ["degenerate"]
+
+[[body]]
+id = "thingi10k-475828"
+file = "mesh/real/thingi10k/475828.stl"
+kind = "dirty"
+description = "Fennec Fox Head Drawer/Cupboard Handle"
+license = "CC-BY-3.0"
+author = "Bluebie"
+source_url = "https://www.thingiverse.com/thing:261218"
+defects = ["self_intersections"]
+
+[[body]]
+id = "thingi10k-656709"
+file = "mesh/real/thingi10k/656709.stl"
+kind = "dirty"
+description = "Adabot"
+license = "CC-BY-SA-3.0"
+author = "adafruit"
+source_url = "https://www.thingiverse.com/thing:367226"
+defects = ["holes"]
+
+[[body]]
+id = "thingi10k-95410"
+file = "mesh/real/thingi10k/95410.stl"
+kind = "dirty"
+description = "Alphabet Cubes"
+license = "CC-BY-SA-3.0"
+author = "JO3RI"
+source_url = "https://www.thingiverse.com/thing:33048"
+defects = ["inverted"]
+
+[[body]]
+id = "thingi10k-37825"
+file = "mesh/real/thingi10k/37825.stl"
+kind = "dirty"
+description = "Minecraft Creeper"
+license = "CC-BY-SA-3.0"
+author = "kyle170"
+source_url = "https://www.thingiverse.com/thing:11825"
+defects = ["non_manifold_edges"]
+
+[[body]]
+id = "thingi10k-49377"
+file = "mesh/real/thingi10k/49377.stl"
+kind = "dirty"
+description = "Sesame Street Sign"
+license = "CC-BY-SA-3.0"
+author = "cptnAWESOME"
+source_url = "https://www.thingiverse.com/thing:14974"
+defects = ["multiple_shells"]

@@ -17,6 +17,7 @@ amg-compute = { path = "crates/amg-compute" }
 amg-testkit = { path = "crates/amg-testkit" }
 amg-occt-sys = { path = "crates/amg-occt-sys" }
 amg-manifold-sys = { path = "crates/amg-manifold-sys" }
+amg-tetwild-sys = { path = "crates/amg-tetwild-sys" }
 amg-nurbs = { path = "crates/amg-nurbs" }
 amg-brep = { path = "crates/amg-brep" }
 amg-sketch = { path = "crates/amg-sketch" }

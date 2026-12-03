@@ -187,23 +187,54 @@ pub mod mesh {                                   // FEM-02, FEM-14
     pub enum MesherChoice { Auto, FTetWild, TetGen }
     impl Default for MeshSettings { fn default() -> Self; }
     impl MeshSettings { pub fn cache_key(&self) -> [u8; 32]; }
+    impl SurfaceBody { pub fn signed_volume(&self) -> f64; }   // FEM-02: input volume check
 
-    /// Evaluated size field (global + local + curvature), mm.
-    pub struct SizeField { /* background octree */ }
+    /// Evaluated size field (global + local + curvature), mm. FEM-02: global only (uniform);
+    /// FEM-14 adds the background octree behind the same API.
+    pub struct SizeField { /* global, min, growth, bbox */ }
     impl SizeField {
         pub fn build(input: &SurfaceInput, s: &MeshSettings) -> Result<SizeField, FemError>;
+        pub fn uniform(h: f64) -> SizeField;
         pub fn at(&self, p: Point3) -> f64;
         pub fn global(&self) -> f64;
+        pub fn min_size(&self) -> f64;           // min_size_ratio · global
+        pub fn growth(&self) -> f64;
+        pub fn bbox(&self) -> Aabb3;              // of all study bodies
     }
     pub trait TetMesher: Send + Sync {
         fn name(&self) -> &'static str;
         fn version(&self) -> &'static str;       // goes into the mesh cache key
         fn mesh(&self, input: &SurfaceInput, size: &SizeField, ctx: &JobCtx) -> Result<TetMesh, FemError>;
     }
+    /// `Auto`: TetGen if built in (`tetgen`) and every body `is_clean`, else fTetWild.
     pub fn mesher(choice: MesherChoice, input: &SurfaceInput) -> Result<Box<dyn TetMesher>, FemError>;
+    /// Watertight, oriented, no degenerate / duplicate / self-intersecting triangles (S07 analyze).
+    pub fn is_clean(body: &SurfaceBody) -> bool;
+    /// FEM-02 entry point: SizeField::build + mesher + TetMesher::mesh + transfer_patches
+    /// (progress 0–90 % meshing, 90–100 % tagging). Under `Auto` a TetGen failure falls back to
+    /// fTetWild.
+    pub fn tet_mesh(input: &SurfaceInput, settings: &MeshSettings, ctx: &JobCtx) -> Result<TetMesh, FemError>;
+    /// fTetWild (feature `tetwild`, default on). Envelope ε = min(1e-3 · body diag, 0.1 · min size).
+    #[derive(Clone, Debug, Default)]
+    pub struct FTetWild { pub threads: u32, pub max_its: u32 }
+    impl FTetWild {
+        pub const NAME: &'static str = "fTetWild";
+        pub fn available() -> bool;
+        pub fn envelope_for(diag: f64, size: &SizeField) -> f64;
+    }
+    /// TetGen (feature `tetgen`, AGPL): -pq<radius_edge>/<min_dihedral>a<h³/6√2>.
+    #[cfg(feature = "tetgen")]
+    #[derive(Clone, Debug)]
+    pub struct TetGen { pub radius_edge: f64 /* 1.5 */, pub min_dihedral: f64 /* 10° */ }
+    #[cfg(feature = "tetgen")]
+    impl TetGen { pub const NAME: &'static str = "TetGen"; pub fn max_volume_for(h: f64) -> f64; }
 
     #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
     pub struct NodeId(pub u32);
+    /// Patch of a boundary facet before `transfer_patches`.
+    pub const UNASSIGNED_PATCH: PatchId = PatchId(u32::MAX);
+    /// Local corner indices of face j of a tet (opposite corner j, outward for positive tets).
+    pub const TET_FACES: [[usize; 3]; 4] = [[1, 2, 3], [0, 3, 2], [0, 1, 3], [0, 2, 1]];
     #[derive(Clone, Debug)]
     pub struct TetMesh {
         pub nodes: Vec<Point3>,
@@ -214,27 +245,46 @@ pub mod mesh {                                   // FEM-02, FEM-14
         pub boundary: Vec<BoundaryFacet>,
         /// Nodes on a patch-boundary edge (for edge/vertex BCs, note §6.1).
         pub edge_nodes: Vec<NodeId>,
+        /// FEM-02: largest mesher envelope used, mm (0 for TetGen): the boundary lies within it.
+        pub envelope: f64,
+        /// FEM-02: result of the last `transfer_patches`.
+        pub tags: TagReport,
     }
     #[derive(Clone, Debug)]
     pub enum TetElems { Tet4(Vec<[u32; 4]>), Tet10(Vec<[u32; 10]>) }
+    impl TetElems {
+        pub fn len(&self) -> usize;
+        pub fn is_empty(&self) -> bool;
+        pub fn corners(&self, e: usize) -> [u32; 4];
+    }
     #[derive(Copy, Clone, Debug, PartialEq, Eq)]
     pub struct BoundaryFacet { pub elem: u32, pub face: u8, pub body: BodyIx, pub patch: PatchId }
     impl TetMesh {
+        /// TET4 mesh with the boundary extracted (patches UNASSIGNED_PATCH), no edge nodes.
+        pub fn from_tet4(nodes: Vec<Point3>, tets: Vec<[u32; 4]>, elem_body: Vec<BodyIx>, envelope: f64) -> TetMesh;
         pub fn node_count(&self) -> usize;
         pub fn elem_count(&self) -> usize;
         pub fn dof_count(&self, dofs_per_node: usize) -> usize;
         /// Corner-node volume per body (for the volume check against the input).
         pub fn volume(&self, body: BodyIx) -> f64;
+        pub fn corner_volume(&self, e: usize) -> f64;
         pub fn facet_nodes(&self, f: &BoundaryFacet) -> smallvec::SmallVec<[u32; 6]>;
-        pub fn quality(&self) -> QualityReport;
+        pub fn facet_corners(&self, f: &BoundaryFacet) -> [Point3; 3];
+        /// FEM-02: `dofs_per_node` fills `QualityReport::dofs` (3 structural, 1 thermal).
+        pub fn quality(&self, dofs_per_node: usize) -> QualityReport;
         pub fn content_hash(&self) -> [u8; 32];
     }
+    pub fn tet_volume(p: &[Point3; 4]) -> f64;
     /// FEM-14: add mid-nodes, snap boundary mid-nodes, straighten bad elements.
     pub fn promote_tet10(m: &TetMesh, proj: &dyn SurfaceProjector, ctx: &JobCtx) -> Result<TetMesh, FemError>;
-    /// FEM-02: patch transfer from input triangles to tet boundary facets (nearest centroid).
+    /// FEM-02: patch transfer from input triangles to tet boundary facets (nearest centroid,
+    /// corner near-patch sets within d_min + max(2.5 ε, 1e-6 diag)); sets edge_nodes and tags.
     pub fn transfer_patches(m: &mut TetMesh, input: &SurfaceInput, ctx: &JobCtx) -> Result<TagReport, FemError>;
+    /// A straddling facet is ambiguous only across a feature edge (input normals > 30° apart).
+    pub const FEATURE_ANGLE: f64 = std::f64::consts::FRAC_PI_6;
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct TagReport { pub facets: usize, pub ambiguous: usize }
+    impl TagReport { pub fn ambiguous_fraction(&self) -> f64; }
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct QualityReport {
         pub elements: usize, pub nodes: usize, pub dofs: usize,
@@ -242,7 +292,7 @@ pub mod mesh {                                   // FEM-02, FEM-14
         pub dihedral_min: f64,                   // rad
         pub aspect_max: f64,
         pub jacobian_ratio_hist: [u32; 10],      // bins of 0.1
-        pub poor: usize,                         // radius ratio < 0.1 or dihedral < 5°
+        pub poor: usize,                         // radius ratio < 0.1 or dihedral < 5° (inverted included)
         pub inverted: usize,                     // det J ≤ 0 anywhere (solver refuses if > 0)
         pub curved: usize, pub straightened: usize,
         pub ambiguous_tags: usize,
@@ -509,6 +559,7 @@ pub enum Severity { Info, Warning, Error }
 pub enum FemError {
     #[error("mesher `{mesher}` failed: {reason}")] Mesher { mesher: &'static str, reason: String },
     #[error("mesher `{0}` is not built in (cargo feature)")] MesherUnavailable(&'static str),
+    #[error("invalid mesher input: {0}")] InvalidInput(String),   // FEM-02
     #[error("{0} inverted elements after promotion")] Inverted(usize),
     #[error("body {body:?} can move freely (zero pivot at dof {dof})")] Unconstrained { body: BodyIx, dof: usize },
     #[error("constraint {index} has no mesh entities")] EmptyTarget { index: usize },
@@ -742,6 +793,53 @@ inventory::submit! { ExtRegistration { kind: STUDY_KIND, version: STUDY_VERSION,
 pub fn migrate_study(from: u32, v: serde_json::Value) -> Result<serde_json::Value, MigrationError>;
 ```
 
+`amg-tetwild-sys` (FEM-02; FFI over the vcpkg overlay ports `ports/ftetwild` and `ports/tetgen`):
+
+```rust
+// ───────────────────────────── amg_tetwild_sys ─────────────────────────────
+// features: `native` (links amg_tetwild.lib + mpir.dll + the shared static tbb12),
+// `tetgen` (= native + amg_tetgen.lib, AGPL). Without `native`: available() == false and
+// every call returns Unavailable.
+pub const fn available() -> bool;
+pub fn version() -> String;                       // "fTetWild 8118f810… amg1" (cache key)
+pub fn api_version() -> Option<i32>;              // None without `native`
+pub const NATIVE_STACK: usize;                    // 64 MB: native calls run on their own thread
+#[derive(Clone, Debug, PartialEq)]
+pub struct Params {
+    pub edge_length_abs: Option<f64>,             // mm; None → edge_length_rel · bbox diagonal
+    pub edge_length_rel: f64,                     // 0.05
+    pub eps_rel: f64,                             // envelope / bbox diagonal, 1e-3
+    pub max_its: u32,                             // 80
+    pub stop_energy: f64,                         // 10
+    pub threads: u32,                             // 0 = all (TBB global_control)
+    pub verbose: bool,
+}
+/// Background sizing mesh (fTetWild's in-process sizing field, note §12).
+pub struct BackgroundMesh<'a> { pub vertices: &'a [[f64; 3]], pub tets: &'a [[u32; 4]], pub values: &'a [f64] }
+#[derive(Clone, Debug, PartialEq)]
+pub struct TetOutput { pub vertices: Vec<[f64; 3]>, pub tets: Vec<[u32; 4]> }
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum TetWildError { Unavailable, Cancelled, Failed(String), Input(String) }
+/// One closed (or not: fTetWild repairs) triangle surface → TET4 inside it. `cancel` is polled
+/// from fTetWild's loops (worst gap 0.21 s at 140k tets); progress = (stage 1..5, fraction).
+/// Calls are serialised per process (fTetWild has global state).
+pub fn tetrahedralize(
+    vertices: &[[f64; 3]], faces: &[[u32; 3]], params: &Params, background: Option<BackgroundMesh<'_>>,
+    cancel: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(u32, f64) + Sync),
+) -> Result<TetOutput, TetWildError>;
+
+#[cfg(feature = "tetgen")]
+pub mod tetgen {
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Params { pub max_volume: Option<f64>, pub radius_edge: Option<f64> /* 1.5 */,
+                        pub min_dihedral: f64 /* 10° */, pub preserve_surface: bool, pub verbose: bool }
+    pub fn version() -> String;                   // "TetGen 1.6.0 libigl/tetgen@e05aca7 amg1"
+    pub fn api_version() -> i32;
+    pub fn tetrahedralize(vertices: &[[f64; 3]], faces: &[[u32; 3]], params: &Params,
+                          cancel: &(dyn Fn() -> bool + Sync)) -> Result<super::TetOutput, super::TetWildError>;
+}
+```
+
 `amg-ui::sim` exposes no API to other crates. It registers (UI-02) the Simulation workspace and
 commands `sim.new_study`, `sim.study_materials`, `sim.fixed`, `sim.pin`, `sim.frictionless`,
 `sim.symmetry`, `sim.prescribed`, `sim.force`, `sim.pressure`, `sim.bearing`, `sim.gravity`,
@@ -812,7 +910,7 @@ note §10. "Corpus" = `testdata/fem/corpus/` (note §11).
 | ID | Title | Deps | Pri | Status | Done when |
 |---|---|---|---|---|---|
 | FEM-01 | Study data model: `Study` record (`fem.study`, v1), `to_record`/`from_record`, `command`, `new_study_command`, `studies`, `study_bodies`, `inputs_hash`, `status` (out-of-date), `precheck`; `ExtRegistration` + migration stub | DOC-05, DOC-07, DOC-09, MAT-06 | P1 | Done | 1. A study with 2 load cases, 5 BCs and a material override round-trips `to_record`/`from_record` and a `.amg` save→load→save with byte-identical `design.json`. 2. `SetExt` edits undo/redo to equal records. 3. Changing a body's upstream feature parameter, its material, or any BC flips `status` to `OutOfDate`; changing only a UI-only field (study name) does not. 4. `precheck` reports: no bodies, unassigned material, no constraint on a body, empty target — each as a named diagnostic (table test). 5. A v2 fixture record gives `TooNew`, a garbled one `Decode` (no panic). |
-| FEM-02 | `amg-tetwild-sys` (vcpkg overlay port, MPIR, shared vcpkg oneTBB) + `TetMesher` trait, fTetWild backend (in-process API or `.msh` subprocess fallback, note §12), `SurfaceInput`, global sizing, `transfer_patches`; optional TetGen backend behind `tetgen` | MESH-04, MESH-03, FND-05 | P1 | Todo | 1. CI builds `amg-tetwild-sys` on Windows; `cargo deny` passes; THIRD_PARTY rows added. 2. Corpus (≥ 40 bodies, note §11) at default settings: ≥ 95 % mesh with no error, 0 inverted TET4, volume within 1 % of input, `ambiguous_tags` < 1 % of boundary facets. 3. Per-body mesh times recorded in the note (median, p95, and the 120 k-tet case must be < 30 s, the meshing budget of QUESTIONS #70); with `tetgen`, the same table for TetGen on clean inputs, and a recommendation on Gmsh/HXT (QUESTIONS #72) if either mesher misses the budget or the 95 % success rate. `Auto` picks TetGen for clean closed input (QUESTIONS #71). 4. A cancelled meshing job returns `Cancelled` within 1 s. 5. Only one TBB library is loaded in a process using both Manifold and fTetWild (test lists loaded modules). |
+| FEM-02 | `amg-tetwild-sys` (vcpkg overlay port, MPIR, shared vcpkg oneTBB) + `TetMesher` trait, fTetWild backend (in-process API or `.msh` subprocess fallback, note §12), `SurfaceInput`, global sizing, `transfer_patches`; optional TetGen backend behind `tetgen` | MESH-04, MESH-03, FND-05 | P1 | Review | 1. CI builds `amg-tetwild-sys` on Windows; `cargo deny` passes; THIRD_PARTY rows added. 2. Corpus (≥ 40 bodies, note §11) at default settings: ≥ 95 % mesh with no error, 0 inverted TET4, volume within 1 % of input, `ambiguous_tags` < 1 % of boundary facets. 3. Per-body mesh times recorded in the note (median, p95, and the 120 k-tet case must be < 30 s, the meshing budget of QUESTIONS #70); with `tetgen`, the same table for TetGen on clean inputs, and a recommendation on Gmsh/HXT (QUESTIONS #72) if either mesher misses the budget or the 95 % success rate. `Auto` picks TetGen for clean closed input (QUESTIONS #71). *Amended 2026-12-03 (coordinator, refinement log): the 30 s budget is met by `Auto` = TetGen on clean input with the `tetgen` feature; fTetWild's times are recorded and a default build (`tetgen` off) misses the budget on large parts. Done-when 2 is read per body (note §11).* 4. A cancelled meshing job returns `Cancelled` within 1 s. 5. Only one TBB library is loaded in a process using both Manifold and fTetWild (test lists loaded modules). |
 | FEM-03 | BC/load target mapping: `SimRef` → `PatchId` sets (DOC-06 resolver for solids, `resolve_group` for meshes), `study_geometry` (`SurfaceInput`, `PatchInfo`, `SurfaceProjector` impls), `map_target` (facets, edge regions, vertex snapping), `target_triangles` | FEM-02, FEM-13, DOC-06, BREP-08, BREP-09 | P1 | Todo | 1. Box, cylinder-with-hole and L-bracket fixtures: every face/edge/vertex `SimRef` maps to the expected patch and the mapped facet area equals the B-rep face area within 0.5 % (mesh deflection). 2. After an upstream edit that keeps the face (DOC-11 corpus case TNP-02-style), the BC still maps to the same face; a deleted face gives a diagnostic naming the BC, not a panic. 3. A mesh body with 3 face groups maps by group id and by fingerprint after a group renumbering. 4. `PatchInfo::Cylinder` axis within 1e-6 rad of the B-rep axis. |
 | FEM-04 | Linear static core: TET10 element (4-pt stiffness, B-matrix), quadrature tables, parallel assembly into reduced CSR (`TᵀKT`), direct solve via CMP-03 (multi-RHS per constraint key), Gauss-point stress, extrapolation and per-body nodal averaging, reactions, unconstrained-body detection, `solve_static` | FEM-15, CMP-03 | P1 | Todo | 1. Quadrature rules integrate all monomials up to their degree within 1e-14. 2. Golden: patch test (1e-10), cantilever (1 %), NAFEMS LE1 92.7 MPa and LE10 −5.38 MPa within 2 %, plate with hole Kt 3.02 within 3 %. 3. A free body gives `Unconstrained` naming it. 4. Two load cases with equal constraints factor once (counter). 5. Criterion bench `budget/fem-static-500k` (≈ 500 k DOF TET10 bracket, mesh from cache): assemble + factor + solve + recover < 30 s (vision), with the split recorded in note §8.1. 6. Result bit-identical across two runs (determinism). |
 | FEM-05 | Simulation workspace UI: workspace + toolbar, study browser tree (`BrowserProvider`), new-study dialog, study materials dialog, constraint and load dialogs for fixed, pin, frictionless, symmetry, force, pressure, bearing, gravity (QUESTIONS #3 first set), glyph overlays, edit/suppress/delete, load-case switcher | UI-02, UI-04, UI-05, RND-07, FEM-01, FEM-13 | P1 | Todo | 1. Kittest: create a static study, fix one face, add a 100 N force on another → the study record contains exactly those items (one undo entry each). 2. Glyphs (arrows for force, hatching for fixed, rings for pin) follow the target faces after an upstream edit (snapshot). 3. Selection filter allows only faces for pressure and only cylindrical faces for pin and bearing (kittest). 4. The browser shows an "out of date" badge after a geometry edit (kittest on FEM-01 status). 5. All dialogs accept expressions with units (`10 N`, `2 MPa`). |
@@ -827,7 +925,7 @@ note §10. "Corpus" = `testdata/fem/corpus/` (note §11).
 | FEM-14 | TET10 promotion and snapping (`promote_tet10`, `SurfaceProjector`), curved-element validity and straightening, local sizing (per-face, curvature, small features) via background size field, `QualityReport`, mesh cache (`MeshCache`) | FEM-02, BREP-09 | P1 | Todo | 1. Sphere r = 10 meshed at h = 2: TET10 volume error < 0.1 % (vs > 1 % for TET4). 2. 0 inverted elements after promotion over the corpus; straightened count recorded. 3. A per-face local size of h/4 gives a mean facet edge on that face within 20 % of the target. 4. Default model-based size (10 %) on a 100 mm cube gives a mean edge of 10 mm ± 20 %. 5. Re-solving with unchanged geometry and mesh settings performs 0 meshing calls (cache counter); changing a load does not invalidate the mesh. |
 | FEM-15 | Load and constraint discretisation: `map_target` regions, `ConstraintMap` (local frames, fixed/per-axis, pin, frictionless, symmetry, prescribed, conflict rules), `load_vector` (force, pressure, bearing, remote force and moment as distributing coupling, gravity, linear acceleration, rotation) | FEM-03, FEM-14 | P1 | Todo | 1. Each load's nodal resultant equals the requested force and moment within 1e-10 (relative), for flat and curved targets. 2. Bearing load resultant equals F and the pressure is zero on the unloaded half. 3. Pin with only radial fixed lets a shaft rotate (zero reaction torque) and slide axially. 4. Symmetry on a half model gives the same deflection as the full model within 0.5 % (golden, needs FEM-04 to run; the operator test runs here). 5. Conflicting constraints on one node produce one warning naming both and follow the precedence in note §6.2. |
 | FEM-16 | Bonded contacts: `find_contacts` (tolerance, opposed normals, AABB tree), node-to-surface ties in `ConstraintMap`, contact UI (auto, manage, exclude) | FEM-15, FEM-05 | P1 | Todo | 1. Two bonded blocks give the single-block tip deflection within 0.5 % (non-matching meshes). 2. Auto detection on a 3-body assembly fixture finds exactly the 2 touching pairs, none for a 0.5 mm gap at default tolerance. 3. Patch test across a planar tie with non-matching meshes: constant stress within 1e-6. 4. Unprojected slave nodes are counted and reported. |
-| FEM-17 | Study run job: `RunStudy` (mesh cache → `FeModel` → solve → `ResultsHeader` + blob → `SetExt`), progress per phase, cancel, `load_results`, result blob `store::{write, read}`, "save without results" | FEM-01, FEM-04, FEM-06, FEM-14 | P1 | Todo | 1. A cantilever study solves from a `Document` as a job; progress reaches 1.0 through ≥ 4 named phases; cancel in each phase returns `Cancelled` within 1 s and leaves the record unchanged. 2. Save→load keeps results; `load_results` returns fields equal to the in-memory ones (bit-identical f64). 3. The result blob of a 500 k DOF static model is ≤ 60 MB in the container. 4. An edit during the solve marks the new results `OutOfDate` on arrival (hash check). 5. Undo snapshots do not hold blob bytes (memory counter). |
+| FEM-17 | Study run job: `RunStudy` (mesh cache → `FeModel` → solve → `ResultsHeader` + blob → `SetExt`), progress per phase, cancel, `load_results`, result blob `store::{write, read}`, "save without results" | FEM-01, FEM-04, FEM-06, FEM-14, FEM-26 | P1 | Todo | 1. A cantilever study solves from a `Document` as a job; progress reaches 1.0 through ≥ 4 named phases; cancel in each phase returns `Cancelled` within 1 s and leaves the record unchanged. 2. Save→load keeps results; `load_results` returns fields equal to the in-memory ones (bit-identical f64). 3. The result blob of a 500 k DOF static model is ≤ 60 MB in the container. 4. An edit during the solve marks the new results `OutOfDate` on arrival (hash check). 5. Undo snapshots do not hold blob bytes (memory counter). |
 | FEM-18 | Mesh and solve UI: mesh settings dialog (model-based %, absolute, local controls), mesh preview with quality colouring, quality report panel, pre-check indicator, solve button with job panel integration, error toasts mapped to bodies/BCs | FEM-05, FEM-17 | P1 | Todo | 1. Kittest: pre-check shows the missing-material and missing-constraint diagnostics from FEM-01 and turns green when fixed. 2. Mesh preview shows element edges and colours poor elements (snapshot). 3. A solve runs without blocking the UI (no frame > 16 ms in the trace during a 500 k DOF solve). 4. `Unconstrained` from the solver highlights the named body. |
 | FEM-19 | Results tools UI: result type picker, legend and range controls, min/max markers, probes (click, list, export CSV), deformation scale and animation, load-case/mode switcher, reaction-force table, HTML report export (setup, mesh, materials, results images, tables) | FEM-06, FEM-17, FEM-18 | P1 | Todo | 1. Kittest: switching quantity re-binds the field without re-uploading geometry (RND-08 counter). 2. A probe at the cantilever root reports the same von Mises as `probe` within 1e-6. 3. Report export of the cantilever study writes one self-contained HTML file containing the setup tables, the min SF, max displacement and 3 images. 4. Mode switcher shows each mode's frequency. |
 | FEM-20 | Thermal stress: temperature field (uniform ΔT or from a FEM-09 solve) → thermal strain body load, `ThermalStress` study type | FEM-09, FEM-15 | P2 | Todo | 1. NAFEMS LE11: σzz at A within 3 % of −105 MPa. 2. A free bar heated by ΔT expands by αLΔT within 1e-6 with zero stress (1e-6 MPa). |
@@ -836,6 +934,7 @@ note §10. "Corpus" = `testdata/fem/corpus/` (note §11).
 | FEM-23 | Adaptive mesh refinement: Zienkiewicz–Zhu error estimate, refine size field where error is high, repeat until the max von Mises changes < 5 % or N passes (default 3), convergence plot | FEM-06, FEM-14, FEM-17 | P2 | Todo | 1. Plate with hole: from a coarse start, AMR reaches Kt within 3 % of 3.02 in ≤ 3 passes. 2. The convergence plot shows the per-pass max value and DOFs. 3. Cancel between passes keeps the last completed result. |
 | FEM-24 | Study geometry simplification: per-study exclusion of small features (fillets, holes below a size) and bodies via BREP-16 defeature on a study-private copy; the design is not touched | FEM-17, BREP-16 | P2 | Todo | 1. Removing fillets < 2 mm on a bracket fixture leaves the design's bodies unchanged (hash) and meshes the simplified copy. 2. BCs on removed faces give a diagnostic. 3. Out-of-date tracking includes the simplification settings. |
 | FEM-25 | CalculiX `.inp` export (C3D10, ties, BCs, loads, static and frequency steps) + differential tests against CalculiX (`ccx`, GPL, test-only, optional in CI) | FEM-04, FEM-07, FEM-16 | P2 | Todo | 1. The exported LE10 deck runs in ccx 2.21+ and its σyy at D agrees with ours within 1 %. 2. On 3 corpus parts, max displacement and max von Mises agree with ccx within 2 % (same mesh). 3. The export uses `VOIGT_ORDER` mapping explicitly (unit test on an anisotropic material line, MAT-04). |
+| FEM-26 | Out-of-process mesher: a helper executable (`amg-mesher`, built with `amg-tetwild-sys`) that runs fTetWild / TetGen on a surface sent over binary I/O (stdin/stdout or a temp file) and returns the TET4 mesh; `amg-fem` spawns it behind the `TetMesher` trait. A native crash becomes `FemError::Mesher`, cancel kills the child, progress comes as lines on stdout; `Auto` falls back TetGen → fTetWild when TetGen crashes. In-process calls stay available for tests (FEM-02 log, note §12) | FEM-02 | P1 | Todo | 1. TetGen on `thingi10k-94016` (segfaults in-process, FEM-02) returns `FemError::Mesher` and the caller keeps running; under `Auto` the body is meshed by fTetWild. 2. A child killed mid-run (simulated crash) gives `FemError::Mesher` with the exit code. 3. Cancel returns `Cancelled` within 1 s on the 120k-tet case (kill). 4. The full corpus runs 3 times in one process without a crash of the caller; per-body overhead of the helper < 0.3 s plus I/O (measured and recorded). 5. The helper is found next to the app binary and in test target dirs; a missing helper gives `MesherUnavailable`. |
 
 ## Testing
 - **Unit:** quadrature exactness; TET10 shape functions (partition of unity, Kronecker delta);
@@ -1085,8 +1184,103 @@ note §10. "Corpus" = `testdata/fem/corpus/` (note §11).
   fixtures. FEM-15: meaning of `Target::Bodies` for constraints and surface loads, edges
   between the same face pair. No `amg-ui` work (FEM-05).
 
+### 2026-12-03 - FEM-02 (tet meshing: amg-tetwild-sys, fTetWild, TetGen, tag transfer) landed, status Review
+**Landed.**
+- `amg-tetwild-sys` (new FFI crate, lane F). vcpkg overlay ports:
+  - `ports/ftetwild`: fTetWild 8118f810. Every source is pinned by SHA-512 and fed to its
+    FetchContent: geogram 1.9.6 (+ amgcl, libMeshb, rply), libigl 2.6.0, predicates, json.
+    Eigen, fmt, spdlog and the shared static oneTBB come from vcpkg. Everything is merged into
+    one static `amg_tetwild.lib` behind a C API (`amg_tetwild.h`, API version 1).
+  - `ports/mpir`: the builtin port forced to DLL, so the triplet stays static.
+  - `ports/tetgen`: TetGen 1.6.0 from libigl's mirror, with a C wrapper; vcpkg manifest feature
+    `tetgen`.
+  - Amalgam patches add cooperative cancellation and progress to fTetWild (60 polls,
+    18 progress points) and TetGen (main loops). They also silence fTetWild's unconditional
+    `_tracked_surface.stl` debug write into the working directory.
+  - Native calls run on a 64 MB-stack thread, serialised per process.
+  - Rust API: `available`, `version`, `Params`, `BackgroundMesh`, `tetrahedralize`, and
+    `tetgen::{Params, tetrahedralize}` (Interfaces).
+- `amg_fem::mesh`: `TetMesher`, `FTetWild`, `TetGen` (feature `tetgen`), `mesher`, `is_clean`,
+  `tet_mesh`, `SizeField` (global only; FEM-14 adds local sizes behind the same API),
+  `TetMesh`/`TetElems`/`BoundaryFacet` with boundary extraction, `quality`, `content_hash`,
+  `transfer_patches`/`TagReport`/`FEATURE_ANGLE`, `SurfaceBody::signed_volume`, and
+  `FemError::InvalidInput`.
+- Corpus `testdata/fem/` (46 bodies: 24 OCCT-tessellated cad parts with one OBJ group per B-rep
+  face, generated by `amg-features` example `gen_fem_corpus`; 14 clean and 8 dirty MESH-28
+  meshes) and `tests/corpus.rs`. Tests: `tests/tet_mesh.rs` (patches, volumes, two bodies,
+  model-based size, Auto, cancel timing) and `tests/tbb_single.rs`. Numbers in note §11.1.
+
+**Done-when evidence** (note §11.1):
+1. `amg-tetwild-sys` builds in CI's Windows jobs (vcpkg default dependencies now include
+   `ftetwild`; the clippy job installs `tetgen` for `--all-features`); `cargo deny` passes;
+   THIRD_PARTY rows added.
+2. Read per body (note §11, coordinator 2026-12-03): fTetWild meshes 46/46. There are 0 inverted
+   TET4 and the volume error is at most 0.85 %. 44/46 = 95.7 % meet every criterion; the two
+   that do not are `gusset_bracket` (ambiguous 1.74 %) and `thingi10k-125947` (1.22 %).
+3. **Amended** (coordinator, 2026-12-03, option A): the 30 s budget is met by `Auto` = TetGen on
+   clean input with `tetgen` (120k-tet flange case: 142.7k tets in 1.8 s). fTetWild needs 65 s
+   (quiet machine) to 109 s (loaded) for 142k tets. fTetWild corpus: median 2.8 s, p95 18.6 s,
+   max 107.6 s. TetGen (38 clean bodies): median 0.15 s, p95 3.4 s, max 95 s (4.07 M tets: TetGen
+   keeps the fine input triangulation). **A default build (`tetgen` off) misses the budget on
+   large parts.** Gmsh/HXT recommendation appended to QUESTIONS #72. `Auto` picks TetGen for
+   clean input (`auto_picks_tetgen_only_for_clean_input`, corpus run).
+4. A 140k-tet cylinder cancelled at 5 points returns `Cancelled` in 1–18 ms. The longest poll gap
+   is 0.21 s at 140k tets and 1.4 s at 1M tets.
+5. `tbb_single` passes: Manifold union plus fTetWild in one process, no TBB DLL loaded
+   (`mpir.dll` is listed, which proves the module listing works).
+
+**Deviations.**
+- `TetMesh` has two extra fields, `envelope` and `tags`.
+- `TetMesh::quality` takes `dofs_per_node`.
+- Envelope ε = min(1e-3 diag, 0.1 h_min) instead of 0.05 h_min. With 0.05 the 120k case took
+  39 s instead of 24 s on a cylinder.
+- Tag-transfer δ = 2.5 ε, and "ambiguous" means a straddled *feature* edge (input normals
+  > 30°), per note §4.2.
+- `tetwild` is a default feature of `amg-fem` (owner OK for the MPIR LGPL DLL); `tetgen` stays
+  off by default.
+- The corpus is generated from S02 fixtures and kernel-built parts rather than "20 STEP parts"
+  (no such STEP set exists in the repo).
+
+**Found.**
+- TetGen segfaults deterministically on `thingi10k-94016`, a body that passes `is_clean`.
+- fTetWild hit an access violation once, on the same body, in 1 of 3 full corpus runs; it is
+  not reproducible alone.
+- Either crash kills the caller. This led to the new WP **FEM-26 (out-of-process mesher)**,
+  which FEM-17 now depends on.
+
+**Leftovers.**
+- FEM-26 (crash isolation).
+- FEM-14: remesh the surface to the size field before TetGen; local sizes in `SizeField`.
+- fTetWild is not deterministic with TBB: tet counts vary by a few % between runs. Document or
+  offer `threads = 1` for reproducible meshes (cache keys use the content hash, so this is
+  safe).
+- Stage-4 progress is coarse.
+- Gmsh/HXT decision (QUESTIONS #72).
+- After merge, every vcpkg install tree needs `vcpkg install` (Interface changes).
+
 ## Interface changes
 Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs".
+### 2026-12-03: FEM-02 (lane F; additive, flagged for the coordinator)
+- New crate `amg-tetwild-sys` (lane F, as planned in Interfaces → Roadmap / S00).
+  `crates/amg-testkit/tests/layering.rs` (FND, S00 allow-list): `amg-tetwild-sys` added as a
+  leaf crate like `amg-manifold-sys`, `amg-fem → amg-tetwild-sys` added, and the crate count
+  24 → 25 (`workspace_has_the_25_architecture_crates`).
+- `vcpkg.json` (FND-05): `ftetwild` added to the default dependencies (pulls `mpir`, `eigen3`,
+  `fmt`, `spdlog`, `tbb`), new manifest feature `tetgen`. Overlay ports `ports/ftetwild`,
+  `ports/mpir` (builtin MPIR forced to DLL linkage: the triplet stays static for every other
+  port, so OCCT/Manifold ABI hashes and binary caches are unchanged), `ports/tetgen`. **Every
+  install tree (the shared `vcpkg_installed`, each worker's `AMG_VCPKG_INSTALLED`) needs a
+  `vcpkg install` after the merge**, because `amg-fem`'s default feature `tetwild` links
+  fTetWild (about 4 min on a binary-cache miss, then cached).
+- `.github/workflows/ci.yml` (FND): the clippy job installs the vcpkg feature `tetgen`, since its
+  `--all-features` step turns on `amg-fem/tetgen`. Two added lines, nothing else changed.
+- `docs/dev-setup.md`: a troubleshooting entry for the fTetWild install.
+- `amg-features` (shared, lane F module only): a new example `examples/gen_fem_corpus.rs`
+  (`required-features = ["occt"]`) that regenerates `testdata/fem/corpus/*.obj`; no library code.
+- `THIRD_PARTY.md`: fTetWild, geogram, libigl, predicates, JSON, Eigen, spdlog/fmt, MPIR,
+  TetGen rows; oneTBB, smallvec and rayon rows mention `amg-fem`.
+- `amg-fem` dev-dependency `amg-mesh` gains the `manifold` feature (Done-when 5 test) and `toml`.
+
 ### 2026-12-03: FEM-13 (lane F; additive)
 - `amg_fem::model::Target` gained the variant `Union(Vec<Target>)` and helpers; `LoadCase` gained
   `constraint_key`. Records are unaffected (items store `Target::unresolved()`); exhaustive

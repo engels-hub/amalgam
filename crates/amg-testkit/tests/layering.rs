@@ -29,8 +29,11 @@ const DOMAINS: &[&str] = &[
 /// crate above the foundation layer may also use the whole foundation layer.
 fn allowed(krate: &str) -> Option<BTreeSet<&'static str>> {
     let extra: Vec<&'static str> = match krate {
-        // amg-manifold-sys: FFI crate created by MESH-05 (ADR-003).
-        "amg-core" | "amg-occt-sys" | "amg-manifold-sys" => return Some(BTreeSet::new()),
+        // amg-manifold-sys: FFI crate created by MESH-05 (ADR-003); amg-tetwild-sys: FFI crate
+        // created by FEM-02 (ADR-008, note simulation-fem §3).
+        "amg-core" | "amg-occt-sys" | "amg-manifold-sys" | "amg-tetwild-sys" => {
+            return Some(BTreeSet::new());
+        }
         // S00 §Interfaces: `TriSoup` borrows `amg_core::Point3`. Never a domain crate, since
         // domain crates dev-depend on the testkit.
         "amg-testkit" => return Some(["amg-core"].into()),
@@ -46,7 +49,7 @@ fn allowed(krate: &str) -> Option<BTreeSet<&'static str>> {
         // (ADR-013 "NURBS math shared later by Form").
         "amg-subd" => vec!["amg-brep", "amg-mesh", "amg-nurbs"],
         "amg-io" => vec!["amg-brep", "amg-mesh", "amg-sketch", "amg-materials"],
-        "amg-fem" => vec!["amg-mesh", "amg-materials"],
+        "amg-fem" => vec!["amg-mesh", "amg-materials", "amg-tetwild-sys"],
         "amg-topopt" => vec!["amg-fem", "amg-implicit", "amg-mesh"],
         "amg-am" => vec!["amg-mesh", "amg-implicit", "amg-io"],
         "amg-doc" => DOMAINS.to_vec(),
@@ -147,10 +150,10 @@ fn workspace() -> (BTreeSet<String>, Vec<Edge>) {
 }
 
 #[test]
-fn workspace_has_the_24_architecture_crates() {
+fn workspace_has_the_25_architecture_crates() {
     let (names, _) = workspace();
     let amg: Vec<_> = names.iter().filter(|n| n.starts_with("amg-")).collect();
-    assert_eq!(amg.len(), 24, "amg-* packages: {amg:?}");
+    assert_eq!(amg.len(), 25, "amg-* packages: {amg:?}");
     for n in amg {
         assert!(allowed(n).is_some(), "{n} has no allow-list entry");
     }

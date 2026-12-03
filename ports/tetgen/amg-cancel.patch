@@ -1,0 +1,111 @@
+diff --git a/tetgen.cxx b/tetgen.cxx
+index 899a47b..f94d13c 100644
+--- a/tetgen.cxx
++++ b/tetgen.cxx
+@@ -12119,6 +12119,7 @@ void tetgenmesh::incrementaldelaunay(clock_t& tv)
+ 
+ 
+   for (i = 4; i < in->numberofpoints; i++) {
++    AMG_TETGEN_CHECK();
+     if (pointtype(permutarray[i]) == UNUSEDVERTEX) {
+       setpointtype(permutarray[i], VOLVERTEX);
+     }
+@@ -15256,6 +15257,7 @@ void tetgenmesh::delaunizesegments()
+ 
+   // Loop until 'subsegstack' is empty.
+   while (subsegstack->objects > 0l) {
++    AMG_TETGEN_CHECK();
+     // seglist is used as a stack.
+     subsegstack->objects--;
+     psseg = (face *) fastlookup(subsegstack, subsegstack->objects);
+@@ -17691,6 +17693,7 @@ void tetgenmesh::refineregion(face &splitsh, arraypool *cavpoints,
+   }
+ 
+   while (subsegstack->objects > 0l) {
++    AMG_TETGEN_CHECK();
+     // seglist is used as a stack.
+     subsegstack->objects--;
+     paryseg = (face *) fastlookup(subsegstack, subsegstack->objects);
+@@ -17787,6 +17790,7 @@ void tetgenmesh::constrainedfacets()
+   facetcount = 0;
+ 
+   while (subfacstack->objects > 0l) {
++    AMG_TETGEN_CHECK();
+ 
+     subfacstack->objects--;
+     parysh = (face *) fastlookup(subfacstack, subfacstack->objects);
+@@ -20361,6 +20365,7 @@ int tetgenmesh::recoversegments(arraypool *misseglist, int fullsearch,
+ 
+   // Loop until 'subsegstack' is empty.
+   while (subsegstack->objects > 0l) {
++    AMG_TETGEN_CHECK();
+     // seglist is used as a stack.
+     subsegstack->objects--;
+     paryseg = (face *) fastlookup(subsegstack, subsegstack->objects);
+@@ -20786,6 +20791,7 @@ int tetgenmesh::recoversubfaces(arraypool *misshlist, int steinerflag)
+ 
+   // Loop until 'subfacstack' is empty.
+   while (subfacstack->objects > 0l) {
++    AMG_TETGEN_CHECK();
+ 
+     subfacstack->objects--;
+     parysh = (face *) fastlookup(subfacstack, subfacstack->objects);
+@@ -27128,6 +27134,7 @@ void tetgenmesh::repairencsegs(REAL *param, int qflag, int chkencflag)
+ 
+   while (ref_segment &&
+          ((badsubsegs->items > 0) || (split_segments_pool->items > 0))) {
++    AMG_TETGEN_CHECK();
+   
+     if (badsubsegs->items > 0) {
+       badsubsegs->traversalinit();
+@@ -27968,6 +27975,7 @@ void tetgenmesh::repairencfacs(REAL *param, int qflag, int chkencflag)
+ 
+   while (ref_subface &&
+          ((badsubfacs->items > 0) || (split_subfaces_pool->items > 0))) {
++    AMG_TETGEN_CHECK();
+ 
+     if (badsubfacs->items > 0) {
+       badsubfacs->traversalinit();
+@@ -29035,6 +29043,7 @@ void tetgenmesh::repairbadtets(REAL queratio, int chkencflag)
+   int i;
+ 
+   while ((badtetrahedrons->items > 0) || (check_tets_list->objects > 0)) {
++    AMG_TETGEN_CHECK();
+ 
+     if (badtetrahedrons->items > 0) {
+       badtetrahedrons->traversalinit();
+@@ -29736,6 +29745,7 @@ long tetgenmesh::lawsonflip3d(flipconstraints *fc)
+ 
+ 
+   while (flippool->items != 0l) {
++    AMG_TETGEN_CHECK();
+     if (b->verbose > 2) {
+       printf("      Lawson flip %ld faces.\n", flippool->items);
+     }
+diff --git a/tetgen.h b/tetgen.h
+index ef67b5d..86b81c8 100644
+--- a/tetgen.h
++++ b/tetgen.h
+@@ -2484,6 +2484,22 @@ void tetrahedralize(char *switches, tetgenio *in, tetgenio *out,
+ //============================================================================//
+ 
+ 
++// Amalgam (ports/tetgen, S13 FEM-02): cooperative cancellation. amg_tetgen_check() throws
++// AMG_TETGEN_CANCELLED (an int, like terminatetetgen in library mode) once the installed
++// callback returns non-zero; the callback is consulted every 64 calls.
++#define AMG_TETGEN_CANCELLED 100
++extern int (*amg_tetgen_cancel_fn)(void *);
++extern void *amg_tetgen_cancel_user;
++inline void amg_tetgen_check()
++{
++  static thread_local unsigned amg_counter = 0;
++  if ((++amg_counter & 63u) == 0 && amg_tetgen_cancel_fn != NULL &&
++      amg_tetgen_cancel_fn(amg_tetgen_cancel_user) != 0) {
++    throw (int) AMG_TETGEN_CANCELLED;
++  }
++}
++#define AMG_TETGEN_CHECK() amg_tetgen_check()
++
+ inline void terminatetetgen(tetgenmesh *m, int x)
+ {
+ #ifdef TETLIBRARY

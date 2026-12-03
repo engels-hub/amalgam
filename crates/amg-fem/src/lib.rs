@@ -89,6 +89,9 @@ pub enum FemError {
         /// What it reported.
         reason: String,
     },
+    /// The mesher input or settings are unusable (empty surface, bad size, missing body).
+    #[error("invalid mesher input: {0}")]
+    InvalidInput(String),
     /// The requested mesher is not compiled in.
     #[error("mesher `{0}` is not built in (cargo feature)")]
     MesherUnavailable(&'static str),

@@ -362,11 +362,16 @@ dependencies = [
  "amg-jobs",
  "amg-materials",
  "amg-mesh",
+ "amg-testkit",
+ "amg-tetwild-sys",
  "blake3",
  "proptest",
+ "rayon",
  "serde",
  "serde_json",
+ "smallvec 1.16.3",
  "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]
@@ -593,6 +598,13 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "wgpu",
+]
+
+[[package]]
+name = "amg-tetwild-sys"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -133,6 +133,13 @@ cargo nextest run --workspace
   `winget upgrade --id Git.Git --source winget`.
 - **New tools not found right after install:** open a new terminal. Running shells keep their
   old `PATH`.
+- **`amg-tetwild-sys` build fails with "fTetWild not found":** `amg-fem`'s default `tetwild`
+  feature links the vcpkg-built fTetWild (overlay port `ports/ftetwild`, plus `ports/mpir`,
+  FEM-02). Re-run the manifest install in the repo root (`vcpkg install --triplet
+  x64-windows-amg`, or with `--x-install-root=<dir>` and `AMG_VCPKG_INSTALLED=<dir>`). A first
+  build takes about 4 minutes and ends up in the binary cache. TetGen (AGPL-3.0, cargo feature
+  `amg-fem/tetgen`) needs `--x-feature=tetgen` as well. `mpir.dll` is copied next to the
+  binaries by `amg-tetwild-sys/build.rs`.
 
 ## 9. Bumping pins
 

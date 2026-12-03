@@ -61,6 +61,8 @@ jobs:
       - uses: ./.github/actions/vcpkg
         with:
           vcpkg-tag: ${{ env.VCPKG_TAG }}
+          # FEM-02: `--all-features` turns on `amg-fem/tetgen` (TetGen, AGPL-3.0, ADR-012).
+          features: tetgen
       - name: clippy (default features)
         run: cargo clippy --workspace --all-targets -- -D warnings
       # Feature-gated code (tracy, copyleft-gated backends, …) is linted too.
