@@ -16,9 +16,14 @@ amg-materials.workspace = true
 # FEM-01: the study record stores these types as JSON (already workspace dependencies).
 serde.workspace = true
 thiserror.workspace = true
+# FEM-13: `LoadCase::constraint_key` hashes the canonical JSON of the constraints (both already
+# workspace dependencies; `float_roundtrip` as in amg-materials, so f64 values parse bit-exact).
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+blake3.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
+# FEM-13: serde round trips of every constraint and load variant.
+proptest.workspace = true
 
 [lints]
 workspace = true

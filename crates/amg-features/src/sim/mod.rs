@@ -15,8 +15,15 @@
 //! - **Pre-check.** [`Study::precheck`] is Fusion's "ready to solve" check, a pure function
 //!   shared by the UI and the CLI; each finding has a stable [`codes`] name.
 //!
-//! Target resolution (`study_geometry`, `resolve_load_case`) is FEM-03/FEM-13, the solve job
-//! FEM-17. Call [`link`] from a binary or test so the module is linked in.
+//! - **Load cases** (FEM-13, shared with S14). [`LoadCaseDef`] holds `amg-fem` constraints and
+//!   loads with document targets ([`SimRef`]). [`study_geometry`] turns the study bodies into an
+//!   analysis surface with patch ids ([`StudyGeometry`]), [`resolve_load_case`] fills each
+//!   item's `amg_fem::model::Target` from its references (a diagnostic per reference that does
+//!   not resolve), and [`target_triangles`] gives a target's world-space triangles (voxel
+//!   boundary conditions in S14, glyphs in the UI).
+//!
+//! Mapping targets onto tet meshes is FEM-03/FEM-15, the solve job FEM-17. Call [`link`] from a
+//! binary or test so the module is linked in.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -32,6 +39,12 @@ use amg_materials::{IsoPolicy, Material, MaterialId};
 use serde::{Deserialize, Serialize};
 
 use crate::mesh::MeshEntityRef;
+
+mod geometry;
+mod resolve;
+
+pub use geometry::{GeometryOptions, PatchKey, StudyGeometry, study_geometry, target_triangles};
+pub use resolve::resolve_load_case;
 
 /// Extension kind of a study.
 pub const STUDY_KIND: &str = "fem.study";
@@ -155,7 +168,7 @@ impl SimRef {
 }
 
 /// An `amg-fem` constraint or load with its document targets. The item's own `Target` is
-/// filled by `resolve_load_case` (FEM-13) and stored as `Target::Faces(vec![])`.
+/// filled by [`resolve_load_case`] (FEM-13) and stored as `Target::unresolved()`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BcDef<T> {
     /// Display name ("Fixed 1"); UI-only, not part of the inputs hash.
@@ -377,6 +390,16 @@ pub mod codes {
     pub const EMPTY_TARGET: &str = "empty-target";
     /// An active constraint or load targets a body that is not in the study (error).
     pub const TARGET_OUTSIDE_STUDY: &str = "target-outside-study";
+    /// FEM-13 `resolve_load_case`: a picked face, edge, vertex, face group, body or point no
+    /// longer resolves (error; one per reference).
+    pub const UNRESOLVED_TARGET: &str = "unresolved-target";
+    /// FEM-13: a reference that cannot carry a load or constraint, such as sketch or
+    /// construction geometry or a seam edge (error; one per reference).
+    pub const UNSUPPORTED_TARGET: &str = "unsupported-target";
+    /// FEM-13: a reference resolved only by its geometry or with a naming warning (warning).
+    pub const WEAK_TARGET: &str = "weak-target";
+    /// FEM-13 `study_geometry`: a body with several placements; the first is used (info).
+    pub const MULTIPLE_PLACEMENTS: &str = "multiple-placements";
 }
 
 impl Study {

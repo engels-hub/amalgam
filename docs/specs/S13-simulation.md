@@ -129,25 +129,37 @@ pub struct BodyIx(pub u16);
 pub mod mesh {                                   // FEM-02, FEM-14
     use super::*;
     /// One closed surface per body, a patch per triangle (FEM-02).
-    #[derive(Clone, Debug)]
+    /// FEM-13 (data; built by `amg_features::sim::study_geometry`).
+    #[derive(Clone, Debug, Default, PartialEq)]
     pub struct SurfaceInput {
-        pub bodies: Vec<SurfaceBody>,
+        pub bodies: Vec<SurfaceBody>,            // bodies[i].body == BodyIx(i)
     }
-    #[derive(Clone, Debug)]
+    impl SurfaceInput {
+        pub fn body(&self, ix: BodyIx) -> Option<&SurfaceBody>;
+        pub fn triangle_count(&self) -> usize;
+    }
+    #[derive(Clone, Debug, PartialEq)]
     pub struct SurfaceBody {
         pub body: BodyIx,
-        pub positions: Vec<Point3>,
-        pub tris: Vec<[u32; 3]>,
+        pub positions: Vec<Point3>,              // welded, world frame
+        pub tris: Vec<[u32; 3]>,                 // CCW seen from outside
         pub patch: Vec<PatchId>,                 // len == tris.len()
         /// Patch kind for frames and sizing: plane / cylinder (axis, radius) / other.
         pub patch_info: std::collections::BTreeMap<PatchId, PatchInfo>,
     }
+    impl SurfaceBody {
+        pub fn triangle(&self, t: usize) -> [Point3; 3];
+        pub fn patch_triangles(&self, patch: PatchId) -> impl Iterator<Item = usize> + '_;
+        pub fn patch_area(&self, patch: PatchId) -> f64;
+        pub fn patches(&self) -> Vec<PatchId>;
+    }
+    pub fn triangle_area(t: &[Point3; 3]) -> f64;
     #[derive(Clone, Debug, PartialEq)]
     pub enum PatchInfo {
-        Plane { origin: Point3, normal: Vec3 },
-        Cylinder { origin: Point3, axis: Vec3, radius: f64 },
-        Curved { min_radius: f64 },              // from B-rep curvature or mesh fit
-        Other,
+        Plane { origin: Point3, normal: Vec3 /* unit, outward */ },
+        Cylinder { origin: Point3, axis: Vec3 /* unit */, radius: f64 },
+        Curved { min_radius: f64 },              // sphere radius, torus min(minor, |major − minor|)
+        Other,                                   // cones, B-splines, unknown
     }
     /// Exact surface for mid-node snapping (implemented in amg-features::sim).
     pub trait SurfaceProjector: Send + Sync {
@@ -243,13 +255,27 @@ pub mod model {                                  // FEM-13 (types), FEM-15 (disc
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub enum Target {
         Faces(Vec<(BodyIx, PatchId)>),
-        /// Edge between two patches (both on the same body).
+        /// Edge between two patches (both on the same body; the resolver stores a < b).
         Edge { body: BodyIx, a: PatchId, b: PatchId },
         /// Point (snapped to the nearest edge node, or any boundary node).
         Vertex { body: BodyIx, at: Point3 },
-        Bodies(Vec<BodyIx>),                     // body loads
+        Bodies(Vec<BodyIx>),                     // body loads, or a whole body picked
+        /// FEM-13: several edges/vertices or mixed kinds for one item. Canonical (from
+        /// `union`): ≥ 2 members, none a Union or empty, ≤ 1 Faces and ≤ 1 Bodies member,
+        /// order faces, bodies, edges, vertices.
+        Union(Vec<Target>),
     }
-    impl Target { pub fn unresolved() -> Target; /* Faces(vec![]): stored in records until FEM-13 resolves */ }
+    impl Target {
+        pub fn unresolved() -> Target;           // Faces(vec![]): stored in records until resolved
+        /// FEM-13: canonical cover of `parts` (flatten, merge+sort+dedup faces and bodies,
+        /// dedup edges (a,b)≡(b,a) and vertices, drop empty parts; 0 → unresolved, 1 kind →
+        /// plain variant, else Union).
+        pub fn union(parts: impl IntoIterator<Item = Target>) -> Target;
+        pub fn is_empty(&self) -> bool;
+        pub fn members(&self) -> &[Target];      // a Union's members, else [self]
+        pub fn bodies(&self) -> Vec<BodyIx>;     // ascending, unique
+        pub fn patches(&self) -> Vec<(BodyIx, PatchId)>;   // faces + both sides of edges
+    }
     #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
     pub struct Axes(pub u8);                     // bit mask: 1 = x/radial, 2 = y/tangential, 4 = z/axial
     impl Axes { pub const ALL: Axes = Axes(0b111); }
@@ -287,10 +313,13 @@ pub mod model {                                  // FEM-13 (types), FEM-15 (disc
         pub fn target_mut(&mut self) -> Option<&mut Target>;
         pub fn needs_target(&self) -> bool;
     }
+    /// Built by `amg_features::sim::resolve_load_case`: suppressed items are left out, so
+    /// `constraints[i]` is the i-th active constraint of the document case.
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct LoadCase { pub name: String, pub constraints: Vec<Constraint>, pub loads: Vec<Load> }
     impl LoadCase {
-        /// Hash of the constraint set only (load cases with equal keys share a factorisation).
+        /// FEM-13: blake3 of the constraints' canonical JSON, in order (load cases with equal
+        /// keys share a factorisation; names and loads don't count).
         pub fn constraint_key(&self) -> [u8; 32];
     }
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -619,6 +648,10 @@ pub mod codes {
     pub const UNCONSTRAINED_BODY: &str = "unconstrained-body";     // Error; Warning if auto contacts may tie it
     pub const EMPTY_TARGET: &str = "empty-target";                 // Error
     pub const TARGET_OUTSIDE_STUDY: &str = "target-outside-study"; // Error
+    pub const UNRESOLVED_TARGET: &str = "unresolved-target";       // Error (FEM-13, per ref)
+    pub const UNSUPPORTED_TARGET: &str = "unsupported-target";     // Error (FEM-13, per ref)
+    pub const WEAK_TARGET: &str = "weak-target";                   // Warning (FEM-13, per ref)
+    pub const MULTIPLE_PLACEMENTS: &str = "multiple-placements";   // Info (FEM-13 study_geometry)
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StudyStatus { NotSolved, Solved, OutOfDate, Invalid(String) }
@@ -628,21 +661,54 @@ pub fn next_study_key(d: &Design) -> ExtKey;                           // ids ne
 pub fn delete_study_command(key: ExtKey) -> Command;                   // SetExt { record: None }
 pub fn studies(d: &Design) -> Vec<(ExtKey, Result<Study, SimError>)>;  // Design::exts_of_kind, key order
 
-/// FEM-13: document targets → geometric patches (also used by S14 for voxel BCs).
+/// FEM-13 (as landed, crates/amg-features/src/sim/geometry.rs): document targets → geometric
+/// patches (also used by S14 for voxel BCs). Patch ids run across the model in body order, then
+/// B-rep face index / mesh group id. World frame of each body's first placement.
 pub struct StudyGeometry {
     pub input: Arc<amg_fem::mesh::SurfaceInput>,
     pub body_ix: Vec<(BodyId, amg_fem::BodyIx)>,
     pub patch_of: std::collections::BTreeMap<(BodyId, PatchKey), amg_fem::PatchId>,
-    pub projector: Arc<dyn amg_fem::mesh::SurfaceProjector>,
-    pub geometry_keys: Vec<(BodyId, [u8; 32])>,
+    pub projector: Arc<dyn amg_fem::mesh::SurfaceProjector>,   // FEM-13: onto patch triangles; FEM-03: BREP-09
+    pub geometry_keys: Vec<(BodyId, [u8; 32])>,                // Evaluated::body_key, else surface hash
+    pub placement: Vec<(BodyId, amg_core::Transform)>,         // body space → world
+    pub deflection: Vec<(BodyId, f64)>,                        // per solid: chordal deflection used, mm
+    pub diagnostics: Vec<amg_fem::FemDiagnostic>,              // codes::MULTIPLE_PLACEMENTS (Info)
 }
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+impl std::fmt::Debug for StudyGeometry { /* summary */ }
+impl StudyGeometry {
+    /// Any body list (S14 passes preserve bodies; `study_geometry` the study bodies); duplicates
+    /// dropped. Errors: NoBodies, Geometry(body, why) (missing, implicit/form, no B-rep,
+    /// tessellation), Cancelled. Progress per body on `ctx`.
+    pub fn build(bodies: &[BodyId], e: &Evaluated, opts: &GeometryOptions, ctx: &amg_jobs::JobCtx) -> Result<StudyGeometry, SimError>;
+    pub fn ix_of(&self, b: BodyId) -> Option<amg_fem::BodyIx>;
+    pub fn body_of(&self, ix: amg_fem::BodyIx) -> Option<BodyId>;
+    pub fn patch(&self, b: BodyId, key: PatchKey) -> Option<amg_fem::PatchId>;
+    pub fn key_of(&self, patch: amg_fem::PatchId) -> Option<(BodyId, PatchKey)>;
+    pub fn patch_info(&self, ix: amg_fem::BodyIx, patch: amg_fem::PatchId) -> Option<&amg_fem::mesh::PatchInfo>;
+    /// Common plane/cylinder of a face target (1e-9 rel.), for pins, bearings, symmetry and S14 GEN-15.
+    pub fn target_patch_info(&self, t: &amg_fem::model::Target) -> Option<amg_fem::mesh::PatchInfo>;
+}
+/// Solid tessellation for the analysis surface; default 0.05 % of the bbox diagonal, ≤ 0.1 mm, 0.3 rad.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeometryOptions { pub deflection: f64, pub max_deflection: f64, pub angular: f64 }
+impl Default for GeometryOptions { fn default() -> Self; }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PatchKey { BrepFace(u32), MeshGroup(u32) }
+/// `StudyGeometry::build(&s.study_bodies(d, e), e, &GeometryOptions::default(), ctx)`.
 pub fn study_geometry(s: &Study, d: &Design, e: &Evaluated, ctx: &amg_jobs::JobCtx) -> Result<StudyGeometry, SimError>;
-/// Fills each item's `Target` from its `SimRef`s; unresolved refs → diagnostics, not panics.
+/// Fills each active item's `Target` from its `SimRef`s (combined with `Target::union`);
+/// suppressed items left out. Per reference: B-rep face/edge/vertex via `Evaluated::resolve`
+/// (edge → Edge between its two faces; vertex → Vertex at its world point), mesh group via
+/// `mesh::resolve_group`, body → Bodies, point → Vertex on the nearest body within 1e-3 of the
+/// model diagonal. Body loads ignore targets except Temperature (bodies from its refs).
+/// Diagnostics (target = "<case> / <item>"): UNRESOLVED_TARGET per ref that fails,
+/// UNSUPPORTED_TARGET per sketch/construction ref or seam edge, TARGET_OUTSIDE_STUDY,
+/// WEAK_TARGET (warning: fingerprint/widened/split match), EMPTY_TARGET per item with no refs.
 pub fn resolve_load_case(c: &LoadCaseDef, g: &StudyGeometry, d: &Design, e: &Evaluated)
     -> (amg_fem::model::LoadCase, Vec<amg_fem::FemDiagnostic>);
-/// World-space triangles of a resolved target (for S14 voxel mapping and UI glyphs).
+/// World-space triangles of a resolved target (for S14 voxel mapping and UI glyphs): face
+/// patches' triangles, all triangles of bodies, an edge as degenerate [p, q, q] segments shared
+/// by its two patches, a vertex as [p, p, p], a union in member order.
 pub fn target_triangles(g: &StudyGeometry, t: &amg_fem::model::Target) -> Vec<[amg_core::Point3; 3]>;
 
 /// FEM-17: the solve job (mesh cache → model → solve → result blob → SetExt).
@@ -757,7 +823,7 @@ note §10. "Corpus" = `testdata/fem/corpus/` (note §11).
 | FEM-10 | Linear buckling: geometric stiffness from a static pre-stress, generalised eigen (CMP-04 with LDLᵀ), buckling factors and shapes, study type and UI | FEM-07 | P2 | Todo | 1. Fixed-free column L/r = 100: first factor within 2 % of π²EI/(4L²). 2. A plate in shear gives a positive first factor and the expected wrinkle shape (snapshot). 3. Tensile pre-stress reports "no buckling in range" instead of negative factors. |
 | FEM-11 | Nonlinear static: Newton–Raphson with load stepping and cut-back, total Lagrangian large displacement, J2 plasticity with bilinear hardening (radial return, consistent tangent), plastic strain results | FEM-04, FEM-06 | P2 | Todo | 1. Elastica cantilever PL²/EI = 2: tip deflection/L within 2 % of 0.4934. 2. Thick cylinder, elastic–perfectly plastic: collapse pressure within 2 % of (2σ_y/√3) ln(b/a). 3. Uniaxial bar with bilinear hardening matches the analytic stress–strain curve within 0.5 %. 4. Quadratic Newton convergence observed (residual ratio log table recorded). |
 | FEM-12 | Event simulation (explicit dynamics, drop test): central differences, HRZ lumped mass, Courant step, mass scaling, GPU internal forces, time-history results and animation | FEM-11, CMP-05 | P3 | Todo | 1. Elastic wave in a bar: speed within 2 % of √(E/ρ); total energy drift < 1 % over 10 transits. 2. Drop of a block on a rigid plane: rebound velocity matches the elastic impact estimate within 5 %. 3. 1 M elements, 10 k steps < 10 min on the GPU. |
-| FEM-13 | Shared load-case model: `amg_fem::model::{Target, Constraint, Load, LoadCase, ContactPair}` types, `amg_features::sim::{LoadCaseDef, BcDef, SimRef}`, `resolve_load_case` (targets → `Target`), `target_triangles`; reused by S14 | FEM-01, DOC-06 | P1 | Todo | 1. All P1 constraint and load variants round-trip serde (proptest). 2. `resolve_load_case` on the FEM-03 fixtures returns the expected `Target`s and a diagnostic per unresolved ref. 3. `target_triangles` of a face target has the face's area within the tessellation bound. 4. A GEN-05-style test maps a load case to voxel boundary cells using only this API (no `amg-fem` mesh types). |
+| FEM-13 | Shared load-case model: `amg_fem::model::{Target, Constraint, Load, LoadCase, ContactPair}` types, `amg_features::sim::{LoadCaseDef, BcDef, SimRef}`, `resolve_load_case` (targets → `Target`), `target_triangles`; reused by S14 | FEM-01, DOC-06 | P1 | Review | 1. All P1 constraint and load variants round-trip serde (proptest). 2. `resolve_load_case` on the FEM-03 fixtures returns the expected `Target`s and a diagnostic per unresolved ref. 3. `target_triangles` of a face target has the face's area within the tessellation bound. 4. A GEN-05-style test maps a load case to voxel boundary cells using only this API (no `amg-fem` mesh types). |
 | FEM-14 | TET10 promotion and snapping (`promote_tet10`, `SurfaceProjector`), curved-element validity and straightening, local sizing (per-face, curvature, small features) via background size field, `QualityReport`, mesh cache (`MeshCache`) | FEM-02, BREP-09 | P1 | Todo | 1. Sphere r = 10 meshed at h = 2: TET10 volume error < 0.1 % (vs > 1 % for TET4). 2. 0 inverted elements after promotion over the corpus; straightened count recorded. 3. A per-face local size of h/4 gives a mean facet edge on that face within 20 % of the target. 4. Default model-based size (10 %) on a 100 mm cube gives a mean edge of 10 mm ± 20 %. 5. Re-solving with unchanged geometry and mesh settings performs 0 meshing calls (cache counter); changing a load does not invalidate the mesh. |
 | FEM-15 | Load and constraint discretisation: `map_target` regions, `ConstraintMap` (local frames, fixed/per-axis, pin, frictionless, symmetry, prescribed, conflict rules), `load_vector` (force, pressure, bearing, remote force and moment as distributing coupling, gravity, linear acceleration, rotation) | FEM-03, FEM-14 | P1 | Todo | 1. Each load's nodal resultant equals the requested force and moment within 1e-10 (relative), for flat and curved targets. 2. Bearing load resultant equals F and the pressure is zero on the unloaded half. 3. Pin with only radial fixed lets a shaft rotate (zero reaction torque) and slide axially. 4. Symmetry on a half model gives the same deflection as the full model within 0.5 % (golden, needs FEM-04 to run; the operator test runs here). 5. Conflicting constraints on one node produce one warning naming both and follow the precedence in note §6.2. |
 | FEM-16 | Bonded contacts: `find_contacts` (tolerance, opposed normals, AABB tree), node-to-surface ties in `ConstraintMap`, contact UI (auto, manage, exclude) | FEM-15, FEM-05 | P1 | Todo | 1. Two bonded blocks give the single-block tip deflection within 0.5 % (non-matching meshes). 2. Auto detection on a 3-body assembly fixture finds exactly the 2 touching pairs, none for a 0.5 mm gap at default tolerance. 3. Patch test across a planar tie with non-matching meshes: constant stress within 1e-6. 4. Unprojected slave nodes are counted and reported. |
@@ -951,8 +1017,86 @@ note §10. "Corpus" = `testdata/fem/corpus/` (note §11).
 - **Leftovers.** S01: extension-record migration on load; `BlobSource`/pending blobs (FEM-17).
   FEM-05/FEM-18 show `status`/`precheck`; FEM-13 resolves `SimRef`s.
 
+### 2026-12-03 - FEM-13 (shared load-case model) landed, status Review
+- **What landed.** `amg_fem::model`: `Target::Union` (new variant) and the helpers `Target::union`
+  (canonical form), `is_empty`, `members`, `bodies`, `patches`; `LoadCase::constraint_key`
+  (blake3 of the constraints' canonical JSON). `amg_fem::mesh`: the analysis-surface data
+  `SurfaceInput`, `SurfaceBody` (+ `triangle`, `patch_triangles`, `patch_area`, `patches`),
+  `triangle_area`, `PatchInfo`, trait `SurfaceProjector`. `amg_features::sim` (new files
+  `sim/geometry.rs`, `sim/resolve.rs`): `StudyGeometry` (+ `build` for any body list,
+  lookups, `target_patch_info`), `GeometryOptions`, `PatchKey`, `study_geometry`,
+  `resolve_load_case`, `target_triangles`, codes `UNRESOLVED_TARGET`, `UNSUPPORTED_TARGET`,
+  `WEAK_TARGET`, `MULTIPLE_PLACEMENTS`. Interfaces above show the real signatures.
+- **Deviations / decisions.**
+  - `Target::Union` added: one item may pick several edges or vertices, or mix faces, edges and
+    vertices (Fusion allows all of these), which the four FEM-01 variants could not hold.
+    Additive for the record format: stored items keep the `Target::unresolved()` placeholder,
+    every v1 record still decodes, so no `fem.study` version bump. FEM-15 `map_target` and S14
+    GEN-15 iterate `Target::members()`.
+  - A whole body picked for a constraint or surface load resolves to `Target::Bodies` (what it
+    means — all nodes, all boundary facets — is FEM-15's call); a temperature load takes its
+    bodies from its references. Points (`SimRef::Point`) snap to the nearest study body surface
+    within 1e-3 of the model diagonal → `Target::Vertex`.
+  - Edges resolve to `Edge { a, b }` between the edge's two B-rep faces (a < b). A seam edge or
+    a free edge (one face) cannot be expressed and gives `UNSUPPORTED_TARGET`; two edges between
+    the same face pair are not told apart (FEM-15 maps the shared boundary).
+  - Pulled forward from FEM-03 (same lane): a basic `study_geometry` — `resolve_load_case`
+    and `target_triangles` need a `StudyGeometry`, and FEM-03 depends on FEM-13. Solids are
+    tessellated (BREP-08, absolute deflection 0.05 % of the bbox diagonal, ≤ 0.1 mm, 0.3 rad),
+    welded, one patch per B-rep face, `PatchInfo` from the face surface (plane with outward
+    normal, cylinder, sphere/torus as `Curved`); mesh bodies keep their triangles, one patch per
+    face group, `PatchInfo` from the fitted primitive (plane normal oriented by the group's
+    faces). The projector is a placeholder (closest point on the patch's own triangles).
+    FEM-03 keeps: BREP-09 projection, curvature radius for `Curved`, the DOC-11 corpus edit
+    cases, group-renumbering on real mesh edits, multi-instance bodies (now: first placement +
+    an Info diagnostic), and `map_target` onto tet meshes.
+  - `StudyGeometry::build` takes a body list (not a `Study`) so S14 can pass its preserve
+    bodies; extra public fields `placement`, `deflection`, `diagnostics`.
+  - Done-when 2 names "the FEM-03 fixtures", which don't exist yet: the tests build equivalent
+    box, cylinder-with-hole (tube) and L-bracket fixtures twice — as mesh bodies with named face
+    groups (run everywhere) and as B-rep solids with named faces (`test.brep_box`,
+    `test.brep_prism`, a test-local `fem13.brep_tube`; need `--features occt`).
+- **Tests.** `amg-fem/tests/model_serde.rs` (Done-when 1): proptest, 512 cases each, JSON round
+  trip equal and re-encoded byte-identical for all 5 constraint and 9 load variants (P1 and
+  P2), all 5 target variants incl. nested unions, contact pairs with all 4 kinds and whole load
+  cases; floats include subnormals, ±0, `f64::MAX`; `Target::union` canonical-form properties;
+  `constraint_key` ignores names and loads and tracks constraints.
+  `amg-features/tests/sim_load_case.rs`: (Done-when 2) mesh fixtures — 3 constraints, 5 loads,
+  a suppressed item, duplicates, body and point refs resolve to the exact expected `LoadCase`
+  with no diagnostics; 7 broken refs (unknown group, missing body, body outside the study, no
+  selection, sketch point, point off every body, renumbered group) give exactly one diagnostic
+  each with the item label, items are kept and the resolvable part is used; B-rep fixtures —
+  face, edge, vertex, cylinder and mixed-kind refs resolve to the expected targets, a seam edge
+  gives `UNSUPPORTED_TARGET`, a foreign name `UNRESOLVED_TARGET`, a face removed by a later cut
+  one diagnostic; (Done-when 3) mesh face areas exact (1e-12), B-rep face areas within the
+  tessellation bound (planes: chord loss of their circular edges; cylinders `1 − sin α/α`,
+  `cos α = 1 − δ/r`) and within 0.5 % (worst face 0.081 %); (Done-when 4) a GEN-05-style
+  mapping uses only `LoadCaseDef`, `study_geometry`, `resolve_load_case`, `target_triangles`
+  and `amg_fem::model`: the fixed face hits exactly the x = 0 cell layer (200 cells), force and
+  pressure resultants equal 100 N + p·A within 1e-9, the hole pin's cells lie within half a
+  cell diagonal of r = 4 on all 20 layers and 4 quadrants.
+- **Cost** (dev build, opt-level 1): `study_geometry` of the 3 mesh fixtures 0.13 ms (416
+  triangles), of the 3 B-rep fixtures 5.0 ms (tessellation, 528 triangles); `resolve_load_case`
+  of 1 000 BCs 0.58 ms (asserted < 100 ms); `target_triangles` of 500 targets 0.12 ms. Resolution and `target_triangles` are cheap
+  enough for the UI thread (glyphs); `study_geometry` tessellates solids, takes a `JobCtx`
+  with per-body progress and cancel, and belongs in a job (FEM-05 overlays, FEM-17, S14).
+- **Leftovers.** FEM-03: exact projector, `map_target`, multi-instance bodies, DOC-11 corpus
+  cases, `PatchInfo::Curved` radius from curvature, a 0.5 % area check on FEM-03's own
+  fixtures. FEM-15: meaning of `Target::Bodies` for constraints and surface loads, edges
+  between the same face pair. No `amg-ui` work (FEM-05).
+
 ## Interface changes
 Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs".
+### 2026-12-03: FEM-13 (lane F; additive)
+- `amg_fem::model::Target` gained the variant `Union(Vec<Target>)` and helpers; `LoadCase` gained
+  `constraint_key`. Records are unaffected (items store `Target::unresolved()`); exhaustive
+  matches on `Target` outside lane F: none (checked).
+- `amg_fem::mesh` gained `SurfaceInput`, `SurfaceBody`, `PatchInfo`, `SurfaceProjector`,
+  `triangle_area` (data only; FEM-02 meshes it).
+- `amg-fem` dependencies: `blake3`, `serde_json` (`float_roundtrip`) and dev `proptest`, all
+  existing workspace dependencies (THIRD_PARTY blake3 row lists the new use). No other lane's
+  code touched.
+
 ### 2026-12-03: FEM-01 (lane F; additive)
 - `amg-fem` now holds the serialized data types of studies (see the FEM-01 log entry); later
   WPs add behaviour without changing their serde shapes (a change needs a `fem.study` version

@@ -1,8 +1,127 @@
-//! Tet-mesh settings and quality report (FEM-01 data; meshing itself is FEM-02 and FEM-14).
+//! Analysis surface, tet-mesh settings and quality report.
+//!
+//! FEM-01 added the settings and the report (record data), FEM-13 the analysis surface
+//! ([`SurfaceInput`], [`PatchInfo`], [`SurfaceProjector`]) that targets are resolved against;
+//! meshing itself is FEM-02 and FEM-14.
 
+use std::collections::BTreeMap;
+
+use amg_core::{Point3, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{BodyIx, PatchId};
+
+/// The analysis surface of a model: one closed triangle surface per body, a patch per
+/// triangle (built by `amg_features::sim::study_geometry`; the input of the mesher, FEM-02).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SurfaceInput {
+    /// The bodies, in `BodyIx` order (`bodies[i].body == BodyIx(i)`).
+    pub bodies: Vec<SurfaceBody>,
+}
+
+impl SurfaceInput {
+    /// The surface of body `ix`.
+    pub fn body(&self, ix: BodyIx) -> Option<&SurfaceBody> {
+        self.bodies
+            .get(usize::from(ix.0))
+            .filter(|b| b.body == ix)
+            .or_else(|| self.bodies.iter().find(|b| b.body == ix))
+    }
+
+    /// Total triangle count.
+    pub fn triangle_count(&self) -> usize {
+        self.bodies.iter().map(|b| b.tris.len()).sum()
+    }
+}
+
+/// The surface of one body, world frame, mm.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceBody {
+    /// The body.
+    pub body: BodyIx,
+    /// Welded vertex positions (a vertex on a patch border is shared by both patches).
+    pub positions: Vec<Point3>,
+    /// Triangles, counter-clockwise seen from outside.
+    pub tris: Vec<[u32; 3]>,
+    /// Patch per triangle (`len == tris.len()`).
+    pub patch: Vec<PatchId>,
+    /// Patch kind for frames and sizing: plane / cylinder (axis, radius) / other.
+    pub patch_info: BTreeMap<PatchId, PatchInfo>,
+}
+
+impl SurfaceBody {
+    /// The corner positions of triangle `t`.
+    ///
+    /// # Panics
+    /// If `t` or one of its vertex indices is out of range.
+    pub fn triangle(&self, t: usize) -> [Point3; 3] {
+        self.tris[t].map(|v| self.positions[v as usize])
+    }
+
+    /// Indices of the triangles of `patch`, ascending.
+    pub fn patch_triangles(&self, patch: PatchId) -> impl Iterator<Item = usize> + '_ {
+        self.patch
+            .iter()
+            .enumerate()
+            .filter(move |(_, p)| **p == patch)
+            .map(|(t, _)| t)
+    }
+
+    /// Area of `patch`'s triangles, mm² (0 for an unknown patch).
+    pub fn patch_area(&self, patch: PatchId) -> f64 {
+        self.patch_triangles(patch)
+            .map(|t| triangle_area(&self.triangle(t)))
+            .sum()
+    }
+
+    /// The patches of this body, ascending, without duplicates.
+    pub fn patches(&self) -> Vec<PatchId> {
+        let mut v = self.patch.clone();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+}
+
+/// Area of a triangle, mm².
+pub fn triangle_area(t: &[Point3; 3]) -> f64 {
+    0.5 * (t[1] - t[0]).cross(t[2] - t[0]).length()
+}
+
+/// What kind of surface a patch is, in the world frame (pin and symmetry frames, sizing).
+#[derive(Clone, Debug, PartialEq)]
+pub enum PatchInfo {
+    /// Planar; `normal` is the unit outward normal.
+    Plane {
+        /// A point on the plane, mm.
+        origin: Point3,
+        /// Unit outward normal.
+        normal: Vec3,
+    },
+    /// Cylindrical.
+    Cylinder {
+        /// A point on the axis, mm.
+        origin: Point3,
+        /// Unit axis direction.
+        axis: Vec3,
+        /// Radius, mm.
+        radius: f64,
+    },
+    /// Curved, with the smallest radius of curvature (from the B-rep or a mesh fit), mm.
+    Curved {
+        /// Smallest radius of curvature, mm.
+        min_radius: f64,
+    },
+    /// Unknown or free-form.
+    Other,
+}
+
+/// Exact surface for mid-node snapping (implemented in `amg-features::sim`).
+pub trait SurfaceProjector: Send + Sync {
+    /// Closest point on the exact surface of `patch` near `p`; `None` if projection fails
+    /// (the mid-node stays straight).
+    fn project(&self, body: BodyIx, patch: PatchId, p: Point3) -> Option<Point3>;
+}
 
 /// Mesh settings of a study. Defaults copy Fusion (note §2, §4.3).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -115,6 +234,31 @@ pub struct QualityReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_body_patches_and_areas() {
+        // A unit square split into two triangles, each its own patch.
+        let b = SurfaceBody {
+            body: BodyIx(0),
+            positions: vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(1.0, 1.0, 0.0),
+                Point3::new(0.0, 1.0, 0.0),
+            ],
+            tris: vec![[0, 1, 2], [0, 2, 3]],
+            patch: vec![PatchId(7), PatchId(3)],
+            patch_info: BTreeMap::new(),
+        };
+        assert_eq!(b.patches(), vec![PatchId(3), PatchId(7)]);
+        assert!((b.patch_area(PatchId(7)) - 0.5).abs() < 1e-15);
+        assert!(b.patch_area(PatchId(99)) <= 0.0);
+        assert_eq!(b.patch_triangles(PatchId(3)).collect::<Vec<_>>(), vec![1]);
+        let input = SurfaceInput { bodies: vec![b] };
+        assert!(input.body(BodyIx(0)).is_some());
+        assert!(input.body(BodyIx(1)).is_none());
+        assert_eq!(input.triangle_count(), 2);
+    }
 
     #[test]
     fn defaults_follow_fusion() {

@@ -1,7 +1,13 @@
 //! Constraints, loads, load cases and contacts in patch terms (shared with S14).
 //!
-//! FEM-01 defines the serialized shapes that the study record stores; FEM-13 adds the
-//! constraint key and the resolver, FEM-15 the discretisation, FEM-16 contact detection.
+//! FEM-01 defines the serialized shapes that the study record stores; FEM-13 adds
+//! [`Target::Union`], the target helpers and [`LoadCase::constraint_key`] (the document-side
+//! resolver is `amg_features::sim::resolve_load_case`), FEM-15 the discretisation, FEM-16
+//! contact detection.
+//!
+//! The types here are document-agnostic: a [`Target`] names patches ([`PatchId`]) of study
+//! bodies ([`BodyIx`]), never document entities, so S14 (generative design) maps the same load
+//! cases onto voxels without any `amg-doc` or tet-mesh type.
 
 use amg_core::glam::DMat3;
 use amg_core::{Point3, Vec3};
@@ -10,6 +16,10 @@ use serde::{Deserialize, Serialize};
 use crate::{BodyIx, PatchId};
 
 /// Geometric target of a BC or load, in patch terms.
+///
+/// The resolver builds targets through [`Target::union`], which keeps them canonical: one
+/// sorted, duplicate-free list per kind, single-kind picks as the plain variants, and
+/// [`Target::Union`] only when one item picked several edges or vertices or mixed kinds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Target {
     /// Faces (patches) of bodies.
@@ -30,14 +40,133 @@ pub enum Target {
         /// Position, mm.
         at: Point3,
     },
-    /// Whole bodies (body loads).
+    /// Whole bodies (body loads, or a whole body picked for a constraint).
     Bodies(Vec<BodyIx>),
+    /// Several targets for one item (FEM-13): two or more edges or vertices, or a mix of
+    /// kinds (faces and an edge). Canonical form, as built by [`Target::union`]: at least two
+    /// members, none of them a `Union` or empty, at most one `Faces` and one `Bodies` member,
+    /// in the order faces, bodies, edges, vertices.
+    Union(Vec<Target>),
 }
 
 impl Target {
     /// The placeholder a document-side item stores until it is resolved (FEM-13).
     pub fn unresolved() -> Target {
         Target::Faces(Vec::new())
+    }
+
+    /// The canonical target covering every part of `parts` (FEM-13): unions are flattened,
+    /// faces and bodies merged into one sorted, duplicate-free list each, equal edges and
+    /// vertices kept once and empty parts dropped. No part gives [`Target::unresolved`], one
+    /// kind of part gives the plain variant, anything else a [`Target::Union`].
+    pub fn union(parts: impl IntoIterator<Item = Target>) -> Target {
+        let mut faces = Vec::new();
+        let mut bodies = Vec::new();
+        let mut edges: Vec<(BodyIx, PatchId, PatchId)> = Vec::new();
+        let mut vertices: Vec<(BodyIx, Point3)> = Vec::new();
+        let mut stack: Vec<Target> = parts.into_iter().collect();
+        stack.reverse();
+        while let Some(t) = stack.pop() {
+            match t {
+                Target::Faces(f) => faces.extend(f),
+                Target::Bodies(b) => bodies.extend(b),
+                Target::Edge { body, a, b } => {
+                    // The edge between a and b is the edge between b and a.
+                    let e = (body, a.min(b), a.max(b));
+                    if !edges.contains(&e) {
+                        edges.push(e);
+                    }
+                }
+                Target::Vertex { body, at } => {
+                    if !vertices.iter().any(|v| v.0 == body && v.1 == at) {
+                        vertices.push((body, at));
+                    }
+                }
+                Target::Union(members) => stack.extend(members.into_iter().rev()),
+            }
+        }
+        faces.sort_unstable();
+        faces.dedup();
+        bodies.sort_unstable();
+        bodies.dedup();
+        edges.sort_unstable();
+        let mut out = Vec::new();
+        if !faces.is_empty() {
+            out.push(Target::Faces(faces));
+        }
+        if !bodies.is_empty() {
+            out.push(Target::Bodies(bodies));
+        }
+        out.extend(
+            edges
+                .into_iter()
+                .map(|(body, a, b)| Target::Edge { body, a, b }),
+        );
+        out.extend(
+            vertices
+                .into_iter()
+                .map(|(body, at)| Target::Vertex { body, at }),
+        );
+        match out.len() {
+            0 => Target::unresolved(),
+            1 => out.pop().unwrap_or_else(Target::unresolved),
+            _ => Target::Union(out),
+        }
+    }
+
+    /// True if the target covers nothing (no faces, no bodies, or an empty union).
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Target::Faces(f) => f.is_empty(),
+            Target::Bodies(b) => b.is_empty(),
+            Target::Edge { .. } | Target::Vertex { .. } => false,
+            Target::Union(m) => m.iter().all(Target::is_empty),
+        }
+    }
+
+    /// The non-union parts: the members of a [`Target::Union`], else the target itself.
+    pub fn members(&self) -> &[Target] {
+        match self {
+            Target::Union(m) => m,
+            other => std::slice::from_ref(other),
+        }
+    }
+
+    /// Every body the target touches, ascending and without duplicates.
+    pub fn bodies(&self) -> Vec<BodyIx> {
+        let mut out = Vec::new();
+        self.collect_bodies(&mut out);
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    fn collect_bodies(&self, out: &mut Vec<BodyIx>) {
+        match self {
+            Target::Faces(f) => out.extend(f.iter().map(|(b, _)| *b)),
+            Target::Bodies(b) => out.extend(b.iter().copied()),
+            Target::Edge { body, .. } | Target::Vertex { body, .. } => out.push(*body),
+            Target::Union(m) => m.iter().for_each(|t| t.collect_bodies(out)),
+        }
+    }
+
+    /// Every `(body, patch)` the target names directly: the faces, and both sides of each
+    /// edge. Ascending, without duplicates (vertices and whole bodies name no patch).
+    pub fn patches(&self) -> Vec<(BodyIx, PatchId)> {
+        let mut out = Vec::new();
+        self.collect_patches(&mut out);
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    fn collect_patches(&self, out: &mut Vec<(BodyIx, PatchId)>) {
+        match self {
+            Target::Faces(f) => out.extend(f.iter().copied()),
+            Target::Edge { body, a, b } => out.extend([(*body, *a), (*body, *b)]),
+            Target::Vertex { .. } | Target::Bodies(_) => {}
+            Target::Union(m) => m.iter().for_each(|t| t.collect_patches(out)),
+        }
     }
 }
 
@@ -253,6 +382,10 @@ impl Load {
 }
 
 /// One load case in patch terms (what the solver sees).
+///
+/// Built from a document load case by `amg_features::sim::resolve_load_case`: suppressed items
+/// are left out, so `constraints[i]` is the `i`-th active constraint of the document case
+/// (`Reaction::constraint` indexes this list).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LoadCase {
     /// Display name.
@@ -261,6 +394,23 @@ pub struct LoadCase {
     pub constraints: Vec<Constraint>,
     /// Loads.
     pub loads: Vec<Load>,
+}
+
+impl LoadCase {
+    /// blake3 of the constraint set only, in order (load cases with equal keys share one
+    /// factorisation, FEM-04; S14 shares coarse multigrid levels the same way). Names and
+    /// loads do not count. Hashes the canonical JSON of the constraints, so two sets that
+    /// differ only in the sign of a zero (`-0.0` against `0.0`) get different keys, which only
+    /// costs a second factorisation.
+    pub fn constraint_key(&self) -> [u8; 32] {
+        let mut h = blake3::Hasher::new();
+        h.update(b"amg.fem.constraint-key/1");
+        // Cannot fail for these types: no maps, and non-finite floats are written as `null`.
+        let json = serde_json::to_vec(&self.constraints).unwrap_or_default();
+        h.update(&(json.len() as u64).to_le_bytes());
+        h.update(&json);
+        *h.finalize().as_bytes()
+    }
 }
 
 /// Contact behaviour (P1: `Bonded` only; the others are FEM-21).
