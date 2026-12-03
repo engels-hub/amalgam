@@ -19,8 +19,7 @@ use amg_doc::{
 };
 use amg_features::dialog::{self, DialogInit, EntityFilter, FieldKey, FieldKind, FieldValue};
 use amg_features::solid::{
-    Chamfer, ChamferKind, ChamferSet, CornerType, Fillet, FilletRadius, FilletSet, SolidError,
-    VarRadius,
+    Chamfer, ChamferKind, ChamferSet, CornerType, Fillet, FilletRadius, FilletSet, VarRadius,
 };
 use solid_common::*;
 
@@ -264,14 +263,13 @@ fn setback_corners_and_empty_selections_fail_cleanly() {
         ComputeMode::Full,
     );
     let mut f = Fillet::constant(Vec::new(), "1 mm");
-    f.corner = CornerType::Setback;
-    let e = f.compute(&mut ctx).unwrap_err();
-    assert_eq!(
-        e,
-        FeatureError::from(SolidError::NotYet {
-            what: "setback fillet corners"
-        })
-    );
+    // SOL-21: setback corners compute (they were `NotYet` in SOL-05); an empty pick fails as
+    // with rolling-ball corners.
+    f.corner = CornerType::setback();
+    assert!(matches!(
+        f.compute(&mut ctx),
+        Err(FeatureError::InvalidValue { field: "edges", .. })
+    ));
     f.corner = CornerType::RollingBall;
     assert!(matches!(
         f.compute(&mut ctx),

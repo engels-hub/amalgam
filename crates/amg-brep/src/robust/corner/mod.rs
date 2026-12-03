@@ -83,6 +83,55 @@ const SEW_TOL: f64 = 1e-4;
 /// Samples per patch edge in the check inside the fillet (S20 KH-19 Done-when 2).
 pub const CHECK_SAMPLES: usize = 50;
 
+/// S04 SOL-21: how far the blends stop short of the three-edge corners they meet at (the
+/// setback corner type). A distance applies to all three blends of a corner, measured along
+/// each edge from the vertex; it may not be below the corner's automatic setback (KH-19's rule,
+/// [`CornerLimits::min`]).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Setbacks {
+    /// The setback of every corner, mm; `None`: each corner's automatic setback.
+    pub all: Option<f64>,
+    /// Per-corner setbacks, mm, over `all` (a vertex of the fillet's input).
+    pub at: Vec<(VertexId, f64)>,
+}
+
+impl Setbacks {
+    /// The setback asked for at `v`: its own, else `all`; `None` = automatic.
+    pub fn of(&self, v: VertexId) -> Option<f64> {
+        self.at
+            .iter()
+            .find(|(x, _)| *x == v)
+            .map(|(_, d)| *d)
+            .or(self.all)
+    }
+}
+
+/// S04 SOL-21: a three-edge corner the analytic fast path patches, with the setbacks that fit
+/// there ([`super::fillet::setback_corners`]).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CornerLimits {
+    /// The corner vertex (input index space).
+    pub vertex: VertexId,
+    /// Its position.
+    pub point: Point3,
+    /// The three filleted edges meeting there.
+    pub edges: [EdgeId; 3],
+    /// Each edge's automatic setback (KH-19's rule: the farthest the contact strips overlap
+    /// near the vertex plus 25 %, at least half the radius), mm.
+    pub auto: [f64; 3],
+    /// The largest setback that leaves every blend's tool some length (other corners at their
+    /// automatic setbacks), mm. A setback up to it may still fail when the corner region would
+    /// reach another edge of a face.
+    pub max: f64,
+}
+
+impl CornerLimits {
+    /// The smallest setback allowed at this corner: the largest automatic one, mm.
+    pub fn min(&self) -> f64 {
+        self.auto.iter().copied().fold(0.0, f64::max)
+    }
+}
+
 /// One blend at a corner, at its setback.
 #[derive(Clone, Debug)]
 pub(crate) struct CornerBlend {
@@ -512,6 +561,7 @@ pub(crate) fn finish(
     s1: &OpResult,
     specs: &[CornerSpec],
     patch: PatchKind,
+    check: bool,
     ctx: &JobCtx,
 ) -> KResult<OpResult> {
     let shape1 = &s1.shape;
@@ -648,7 +698,12 @@ pub(crate) fn finish(
             operand += 1;
         }
         let faces: Vec<FaceId> = outs.iter().map(|o| FaceId(o.index)).collect();
-        let measured = continuity(k, &sewn.shape, &faces, CHECK_SAMPLES)?;
+        // S04 SOL-21: previews (BRepCheck off) skip the check, as they skip BRepCheck.
+        let measured = if check {
+            continuity(k, &sewn.shape, &faces, CHECK_SAMPLES)?
+        } else {
+            PatchContinuity::default()
+        };
         if !(measured.g0 <= MAX_G0 && measured.g1_deg <= MAX_G1_DEG)
             || !(measured.inner_g0 <= MAX_G0 && measured.inner_g1_deg <= MAX_G1_DEG)
         {

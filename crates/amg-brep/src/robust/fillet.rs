@@ -34,7 +34,7 @@ use amg_core::{Diagnostic, Severity};
 use amg_jobs::JobCtx;
 
 use super::chain::{Chain, Strategy, record_failure, with_deadline};
-use super::corner::{DEFAULT_PATCH, PatchKind};
+use super::corner::{CornerLimits, DEFAULT_PATCH, PatchKind, Setbacks};
 use super::heal::heal_capped;
 use super::{
     HealLevel, RetryPolicy, RobustCtx, RobustError, RobustOutput, RobustReport, StrategyId,
@@ -249,7 +249,17 @@ pub fn fillet(
         Ok(chain) => chain.report().attempts.clone(),
         Err(e) => e.report.attempts.clone(),
     };
-    let out = match fast_path(k, s, edges, base, &gate, p, cx, DEFAULT_PATCH) {
+    let out = match fast_path(
+        k,
+        s,
+        edges,
+        base,
+        &gate,
+        p,
+        cx,
+        DEFAULT_PATCH,
+        &Setbacks::default(),
+    ) {
         Fast::OutOfScope => {
             next.and_then(|chain| chain.run(later_strategies(k, s, edges, base, &gate, cx)))
         }
@@ -412,7 +422,7 @@ pub fn analytic_only_with(
     patch: PatchKind,
 ) -> Option<Result<RobustOutput, RobustError>> {
     let gate = gate(k, s, edges, p);
-    match fast_path(k, s, edges, base, &gate, p, cx, patch) {
+    match fast_path(k, s, edges, base, &gate, p, cx, patch, &Setbacks::default()) {
         Fast::OutOfScope => None,
         Fast::Accepted(out) => Some(Ok(out)),
         Fast::Stopped(e) => Some(Err(e)),
@@ -434,6 +444,213 @@ pub fn analytic_only_with(
     }
 }
 
+/// S04 SOL-21: the three-edge corners the setback fillet of `edges` patches, with the setbacks
+/// that fit at each ([`CornerLimits`]); `None` when the edge set (extended by tangent
+/// propagation) is outside the analytic fast path's scope, so [`setback`] gives rolling-ball
+/// corners. Planning only: no kernel op runs.
+pub fn setback_corners(
+    k: &dyn BrepKernel,
+    s: &Shape,
+    edges: &[(EdgeId, FilletSpec)],
+) -> Option<Vec<CornerLimits>> {
+    if !edges_in_range(s, edges) {
+        return None;
+    }
+    super::analytic::corner_limits(k, s, &propagated(k, s, edges))
+}
+
+/// The number of vertices of `s` where three or more of `edges` (extended by tangent
+/// propagation) meet.
+fn three_edge_vertices(k: &dyn BrepKernel, s: &Shape, edges: &[(EdgeId, FilletSpec)]) -> usize {
+    let mut at: BTreeMap<u32, usize> = BTreeMap::new();
+    for (e, _) in &propagated(k, s, edges) {
+        let [a, b] = s.edge_vertices(*e);
+        *at.entry(a.0).or_default() += 1;
+        if b != a {
+            *at.entry(b.0).or_default() += 1;
+        }
+    }
+    at.values().filter(|n| **n >= 3).count()
+}
+
+/// The setback fillet's fallback: [`fillet`] (rolling-ball corners), with `before` (the failed
+/// corner-patch attempt) first in its report and, when the edge set has three-edge corners, a
+/// report warning saying they are rolling-ball corners and `why`.
+#[allow(
+    clippy::result_large_err,
+    clippy::too_many_arguments,
+    reason = "the S20 Interfaces signature (a failure carries its diagnosis by value) plus the               fallback's reason and earlier attempt"
+)]
+fn rolling_ball(
+    k: &dyn BrepKernel,
+    s: &Shape,
+    edges: &[(EdgeId, FilletSpec)],
+    base: &FilletOpts,
+    p: &RetryPolicy,
+    cx: &RobustCtx<'_>,
+    why: &str,
+    before: Option<super::Attempt>,
+) -> Result<RobustOutput, FilletFailure> {
+    let corners = if edges_in_range(s, edges) {
+        three_edge_vertices(k, s, edges)
+    } else {
+        0
+    };
+    let mut r = fillet(k, s, edges, base, p, cx);
+    let report = match &mut r {
+        Ok(out) => &mut out.report,
+        Err(f) => &mut f.diagnosis.report,
+    };
+    if let Some(a) = before {
+        report.attempts.insert(0, a);
+    }
+    if corners > 0 {
+        report.warnings.insert(
+            0,
+            format!("{corners} corner(s) are rolling-ball blends, not setback corners: {why}"),
+        );
+    }
+    r
+}
+
+/// The "setback" corner type of the fillet (S04 SOL-21, Fusion's *Corner Type: Setback*):
+/// where three filleted edges meet, each blend stops short of the vertex by its setback and a
+/// G1 patch fills the corner (KH-19's corner patches), instead of `MakeFillet`'s rolling-ball
+/// vertex blend.
+///
+/// - Edge sets with three-edge corners in the analytic fast path's scope
+///   ([`setback_corners`]) run the fast path first, with `setbacks` (`None` = each corner's
+///   automatic setback). An accepted result is `StrategyId::CornerPatch`, without a warning:
+///   it is the requested shape.
+/// - A given setback below a corner's [`CornerLimits::min`] or above its [`CornerLimits::max`],
+///   or one the plan refuses (the corner region would reach another edge of a face), fails at
+///   once with `InvalidInput`, naming the corner's three edges.
+/// - Otherwise (no three-edge corner, out of the fast path's scope, or the corner patch failed)
+///   the result is [`fillet`]'s, with rolling-ball corners; when the edge set has a three-edge
+///   corner, the first report warning says so and why.
+///
+/// # Errors
+/// As [`fillet`]; `InvalidInput` for setbacks that do not fit.
+#[allow(
+    clippy::result_large_err,
+    reason = "the S20 Interfaces signature; a failure carries its diagnosis by value"
+)]
+pub fn setback(
+    k: &dyn BrepKernel,
+    s: &Shape,
+    edges: &[(EdgeId, FilletSpec)],
+    base: &FilletOpts,
+    p: &RetryPolicy,
+    cx: &RobustCtx<'_>,
+    setbacks: &Setbacks,
+) -> Result<RobustOutput, FilletFailure> {
+    let limits = match setback_corners(k, s, edges) {
+        Some(l) if !l.is_empty() => l,
+        _ => {
+            return rolling_ball(
+                k,
+                s,
+                edges,
+                base,
+                p,
+                cx,
+                "setback corners need three straight edges between planes at a vertex",
+                None,
+            );
+        }
+    };
+    for c in &limits {
+        let Some(want) = setbacks.of(c.vertex) else {
+            continue;
+        };
+        let (min, max) = (c.min(), c.max);
+        let why = if !want.is_finite() || want < min * (1.0 - 1e-9) {
+            format!("is below the smallest that fits there, {min:.4} mm")
+        } else if want > max {
+            format!("is above the largest that fits there, {max:.4} mm")
+        } else {
+            continue;
+        };
+        return Err(setback_misfit(c, want, &why));
+    }
+    // The chain's volume bounds are sized for rolling-ball blends; a setback corner changes the
+    // volume only inside the parallelepiped its setbacks span at the vertex (at most `sb³`),
+    // so each corner widens them by `2·sb³`.
+    let mut gate = gate(k, s, edges, p);
+    if let Some((lo, hi)) = gate.volume_bounds {
+        let extra: f64 = limits
+            .iter()
+            .map(|c| 2.0 * setbacks.of(c.vertex).unwrap_or(0.0).max(c.min()).powi(3))
+            .sum();
+        gate.volume_bounds = Some((lo - extra, hi + extra));
+    }
+    match fast_path(k, s, edges, base, &gate, p, cx, DEFAULT_PATCH, setbacks) {
+        Fast::Accepted(out) => Ok(out),
+        Fast::Stopped(e) => {
+            record_failure(cx, &dump_op(s, edges, base), &[s], &e);
+            Err(isolate(k, s, edges, base, p, cx, e))
+        }
+        Fast::Failed(a) => {
+            let why = match &a.outcome {
+                super::AttemptOutcome::Failed(info) => {
+                    format!("the corner patch failed ({})", info.message)
+                }
+                other => format!("the corner patch failed ({other:?})"),
+            };
+            rolling_ball(k, s, edges, base, p, cx, &why, Some(a))
+        }
+        Fast::OutOfScope => match limits.iter().find(|c| setbacks.of(c.vertex).is_some()) {
+            // In scope at the automatic setbacks: a given setback does not fit.
+            Some(c) => Err(setback_misfit(
+                c,
+                setbacks.of(c.vertex).unwrap_or_default(),
+                "does not fit there: the corner region would reach another edge of a face",
+            )),
+            None => rolling_ball(
+                k,
+                s,
+                edges,
+                base,
+                p,
+                cx,
+                "the corners are out of the corner patch's scope",
+                None,
+            ),
+        },
+    }
+}
+
+/// The `InvalidInput` failure of a setback `want` that does not fit at corner `c`.
+fn setback_misfit(c: &CornerLimits, want: f64, why: &str) -> FilletFailure {
+    let p = c.point;
+    let message = format!(
+        "setback {want:.4} mm at the corner at ({:.4}, {:.4}, {:.4}) {why}",
+        p.x, p.y, p.z
+    );
+    FilletFailure {
+        diagnosis: FilletDiagnosis {
+            failing: c
+                .edges
+                .iter()
+                .map(|e| FailingEdge {
+                    edge: *e,
+                    class: FailureClass::InvalidInput,
+                    max_radius: None,
+                    approximate: false,
+                })
+                .collect(),
+            report: RobustReport::default(),
+        },
+        class: FailureClass::InvalidInput,
+        message: message.clone(),
+        error: Some(Box::new(KernelError::InvalidInput {
+            what: "fillet",
+            reason: message,
+            offending: c.edges.iter().map(|e| edge_sub(*e)).collect(),
+        })),
+    }
+}
+
 /// What the fast path did.
 enum Fast {
     /// Not in scope: nothing was run.
@@ -451,7 +668,7 @@ enum Fast {
 /// are filled by `patch` (KH-19); such a plan logs its attempt as `CornerPatch`.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the fast path's inputs and the patch choice"
+    reason = "the fast path's inputs, the patch choice and the setbacks"
 )]
 fn fast_path(
     k: &dyn BrepKernel,
@@ -462,6 +679,7 @@ fn fast_path(
     p: &RetryPolicy,
     cx: &RobustCtx<'_>,
     patch: PatchKind,
+    setbacks: &Setbacks,
 ) -> Fast {
     use super::analytic::{self, FAST_FUZZY_CAP};
     use super::{Attempt, AttemptOutcome};
@@ -472,9 +690,13 @@ fn fast_path(
     }
     // The chain's volume bounds are centred on the input volume.
     let volume = gate.volume_bounds.map(|(lo, hi)| 0.5 * (lo + hi));
-    let Some(plan) = analytic::plan(k, s, &propagated(k, s, edges), base, volume) else {
+    let Some(mut plan) =
+        analytic::plan_with(k, s, &propagated(k, s, edges), base, volume, setbacks)
+    else {
         return Fast::OutOfScope;
     };
+    // S04 SOL-21: the corner patches' G1 check runs with BRepCheck (off in previews, §6).
+    plan.check_patches = gate.brepcheck;
     let mut fast_gate = gate.clone();
     fast_gate.max_tolerance = FAST_FUZZY_CAP.max(s.max_tolerance());
     if let Some(bounds) = plan.volume_bounds() {

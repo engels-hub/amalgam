@@ -55,7 +55,7 @@ use crate::opts::{
 };
 use crate::shape::{EdgeId, FaceId, Shape, SubKind, SubShape, VertexId};
 
-use super::corner::{self, CornerBlend, CornerFace, CornerSpec, PatchKind};
+use super::corner::{self, CornerBlend, CornerFace, CornerLimits, CornerSpec, PatchKind, Setbacks};
 
 /// The largest fuzzy value the fast path uses, mm (KH-04 Done-when 2: results within 1e-5 mm).
 pub(crate) const FAST_FUZZY_CAP: f64 = 1e-5;
@@ -563,6 +563,8 @@ pub(crate) struct Plan {
     exact_volume: Option<f64>,
     /// The three-edge corners (KH-19), patched after the booleans.
     pub(crate) corners: Vec<CornerSpec>,
+    /// Run the corner patches' G1 check (S04 SOL-21: off with BRepCheck, in previews).
+    pub(crate) check_patches: bool,
 }
 
 impl Plan {
@@ -576,13 +578,28 @@ impl Plan {
 }
 
 /// The fast-path plan for `edges` of `s` (already extended by tangent propagation), or `None`
-/// when any edge or vertex is out of scope.
+/// when any edge or vertex is out of scope. Three-edge corners get KH-19's automatic setbacks.
 pub(crate) fn plan(
     k: &dyn BrepKernel,
     s: &Shape,
     edges: &[(EdgeId, FilletSpec)],
     base: &FilletOpts,
     volume: Option<f64>,
+) -> Option<Plan> {
+    plan_with(k, s, edges, base, volume, &Setbacks::default())
+}
+
+/// [`plan`] with the setbacks of three-edge corners from `setbacks` (S04 SOL-21): a corner
+/// whose setback is given is out of scope when it is below the automatic one (KH-19's rule, the
+/// smallest that keeps the contact strips and the face paths apart) or leaves a blend's tool
+/// too short.
+pub(crate) fn plan_with(
+    k: &dyn BrepKernel,
+    s: &Shape,
+    edges: &[(EdgeId, FilletSpec)],
+    base: &FilletOpts,
+    volume: Option<f64>,
+    setbacks: &Setbacks,
 ) -> Option<Plan> {
     if edges.is_empty() || base.shape != FilletShape::Rational || s.solids().len() != 1 {
         return None;
@@ -612,7 +629,7 @@ pub(crate) fn plan(
         };
         blends.push(b);
     }
-    let Some(corners) = ends(k, s, &mut blends) else {
+    let Some(corners) = ends(k, s, &mut blends, setbacks) else {
         tracing::debug!("analytic fillet: an end vertex is out of scope");
         return None;
     };
@@ -659,7 +676,50 @@ pub(crate) fn plan(
         allowed,
         exact_volume,
         corners,
+        check_patches: true,
     })
+}
+
+/// S04 SOL-21: the three-edge corners of the plan for `edges` (tangent-propagated) with KH-19's
+/// automatic setbacks, and the range a given setback may take at each, or `None` when the edge
+/// set is out of the fast path's scope.
+pub(crate) fn corner_limits(
+    k: &dyn BrepKernel,
+    s: &Shape,
+    edges: &[(EdgeId, FilletSpec)],
+) -> Option<Vec<CornerLimits>> {
+    let plan = plan(k, s, edges, &FilletOpts::default(), None)?;
+    let mut out = Vec::with_capacity(plan.corners.len());
+    for c in &plan.corners {
+        let mut legs: Vec<(EdgeId, f64)> = Vec::with_capacity(3);
+        let mut max = f64::INFINITY;
+        for b in &plan.blends {
+            let Some(side) = (0..2).find(|&i| b.verts[i] == c.vertex && !b.corner.spine.closed())
+            else {
+                continue;
+            };
+            let End::Setback { by } = b.ends[side] else {
+                continue;
+            };
+            let other = match b.ends[1 - side] {
+                End::Setback { by } if b.verts[1 - side] != c.vertex => by,
+                _ => 0.0,
+            };
+            max = max.min(b.corner.spine.length() - other - MIN_TOOL_FRACTION * b.r);
+            legs.push((b.edge, by));
+        }
+        let [a, b, d] = legs.as_slice() else {
+            return None;
+        };
+        out.push(CornerLimits {
+            vertex: c.vertex,
+            point: c.point,
+            edges: [a.0, b.0, d.0],
+            auto: [a.1, b.1, d.1],
+            max: max * (1.0 - 1e-9),
+        });
+    }
+    Some(out)
 }
 
 /// The leaving direction of edge `e` at vertex `v` (unit), from the spine.
@@ -686,7 +746,12 @@ fn around(s: &Shape, v: VertexId) -> (BTreeSet<FaceId>, BTreeSet<EdgeId>) {
 
 /// Decides how every blend ends (module docs) and returns the three-edge corners, or `None`
 /// when an end is out of scope.
-fn ends(k: &dyn BrepKernel, s: &Shape, blends: &mut [Blend]) -> Option<Vec<CornerSpec>> {
+fn ends(
+    k: &dyn BrepKernel,
+    s: &Shape,
+    blends: &mut [Blend],
+    setbacks: &Setbacks,
+) -> Option<Vec<CornerSpec>> {
     let mut at: BTreeMap<u32, Vec<(usize, usize)>> = BTreeMap::new();
     for (i, b) in blends.iter().enumerate() {
         if b.corner.spine.closed() {
@@ -793,11 +858,13 @@ fn ends(k: &dyn BrepKernel, s: &Shape, blends: &mut [Blend]) -> Option<Vec<Corne
                 }
             }
             [a, b, c] => {
-                let Some((setbacks, spec)) = corner_vertex(k, s, blends, [*a, *b, *c], v) else {
+                let want = setbacks.of(v);
+                let Some((by_leg, spec)) = corner_vertex(k, s, blends, [*a, *b, *c], v, want)
+                else {
                     tracing::debug!("analytic fillet: vertex {}: corner out of scope", v.0);
                     return None;
                 };
-                for ((i, side), by) in [*a, *b, *c].into_iter().zip(setbacks) {
+                for ((i, side), by) in [*a, *b, *c].into_iter().zip(by_leg) {
                     decided[i][side] = End::Setback { by };
                 }
                 corners.push(spec);
@@ -987,6 +1054,7 @@ fn corner_vertex(
     blends: &[Blend],
     users: [(usize, usize); 3],
     v: VertexId,
+    want: Option<f64>,
 ) -> Option<([f64; 3], CornerSpec)> {
     struct Leg {
         u: Vec3,
@@ -1073,8 +1141,18 @@ fn corner_vertex(
         ext[lj] = ext[lj].max((a.d + b.d * ca) / sa);
         on_face.push((f, (li, si), (lj, sj), alpha));
     }
-    let setback: [f64; 3] =
+    let auto: [f64; 3] =
         [0, 1, 2].map(|l| (ext[l] * (1.0 + SETBACK_MARGIN)).max(MIN_SETBACK * legs[l].r));
+    // SOL-21: a given setback applies to all three blends; it may not undercut KH-19's rule.
+    let setback = match want {
+        None => auto,
+        Some(w)
+            if w.is_finite() && w >= auto.iter().copied().fold(0.0, f64::max) * (1.0 - 1e-9) =>
+        {
+            [w; 3]
+        }
+        Some(_) => return None,
+    };
     let mut cblends = Vec::with_capacity(3);
     for (l, &(i, _)) in users.iter().enumerate() {
         let b = &blends[i];
@@ -1481,7 +1559,7 @@ pub(crate) fn build(
             if plan.corners.is_empty() {
                 Ok(r)
             } else {
-                corner::finish(k, &r, &plan.corners, patch, ctx)
+                corner::finish(k, &r, &plan.corners, patch, plan.check_patches, ctx)
             }
         });
         match tried {

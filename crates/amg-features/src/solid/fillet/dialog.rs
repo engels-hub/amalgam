@@ -30,6 +30,9 @@ const DISTANCE: &str = "distance";
 const DISTANCE2: &str = "distance2";
 const ANGLE: &str = "angle";
 const FACE: &str = "face";
+const CORNER_TYPE: &str = "corner_type";
+const SETBACK_MODE: &str = "setback_mode";
+const SETBACK: &str = "setback";
 
 const DEFAULT_LEN: &str = "1 mm";
 const DEFAULT_ANGLE: &str = "45 deg";
@@ -147,6 +150,18 @@ const RADIUS_TYPES: [(&str, &str); 3] = [
     ("variable", "Variable radius"),
 ];
 
+const CORNER_TYPES: [(&str, &str); 2] = [("rolling_ball", "Rolling ball"), ("setback", "Setback")];
+
+const SETBACK_MODES: [(&str, &str); 2] = [("auto", "Automatic"), ("distance", "Distance")];
+
+const CORNER_TOOLTIP: &str = "How the fillets meet where three filleted edges share a vertex. \
+     Rolling ball: one blend rolled around the corner. Setback: each fillet stops short of the \
+     corner and a smooth patch fills it.";
+
+const SETBACK_TOOLTIP: &str = "How far each fillet stops short of the corner, along its edge. \
+     Automatic uses the smallest setback that fits at each corner; a smaller distance is \
+     refused with the smallest that fits.";
+
 /// The radius tooltip (SOL-20: what a failure shows).
 const FILLET_RADIUS_TOOLTIP: &str = "Radius, or the chord length for a chord fillet. If the \
      fillet fails, the failing edges are highlighted and the message gives the largest radius \
@@ -162,6 +177,18 @@ fn fillet_schema() -> &'static DialogSchema {
         start.visible_if = Some(when(RADIUS_TYPE, &["variable"]));
         let mut end = length(END_RADIUS, "End radius");
         end.visible_if = Some(when(RADIUS_TYPE, &["variable"]));
+        let mut corner = choice(CORNER_TYPE, "Corner type", &CORNER_TYPES);
+        corner.tooltip = Some(CORNER_TOOLTIP.into());
+        let mut mode = choice(SETBACK_MODE, "Setback", &SETBACK_MODES);
+        mode.visible_if = Some(when(CORNER_TYPE, &["setback"]));
+        mode.tooltip = Some(SETBACK_TOOLTIP.into());
+        let mut setback = length(SETBACK, "Setback distance");
+        setback.manipulator = None;
+        setback.visible_if = Some(Condition::All(vec![
+            when(CORNER_TYPE, &["setback"]),
+            when(SETBACK_MODE, &["distance"]),
+        ]));
+        setback.tooltip = Some(SETBACK_TOOLTIP.into());
         DialogSchema {
             kind: "solid.fillet",
             title: "Fillet".into(),
@@ -173,6 +200,9 @@ fn fillet_schema() -> &'static DialogSchema {
                 start,
                 end,
                 chain_field(),
+                corner,
+                mode,
+                setback,
             ],
         }
     })
@@ -186,6 +216,9 @@ fn fillet_defaults(init: &DialogInit<'_>) -> FieldValues {
         .with(START_RADIUS, FieldValue::expr(DEFAULT_LEN))
         .with(END_RADIUS, FieldValue::expr(DEFAULT_LEN))
         .with(TANGENT_CHAIN, FieldValue::Bool(true))
+        .with(CORNER_TYPE, FieldValue::Choice("rolling_ball"))
+        .with(SETBACK_MODE, FieldValue::Choice("auto"))
+        .with(SETBACK, FieldValue::expr(DEFAULT_LEN))
 }
 
 fn fillet_read(f: &dyn Feature, design: &Design) -> Option<FieldValues> {
@@ -204,6 +237,13 @@ fn fillet_read(f: &dyn Feature, design: &Design) -> Option<FieldValues> {
                 .map_or_else(def, |p| FieldValue::from_expr(&p.radius, design)),
         ),
     };
+    let (corner, mode, setback) = match &f.corner {
+        CornerType::RollingBall => ("rolling_ball", "auto", def()),
+        CornerType::Setback { distance: None, .. } => ("setback", "auto", def()),
+        CornerType::Setback {
+            distance: Some(d), ..
+        } => ("setback", "distance", FieldValue::from_expr(d, design)),
+    };
     Some(
         FieldValues::default()
             .with(EDGES, selection_of(&set.edges))
@@ -211,7 +251,10 @@ fn fillet_read(f: &dyn Feature, design: &Design) -> Option<FieldValues> {
             .with(RADIUS, radius)
             .with(START_RADIUS, start)
             .with(END_RADIUS, end)
-            .with(TANGENT_CHAIN, FieldValue::Bool(f.tangent_chain)),
+            .with(TANGENT_CHAIN, FieldValue::Bool(f.tangent_chain))
+            .with(CORNER_TYPE, FieldValue::Choice(corner))
+            .with(SETBACK_MODE, FieldValue::Choice(mode))
+            .with(SETBACK, setback),
     )
 }
 
@@ -259,6 +302,10 @@ fn fillet_build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox
         Ok(b) => f.tangent_chain = b,
         Err(e) => errs.0.push(e),
     }
+    match corner_of(v, &f.corner) {
+        Ok(c) => f.corner = c,
+        Err(e) => errs.0.push(e),
+    }
     match radius {
         Ok(radius) if errs.is_empty() => {
             let set = FilletSet { edges, radius };
@@ -274,6 +321,35 @@ fn fillet_build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox
             errs.0.push(e);
             Err(errs)
         }
+    }
+}
+
+/// The corner type from the dialog; per-corner setbacks of `old` (scripts) are kept.
+fn corner_of(v: &FieldValues, old: &CornerType) -> Result<CornerType, (FieldKey, String)> {
+    // Values without the corner fields (scripts, older callers) keep the feature's corner.
+    if v.get(CORNER_TYPE).is_none() {
+        return Ok(old.clone());
+    }
+    match v.choice(CORNER_TYPE, "rolling_ball")? {
+        "rolling_ball" => Ok(CornerType::RollingBall),
+        "setback" => {
+            let distance = match v.choice(SETBACK_MODE, "auto")? {
+                "auto" => None,
+                "distance" => Some(v.expr(SETBACK)?),
+                other => {
+                    return Err((FieldKey(SETBACK_MODE), format!("unknown setback `{other}`")));
+                }
+            };
+            let corners = match old {
+                CornerType::Setback { corners, .. } => corners.clone(),
+                CornerType::RollingBall => Vec::new(),
+            };
+            Ok(CornerType::Setback { distance, corners })
+        }
+        other => Err((
+            FieldKey(CORNER_TYPE),
+            format!("unknown corner type `{other}`"),
+        )),
     }
 }
 

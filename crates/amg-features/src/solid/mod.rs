@@ -79,8 +79,8 @@ pub use extent::{Direction, Extent, ExtentSide, Start, ThinSide, ThinSpec};
 pub use extrude::Extrude;
 pub use face_ops::{DeleteFace, OffsetFace, ReplaceFace};
 pub use fillet::{
-    BodyEdges, Chamfer, ChamferKind, ChamferSet, CornerType, Fillet, FilletRadius, FilletSet,
-    PlannedEdge, VarRadius,
+    BodyEdges, Chamfer, ChamferKind, ChamferSet, CornerSetback, CornerType, Fillet, FilletRadius,
+    FilletSet, PlannedEdge, VarRadius,
 };
 pub use hole::{
     CosmeticThread, DrillPoint, Fit, Hole, HolePlacement, HoleType, TapType, cosmetic_threads,
