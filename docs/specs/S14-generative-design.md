@@ -92,29 +92,56 @@ N, MPa). Types from S13 (`amg_fem::model::*`, `amg_features::sim::*`) and S08
 
 ```rust
 // ───────────────────────────── amg_topopt (crate root) ─────────────────────────────
-// Deps (existing Cargo.toml): amg-core, amg-jobs, amg-compute, amg-fem, amg-implicit, amg-mesh.
+// Deps: amg-core, amg-jobs, amg-compute, amg-fem, amg-implicit, amg-mesh; serde, thiserror (GEN-01).
+// GEN-01 landed (crates/amg-topopt/src/{lib,grid,fe,opt}.rs): `Axis`, `AxisDir`, `TopoptError`,
+// `grid::{Resolution, GridFrame, MAX_VOXELS, DEFAULT_VOXELS, PREVIEW_VOXELS}`,
+// `fe::{FeSettings, SolveInfo, estimate_bytes, dof_vector_bytes}` and the serialized `opt` types
+// (MassTarget, Objective, Limits, Manufacturing, Optimizer, Robust, OptSettings,
+// IterationSummary, OutcomeStatus, OutcomeMetrics). Their serde shapes are part of `gen.study`
+// v1: changing one needs a record version bump and a `migrate_gen_study` step.
 use amg_core::{Aabb3, Point3, Vec3};
 use amg_jobs::{Gpu, JobCtx};
 use std::sync::Arc;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Axis { X, Y, Z }
+impl Axis {                                      // GEN-01
+    pub const ALL: [Axis; 3];
+    pub fn index(self) -> usize;                 // X = 0, Y = 1, Z = 2
+    pub fn unit(self) -> Vec3;
+    pub fn name(self) -> &'static str;           // "X"
+}
 /// A world axis with a sign: build directions and symmetry normals.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct AxisDir { pub axis: Axis, pub positive: bool }
+impl AxisDir {                                   // GEN-01
+    pub const PLUS_Z: AxisDir;
+    pub const ALL: [AxisDir; 6];                 // Fusion's "all directions": one outcome each
+    pub fn unit(self) -> Vec3;
+    pub fn label(self) -> String;                // "+Z", "-X"
+}
 
 pub mod grid {                                   // GEN-02
     use super::*;
     /// Axis-aligned element grid. Element (i,j,k) spans origin + (i,j,k)⊙h .. +1; x fastest.
+    pub const MAX_VOXELS: u64 = 8_000_000;       // GEN-01: precheck `too-many-voxels`
+    pub const DEFAULT_VOXELS: u64 = 1_000_000;   // QUESTIONS #92
+    pub const PREVIEW_VOXELS: u64 = 125_000;     // QUESTIONS #92
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct GridFrame { pub origin: Point3, pub h: [f64; 3], pub dims: [u32; 3] }
-    impl GridFrame {
+    impl GridFrame {                             // landed in GEN-01
         pub fn elem_count(&self) -> usize;
         pub fn node_count(&self) -> usize;
+        pub fn elem_count_u64(&self) -> u64;     // saturating
+        pub fn node_count_u64(&self) -> u64;
         pub fn elem_index(&self, ijk: [u32; 3]) -> usize;
+        pub fn elem_ijk(&self, e: usize) -> [u32; 3];
         pub fn elem_center(&self, e: usize) -> Point3;
         pub fn elem_at(&self, p: Point3) -> Option<[u32; 3]>;
         pub fn bounds(&self) -> Aabb3;
+        /// bounds → h (`Voxels(n)`: cell volume V/n; additive: h_build = h·tan α) → dims =
+        /// ceil(size/h). GEN-02's `build_grid` adds symmetry alignment and MG rounding on top.
+        pub fn plan(bounds: &Aabb3, resolution: Resolution, build: Option<(AxisDir, f64)>) -> Result<GridFrame, TopoptError>;
     }
     #[repr(u8)]
     #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -126,6 +153,8 @@ pub mod grid {                                   // GEN-02
     pub struct SpaceBody { pub sdf: Arc<amg_implicit::MeshSdf>, pub bounds: Aabb3, pub offset: f64, pub label: String }
     #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub enum Resolution { Voxels(u64), Size(f64) }
+    impl Default for Resolution { fn default() -> Self; }   // Voxels(DEFAULT_VOXELS)
+    impl Resolution { pub fn is_valid(&self) -> bool; }
     pub struct DesignSpace {
         pub preserves: Vec<SpaceBody>,
         pub obstacles: Vec<SpaceBody>,
@@ -203,12 +232,17 @@ pub mod fe {                                     // GEN-14 (CPU, Ke), GEN-03 (GP
     impl Default for FeSettings { fn default() -> Self; }
     #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct SolveInfo { pub iterations: u32, pub rel_residual: f64, pub seconds: f64 }
+    /// GEN-01 (note §5.6): solver vectors in `real_bytes` (4 or 8) precision, one warm-start
+    /// vector per extra case, 10 f32 element buffers; ≈ 140 MB at 1 M f32 voxels, ≈ 1.1 GB at 8 M.
+    pub fn estimate_bytes(g: &grid::GridFrame, cases: usize, real_bytes: u32) -> u64;
+    /// One DOF vector, the largest single buffer (checked against the device buffer limit).
+    pub fn dof_vector_bytes(g: &grid::GridFrame, real_bytes: u32) -> u64;
     /// Linear elastic voxel model; displacements stay on the backend between calls.
     pub struct VoxelFe { /* grid, Ke, levels, per-case u, backend state */ }
     impl VoxelFe {
         pub fn new(g: &grid::DesignGrid, m: VoxelMaterial, cases: &[bc::VoxelCase], backend: Backend,
                    s: &FeSettings, ctx: &JobCtx) -> Result<VoxelFe, TopoptError>;
-        /// Estimated device (or host) bytes, for the precheck.
+        /// Estimated device (or host) bytes; delegates to `fe::estimate_bytes` (GEN-01).
         pub fn estimate_bytes(g: &grid::GridFrame, cases: usize, s: &FeSettings) -> u64;
         /// Physical densities x̄ per element (fixed cells included); rebuilds coarse levels.
         pub fn set_densities(&mut self, xbar: &[f32], penal: f64) -> Result<(), TopoptError>;
@@ -239,10 +273,15 @@ pub mod mma {                                    // GEN-04
 
 pub mod opt {                                    // GEN-04, GEN-05, GEN-06, GEN-09, GEN-16, GEN-19
     use super::*;
+    // GEN-01 constants: MIN_OVERHANG_DEG 30, MAX_OVERHANG_DEG 60, DEFAULT_OVERHANG_DEG 45,
+    // DEFAULT_MIN_THICKNESS 2.0 mm, DEFAULT_SAFETY_FACTOR 2.0.
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub enum MassTarget { Absolute(f64 /* t */), Fraction(f64 /* of design-space mass */) }
+    impl MassTarget { pub fn is_valid(&self) -> bool; }   // absolute > 0, fraction in (0, 1]
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub enum Objective { MaxStiffness { mass_target: MassTarget }, MinMass }
+    impl Default for Objective { fn default() -> Self; }  // MinMass (Fusion)
+    impl Default for Limits { fn default() -> Self; }     // SF Some(2.0), no other limit
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct Limits {
         pub safety_factor: Option<f64>,           // 2.0 default; required for MinMass
@@ -255,6 +294,12 @@ pub mod opt {                                    // GEN-04, GEN-05, GEN-06, GEN-
         /// Overhang α from horizontal (S16 convention), 30°..60°.
         Additive { build: AxisDir, overhang: f64 /* rad */, min_thickness: f64 /* mm */ },
         // GEN-12 (P3): Milling { .. }, TwoAxis { .. }, DieCasting { .. }
+    }
+    impl Manufacturing {                         // GEN-01
+        pub fn additive_default() -> Manufacturing;         // +Z, 45°, 2 mm
+        pub fn build(&self) -> Option<(AxisDir, f64)>;
+        pub fn min_thickness(&self) -> Option<f64>;
+        pub fn label(&self) -> String;                       // "Additive +Z 45°"
     }
     #[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
     pub enum Optimizer { Auto, Oc, Mma }
@@ -357,6 +402,7 @@ pub enum TopoptError {
     #[error("load case `{0}` has no constraint on the grid")] Unconstrained(String),
     #[error("overhang angle {0:.1}° outside 30°..60°")] AngleRange(f64),
     #[error("model needs about {need} bytes, {have} available")] OutOfMemory { need: u64, have: u64 },
+    #[error("invalid input: {0}")] Invalid(String),   // GEN-01: bad bounds/resolution in GridFrame::plan
     #[error("solver did not converge: {0}")] NoConvergence(String),
     #[error("GPU: {0}")] Gpu(String),               // device loss, wraps amg_compute errors
     #[error("conversion: {0}")] Convert(String),    // wraps amg_implicit errors
@@ -364,21 +410,36 @@ pub enum TopoptError {
     #[error("operation cancelled")] Cancelled,
 }
 impl From<amg_core::Cancelled> for TopoptError { fn from(_: amg_core::Cancelled) -> Self { TopoptError::Cancelled } }
+impl amg_core::Diagnostic for TopoptError {}
 ```
 
 ```rust
 // ─────────── amg_features::sim::generative (GEN-01, GEN-07, GEN-10, GEN-17, GEN-18) ───────────
+// GEN-01 as landed: crates/amg-features/src/sim/generative/{mod,precheck}.rs. Call
+// `generative::link()` (or `sim::link()`) from binaries so the registration is linked in.
 use amg_doc::{BodyId, Command, Design, Evaluated, ExtKey, ExtRecord, ExtRegistration, MigrationError, FeatureId};
 use amg_features::sim::{LoadCaseDef, StudyGeometry};
 use amg_materials::MaterialId;
 
 pub const GEN_STUDY_KIND: &str = "gen.study";
 pub const GEN_STUDY_VERSION: u32 = 1;
+pub const MAX_SYMMETRY_PLANES: usize = 3;
+pub const BOUNDS_PADDING: f64 = 0.1;            // per side, share of the largest side (note §4.2)
+pub fn link();
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SpaceBodyDef { pub body: BodyId, pub offset: f64 /* mm, ≥ 0 */ }
+impl SpaceBodyDef { pub fn new(body: BodyId) -> SpaceBodyDef; }   // offset 0
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SymmetryDef { pub axis: amg_topopt::Axis, pub at: f64 /* world coordinate */, pub source: Option<amg_doc::EntityRef> }
+impl SymmetryDef {
+    /// `at`, or the picked plane's coordinate: `Origin(YZ|XZ|XY plane)` or `Construction(id)`
+    /// (a plane or a joint frame's xy plane). Tilted → `Tilted`; deleted, not a plane, other
+    /// entity kinds (faces) or normal along another axis → `Unresolved`.
+    pub fn resolve(&self, e: &Evaluated) -> Result<f64, SymmetryIssue>;
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum SymmetryIssue { Tilted, Unresolved(String) }
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum GenKind {
     Generative,
@@ -424,23 +485,67 @@ pub struct ValidationReport {
     pub rel_diff_displacement: Vec<f64>, pub rel_diff_stress: Vec<f64>,
     pub diagnostics: Vec<amg_fem::FemDiagnostic>,
 }
+/// `Running` and `Failed` are reported by the run queue (GEN-18/GEN-08), never by
+/// `GenStudy::outcome_state`, which only knows the record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OutcomeState { NotGenerated, Running, Done, OutOfDate, Failed(String) }
 
 impl GenStudy {
-    pub fn new(name: &str) -> GenStudy;                           // Fusion defaults (SF 2, additive +Z 45°, one case)
-    pub fn to_record(&self) -> ExtRecord;                         // deterministic JSON
+    /// Fusion defaults: MinMass with SF 2, additive +Z 45° (2 mm), one empty case
+    /// ("Load Case 1"), Voxels(1 M), no design space and no material yet.
+    pub fn new(name: &str) -> GenStudy;
+    pub fn to_record(&self) -> ExtRecord;                         // deterministic JSON; outcome blobs in `blobs`
+    /// Kind/version checks, migration, serde, then invariants (no body twice in one role, no
+    /// material twice, unique outcome ids, inputs_hash hex) → `Decode`; version > 1 → `TooNew`.
     pub fn from_record(r: &ExtRecord) -> Result<GenStudy, GenError>;
     pub fn command(&self, key: ExtKey) -> Command;                // whole-record SetExt
-    /// Fusion-style precheck shared by UI and CLI (preserves, targets on preserves, materials
-    /// with yield for MinMass, symmetry axis-aligned, angle range, memory estimate).
-    pub fn precheck(&self, d: &Design, e: &Evaluated, gpu: Option<&amg_jobs::Gpu>) -> Vec<amg_fem::FemDiagnostic>;
-    pub fn inputs_hash(&self, d: &Design, e: &Evaluated) -> String;
+    pub fn outcome(&self, id: u32) -> Option<&OutcomeHeader>;
+    pub fn next_outcome_id(&self) -> u32;                         // max + 1, from 1
+    pub fn space_bodies(&self) -> Vec<BodyId>;                    // preserves, obstacles, start, shape-opt body
+    pub fn input_bodies(&self) -> Vec<BodyId>;                    // space_bodies + BC target bodies
+    pub fn is_preserve(&self, b: BodyId) -> bool;
+    /// Explicit bounds, else box of preserves (+offset), starting shape and shape-opt body,
+    /// padded BOUNDS_PADDING; stored boxes only (no tessellation).
+    pub fn design_bounds(&self, e: &Evaluated) -> Option<Aabb3>;
+    /// `GridFrame::plan` over `design_bounds` for one method (an n-voxel cube without bounds).
+    pub fn estimate_frame(&self, method: &amg_topopt::opt::Manufacturing, e: &Evaluated) -> Option<amg_topopt::grid::GridFrame>;
+    /// Fusion-style precheck for the backend that will run (`gpu`, else the CPU f64 reference);
+    /// `precheck_with` takes the budget explicitly. Stable codes in `codes` (one per finding).
+    pub fn precheck(&self, d: &Design, e: &Evaluated, gpu: Option<&amg_jobs::gpu::Gpu>) -> Vec<amg_fem::FemDiagnostic>;
+    pub fn precheck_with(&self, d: &Design, e: &Evaluated, budget: &MemoryBudget) -> Vec<amg_fem::FemDiagnostic>;
+    /// Per outcome, not per study (GEN-01 deviation): canonical JSON without names, outcomes,
+    /// materials and methods, plus this method's JSON, the material id + content hash, each
+    /// input body's id, body_key and placements, and the resolved symmetry planes. Adding a
+    /// material or method keeps existing outcomes current.
+    pub fn inputs_hash(&self, material: &MaterialId, method: u32, d: &Design, e: &Evaluated) -> String;
+    /// NotGenerated (no header) | OutOfDate (hash differs, or material/method no longer
+    /// requested) | Done.
     pub fn outcome_state(&self, id: u32, d: &Design, e: &Evaluated) -> OutcomeState;
-    /// (material, method) pairs that have no up-to-date outcome yet.
+    /// (material, method) pairs that have no up-to-date outcome yet, material-major.
     pub fn pending(&self, d: &Design, e: &Evaluated) -> Vec<(MaterialId, u32)>;
 }
+/// Memory the voxel model may use. `of_gpu`: device buffer limits and precision (8 bytes with
+/// SHADER_F64, else 4); total unknown (wgpu reports no memory size) until GEN-03 supplies one
+/// via `with_memory` (70 % of it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryBudget { pub total: Option<u64>, pub max_buffer: Option<u64>, pub real_bytes: u32 }
+impl MemoryBudget {
+    pub const SHARE_PERCENT: u64 = 70;
+    pub fn cpu() -> MemoryBudget;                                 // f64, no limits
+    pub fn of_gpu(g: &amg_jobs::gpu::Gpu) -> MemoryBudget;
+    pub fn with_memory(self, memory_bytes: u64) -> MemoryBudget;
+}
+/// Precheck codes (all errors): no-preserve, missing-body, unsupported-body, conflicting-roles,
+/// invalid-offset, invalid-bounds, no-load-case, no-loads, no-constraints, empty-target,
+/// target-not-preserve, unsupported-load, prescribed-displacement, no-material,
+/// unknown-material, material-no-elastic, material-no-yield, no-safety-factor, invalid-limit,
+/// invalid-mass-target, no-method, overhang-angle, invalid-min-thickness, tilted-symmetry,
+/// unresolved-symmetry, duplicate-symmetry, symmetry-across-build, invalid-resolution,
+/// too-many-voxels, memory.
+pub mod codes { /* pub const NO_PRESERVE: &str = "no-preserve"; ... */ }
 pub fn new_gen_study_command(d: &Design, s: &GenStudy) -> (ExtKey, Command);   // AddExt
+pub fn next_gen_study_key(d: &Design) -> ExtKey;
+pub fn delete_gen_study_command(key: ExtKey) -> Command;
 pub fn gen_studies(d: &Design) -> Vec<(ExtKey, Result<GenStudy, GenError>)>;
 
 /// GEN-15 glue: document → amg_topopt problem for one (material, method).
@@ -507,13 +612,16 @@ pub enum GenError {
     #[error("load target is not on a preserve body: {0}")] TargetNotPreserve(String),
     #[error("material {0:?} has no yield strength (needed for the safety factor)")] NoYield(MaterialId),
     #[error("symmetry plane is not parallel to an origin plane")] TiltedSymmetry,
+    #[error("symmetry plane: {0}")] UnresolvedSymmetry(String),   // GEN-01
     #[error("outcome {0} not found")] NoOutcome(u32),
     #[error(transparent)] Sim(#[from] amg_features::sim::SimError),
     #[error(transparent)] Topopt(#[from] amg_topopt::TopoptError),
     #[error("operation cancelled")] Cancelled,
 }
+impl From<amg_core::Cancelled> for GenError { .. }   impl amg_core::Diagnostic for GenError {}
+impl From<SymmetryIssue> for GenError { .. }        // Tilted → TiltedSymmetry
 inventory::submit! { ExtRegistration { kind: GEN_STUDY_KIND, version: GEN_STUDY_VERSION, migrate: migrate_gen_study } }
-fn migrate_gen_study(from: u32, v: serde_json::Value) -> Result<serde_json::Value, MigrationError>;
+pub fn migrate_gen_study(from: u32, v: serde_json::Value) -> Result<serde_json::Value, MigrationError>;   // 1 → identity
 // register_feature!(OutcomeBodyFeature, "gen.outcome_body", version = 1);
 ```
 
@@ -563,7 +671,7 @@ targets in note §11.
 
 | ID | Title | Deps | Pri | Status | Done when |
 |---|---|---|---|---|---|
-| GEN-01 | Generative study data model: `GenStudy` record (`gen.study`, v1), `to_record`/`from_record`, `command`, `new_gen_study_command`, `gen_studies`, `inputs_hash`, `outcome_state` (out-of-date), `pending`, `precheck`; `ExtRegistration` + migration stub (workspace UI moved to GEN-13) | FEM-01, FEM-13, DOC-05, DOC-07, MAT-06 | P1 | Todo | 1. A study with 2 preserves, 1 obstacle, 1 symmetry plane, 2 load cases, 2 materials and 2 methods round-trips `to_record`/`from_record` and a `.amg` save→load→save with byte-identical `design.json`. 2. `SetExt` edits undo/redo to equal records. 3. Editing a preserve body's upstream feature, a material or a BC flips existing outcomes to `OutOfDate`; renaming the study does not. 4. `precheck` table test: no preserve, a load on a non-preserve face, a material without yield with `MinMass`, a tilted symmetry plane, overhang 70°, a memory estimate above the budget, each a named diagnostic. 5. A v2 record gives `TooNew`, a garbled one `Decode` (no panic). |
+| GEN-01 | Generative study data model: `GenStudy` record (`gen.study`, v1), `to_record`/`from_record`, `command`, `new_gen_study_command`, `gen_studies`, `inputs_hash`, `outcome_state` (out-of-date), `pending`, `precheck`; `ExtRegistration` + migration stub (workspace UI moved to GEN-13) | FEM-01, FEM-13, DOC-05, DOC-07, MAT-06 | P1 | Review | 1. A study with 2 preserves, 1 obstacle, 1 symmetry plane, 2 load cases, 2 materials and 2 methods round-trips `to_record`/`from_record` and a `.amg` save→load→save with byte-identical `design.json`. 2. `SetExt` edits undo/redo to equal records. 3. Editing a preserve body's upstream feature, a material or a BC flips existing outcomes to `OutOfDate`; renaming the study does not. 4. `precheck` table test: no preserve, a load on a non-preserve face, a material without yield with `MinMass`, a tilted symmetry plane, overhang 70°, a memory estimate above the budget, each a named diagnostic. 5. A v2 record gives `TooNew`, a garbled one `Decode` (no panic). |
 | GEN-02 | Design-space voxelisation: `GridFrame`, `build_grid` (bounds default and padding, resolution, symmetry alignment, MG-friendly dims, additive aspect), cell classification from `MeshSdf` with offsets, thin-preserve and overlap diagnostics | IMP-03, MESH-03, BREP-08 | P1 | Todo | 1. Box preserve 20 mm and sphere obstacle r = 10 mm with offset 2 at h = 1: every cell state equals the analytic rule of note §4.3 (`d ≤ offset + 0.5 h` for preserves, `d ≤ 12` for the sphere), evaluated in f64 at the cell centres. 2. Symmetry plane x = 0 lies on a node plane and the cell states are mirror-identical. 3. A 0.5 mm plate preserve at h = 1 still gets one cell layer and a thin-preserve warning. 4. Overlapping preserve/obstacle → `PreserveInObstacle` naming both. 5. With `build = (+Z, 55°)`, `hz / hx = tan 55°` within 1e-12. 6. Bench `topopt/voxelize-1m`: 1 M-triangle preserve set into 1 M voxels < 5 s. |
 | GEN-14 | Voxel FE CPU reference: `h8_stiffness` (any box aspect), matrix-free node-wise operator (f64, rayon), projector constraints, MG hierarchy (re-discretised coarse levels, trilinear transfers, Chebyshev–Jacobi, CMP-03 coarse Cholesky), `VoxelFe` with `Backend::Cpu`, compliance, element energy, centroid von Mises, adjoint solve | CMP-03 | P1 | Todo | 1. `Ke` is symmetric, PSD with exactly 6 zero eigenvalues (1e-10), and equals a 3×3×3-Gauss integration within 1e-12. 2. Patch test (uniform strain on a 4×4×4 block) gives exact stress (1e-10). 3. Cantilever 200×20×20 voxels, tip load: tip deflection within 3 % of Timoshenko. 4. MG-PCG iteration count to 1e-8 grows by < 50 % from 32³ to 128³ (mesh independence). 5. Pin/frictionless/symmetry projectors: a half model with symmetry gives the full model's compliance within 1e-6 relative. 6. Same inputs give bit-identical results across 1/4/16 threads. |
 | GEN-03 | GPU voxel FE: WGSL matrix-free H8 operator (generic over `R: GpuReal`, node-wise, no atomics), GPU MG V-cycle (smoother, transfers, coarse level via CPU Cholesky), CMP-08 PCG driver, warm start, `Backend::Gpu`, memory estimate, device-loss handling | GEN-14, CMP-05, CMP-08, CMP-01 | P1 | Todo | 1. On 64³ random-density fields (x̄ ∈ [0.001, 1]) GPU displacements match the CPU f64 reference within 1e-4 in the relative energy norm. 2. Bench `budget/topopt-solve-1m`: 1 M voxels (100³ cantilever, SIMP field) from zero to rel. residual 1e-4 < 2 s; iteration counts recorded in note §5.3. 3. 8 M voxels: measured device memory ≤ 1.5 GB and one solve < 20 s. 4. Two runs are bit-identical. 5. A cancelled solve returns `Cancelled` within 1 s; a simulated device loss returns `TopoptError::Gpu`, not a hang. 6. Both precision paths pass item 1 (tolerance 1e-4 holds for f32 and f64): f32 on any device (CI WARP included) and f64 via S15's local f64 gate (`AMG_COMPUTE_PRECISION=f64`; skipped with a log line on devices without `SHADER_F64`). |
@@ -704,6 +812,77 @@ targets in note §11.
 - QUESTIONS #81 (precision policy): the H8 operator, MG V-cycle and GEN-03 are generic over `R: GpuReal`; f64 where `SHADER_F64`, else f32; GEN-03 Done-when 6 covers both paths (f64 via S15's local f64 gate). "f32 on the GPU" wording removed.
 - QUESTIONS #90 (mesh body default), #91 (six axis directions; new GEN-20 rotated frame, P3), #92 (1 M voxels + 125 k quick preview; GEN-13 Done-when 6), #93 (budgets 5/10/15 min; vision updated, GEN-09 budget row added), #94 (validation on demand and on Create body; GEN-17 and GEN-08 Done-when). Open questions 3-7 resolved.
 
+### 2026-12-04 - GEN-01 generative study data model (lane F)
+- **Landed.** `amg_features::sim::generative` (`crates/amg-features/src/sim/generative/{mod,
+  precheck}.rs`): `GenStudy` (`gen.study` v1) with `to_record`/`from_record`/`command`,
+  `new_gen_study_command`, `next_gen_study_key`, `delete_gen_study_command`, `gen_studies`,
+  `inputs_hash`, `outcome_state`, `pending`, `precheck`/`precheck_with` + `MemoryBudget`, `codes`
+  (30 stable names), `SymmetryDef::resolve`, `design_bounds`, `estimate_frame`,
+  `ExtRegistration` + `migrate_gen_study` (v1 identity). Built exactly like FEM-01's `fem.study`
+  (whole-record `SetExt`, version check and migration in `from_record`, invariants → `Decode`).
+  Load cases are FEM-13's `LoadCaseDef`/`BcDef`/`SimRef`, reused unchanged. `amg-topopt` gained
+  the serialized types the record stores (`Axis`, `AxisDir`, `grid::{Resolution, GridFrame,
+  MAX_VOXELS, ..}`, `fe::{FeSettings, SolveInfo, estimate_bytes, dof_vector_bytes}`, the `opt`
+  objective/limits/manufacturing/settings/outcome types) and `TopoptError`; Interfaces above are
+  updated to the landed signatures.
+- **Tests** (`crates/amg-features/tests/sim_generative.rs`, 23 tests; fixtures
+  `tests/sim_fixtures/gen_study_{v1,v2,garbled}.json`, v1/garbled re-blessable with
+  `AMG_BLESS=1`): Done-when 1 (2 preserves, 1 obstacle, 1 symmetry plane, 2 cases, 2 materials,
+  2 methods: record and JSON-text round trip, v1 wire-format fixture, `.amg` save→load→save with
+  byte-identical `design.json` read out of both zip containers); 2 (`SetExt` undo/redo to equal
+  records, delete/undo, keys never reused); 3 (preserve upstream parameter, material content
+  edit, 14 BC/setting edits flip to `OutOfDate`; renaming study/case/BC, body name/opacity, an
+  unrelated body's edit, recompute and new outcomes do not; a material edit only stales that
+  material's outcomes, a method edit only that method's; adding a material or method keeps
+  existing outcomes and queues the new pairs; symmetry following a moved construction plane);
+  4 (precheck table, 46 rows, every one of the 30 codes exercised, including the six Done-when cases: no
+  preserve, load on a non-preserve face, PLA (no yield) with MinMass, a 45°-tilted construction
+  plane, overhang 70°, memory estimate above a 100 MB budget); 5 (v2 fixture → `TooNew`, 18
+  garbled variants, version 0 and wrong kind → `Decode`, no panic). Cost (busy-feedback rule,
+  release-like dev profile): 1000 BCs, 12 outcomes: `pending` (12 state checks) 12.7 ms,
+  `precheck` 0.5 ms, `to_record`+`from_record` 8.6 ms, all < 100 ms on the UI thread, so no job
+  is needed. Unit tests in `amg-topopt` (grid plan/aspect/indexing, memory estimate vs note §5.6).
+- **Deviations.**
+  - `inputs_hash(material, method, d, e)` is per outcome, not per study: with a study-wide hash
+    adding a material or method would stale every existing outcome (Fusion keeps them). The
+    hash leaves the material and method lists out and adds the outcome's own method JSON and
+    material id + content hash; a material edit therefore only stales that material's outcomes.
+    Case and BC names are UI-only (left out), unlike FEM-01, where case names reach the summary.
+  - `precheck(d, e, gpu: Option<&amg_jobs::gpu::Gpu>)` (the type lives in `amg_jobs::gpu`), plus
+    `precheck_with(d, e, &MemoryBudget)` so the memory rule is testable without a GPU. wgpu 30
+    reports no device memory size, so `MemoryBudget::of_gpu` checks the buffer limit and the
+    precision only; the total (70 % of device memory, note §5.6) is applied once GEN-03 knows the
+    size (`with_memory`). `MAX_VOXELS` (8 M) is always checked.
+  - The memory estimate is `fe::estimate_bytes` (free function, note §5.6: ≈ 140 MB at 1 M f32
+    voxels, ≈ 1.1 GB at 8 M); GEN-14/GEN-03 should make `VoxelFe::estimate_bytes` delegate to it
+    and adjust the constants once measured. The voxel count uses `GridFrame::plan` (bounds →
+    h → dims) without GEN-02's symmetry/MG rounding (< 1 coarse cell per axis).
+  - Additions not in the provisional Interfaces: `SymmetryIssue`, `GenError::UnresolvedSymmetry`,
+    `TopoptError::Invalid`, the helpers listed above. `OutcomeState::{Running, Failed}` are never
+    returned by `outcome_state` (job state is the queue's, GEN-18/GEN-08).
+  - Symmetry sources: origin planes (root component) and construction planes/joint frames; planar
+    faces are not accepted yet (`unresolved-symmetry`). An outcome whose material or method the
+    study no longer lists is `OutOfDate` (kept, not pending). Removing a method shifts later
+    method indices; their outcomes then show `OutOfDate` (the hash includes the method JSON),
+    never a wrong `Done`. GEN-13 may re-index headers when it deletes a method.
+  - Defaults: `GenStudy::new` = MinMass, SF 2, additive +Z 45° with 2 mm minimum thickness (our
+    choice; Fusion asks), Voxels(1 M), no material. Built-in PLA/PETG have no yield strength, so
+    MinMass with them is a precheck error (named `material-no-yield`).
+- **Leftovers.** Precheck does not resolve BC targets geometrically (deleted faces are found by
+  FEM-13 `resolve_load_case` in GEN-15's `build_problem`), nor preserve/obstacle overlap (needs
+  the voxel grid, GEN-02 `PreserveInObstacle`). GEN-03: supply the device memory size for the
+  budget. GEN-13: precheck panel and Generate gating use `precheck`; GEN-18 stores headers with
+  `inputs_hash(material, method, ..)` computed on the run's snapshot.
+
 ## Interface changes
-None yet (spec not implemented). Requests this spec makes of other specs are listed under
-Interfaces → "Needed from other specs" and as short notes in S08, S13, S15 and S16.
+Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs"
+and as short notes in S08, S13, S15 and S16.
+### 2026-12-04: GEN-01 (lane F; additive)
+- `amg-topopt` (lane F) gained serialized data types and `TopoptError` (see the GEN-01 log);
+  new dependencies `serde`, `thiserror` (existing workspace dependencies, generic THIRD_PARTY
+  rows; no layering change).
+- `amg-features` (shared crate, lane F module `sim` only): `pub mod generative` in
+  `sim/mod.rs` (it reuses the private `sim` helpers `body_label`, `hash_u64`, `hash_bytes`);
+  dev-dependency `zip` (existing workspace dependency, already used by `amg-doc`; the GEN-01
+  test reads `design.json` out of saved containers). No other lane's code and no shared API
+  (`amg-core`, `amg-doc`, `amg-jobs`, `amg-fem`) touched.

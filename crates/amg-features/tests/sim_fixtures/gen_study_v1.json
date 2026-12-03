@@ -1,0 +1,276 @@
+{
+  "kind": "gen.study",
+  "version": 1,
+  "data": {
+    "bounds": {
+      "max": [
+        50.0,
+        20.0,
+        40.0
+      ],
+      "min": [
+        -50.0,
+        -20.0,
+        0.0
+      ]
+    },
+    "cases": [
+      {
+        "constraints": [
+          {
+            "item": {
+              "Fixed": {
+                "axes": 7,
+                "frame": "Global",
+                "target": {
+                  "Faces": []
+                }
+              }
+            },
+            "name": "Fixed bolts",
+            "suppressed": false,
+            "targets": [
+              {
+                "Solid": {
+                  "Body": {
+                    "origin": 2,
+                    "slot": 0
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "loads": [
+          {
+            "item": {
+              "Force": {
+                "dir": {
+                  "Vector": [
+                    0.0,
+                    0.0,
+                    -1.0
+                  ]
+                },
+                "target": {
+                  "Faces": []
+                },
+                "total": 250.0
+              }
+            },
+            "name": "Push",
+            "suppressed": false,
+            "targets": [
+              {
+                "Body": {
+                  "origin": 3,
+                  "slot": 0
+                }
+              }
+            ]
+          }
+        ],
+        "name": "Load Case 1"
+      },
+      {
+        "constraints": [
+          {
+            "item": {
+              "Fixed": {
+                "axes": 7,
+                "frame": "Global",
+                "target": {
+                  "Faces": []
+                }
+              }
+            },
+            "name": "Fixed bolts",
+            "suppressed": false,
+            "targets": [
+              {
+                "Solid": {
+                  "Body": {
+                    "origin": 2,
+                    "slot": 0
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "loads": [
+          {
+            "item": {
+              "Pressure": {
+                "p": 1.5,
+                "target": {
+                  "Faces": []
+                }
+              }
+            },
+            "name": "Side",
+            "suppressed": false,
+            "targets": [
+              {
+                "Solid": {
+                  "Topo": {
+                    "body": {
+                      "origin": 3,
+                      "slot": 0
+                    },
+                    "fingerprint": null,
+                    "key": 1,
+                    "kind": "Face",
+                    "name": []
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "item": {
+              "Gravity": {
+                "accel": [
+                  0.0,
+                  0.0,
+                  -9806.65
+                ]
+              }
+            },
+            "name": "Gravity",
+            "suppressed": false,
+            "targets": []
+          }
+        ],
+        "name": "Side load"
+      }
+    ],
+    "kind": "Generative",
+    "limits": {
+      "max_displacement": 0.4,
+      "min_frequency_hz": null,
+      "safety_factor": 2.0
+    },
+    "materials": [
+      "amg.builtin/alsi10mg.lpbf",
+      "amg.builtin/ti6al4v.lpbf"
+    ],
+    "methods": [
+      {
+        "Additive": {
+          "build": {
+            "axis": "Z",
+            "positive": true
+          },
+          "min_thickness": 2.5,
+          "overhang": 0.875
+        }
+      },
+      {
+        "Unrestricted": {
+          "min_thickness": 3.0
+        }
+      }
+    ],
+    "name": "Bracket generative",
+    "objective": {
+      "MaxStiffness": {
+        "mass_target": {
+          "Fraction": 0.25
+        }
+      }
+    },
+    "obstacles": [
+      {
+        "body": {
+          "origin": 4,
+          "slot": 0
+        },
+        "offset": 2.0
+      }
+    ],
+    "outcomes": [
+      {
+        "blob": "ext/gen.study/1/outcome-1.bin",
+        "blob_hash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "id": 1,
+        "inputs_hash": "abababababababababababababababababababababababababababababababab",
+        "iterations": 80,
+        "material": "amg.builtin/alsi10mg.lpbf",
+        "method": 0,
+        "metrics": {
+          "compliance": [
+            12.5,
+            3.25
+          ],
+          "first_frequency_hz": null,
+          "mass": 0.000125,
+          "max_displacement": [
+            0.125,
+            0.0625
+          ],
+          "max_von_mises": [
+            88.0,
+            41.5
+          ],
+          "min_safety_factor": 3.0,
+          "volume": 46000.0
+        },
+        "status": "Converged",
+        "validation": null
+      }
+    ],
+    "preserves": [
+      {
+        "body": {
+          "origin": 2,
+          "slot": 0
+        },
+        "offset": 0.0
+      },
+      {
+        "body": {
+          "origin": 3,
+          "slot": 0
+        },
+        "offset": 0.5
+      }
+    ],
+    "resolution": {
+      "Voxels": 500000
+    },
+    "restrict_to_starting_shape": false,
+    "settings": {
+      "beta_every": 20,
+      "beta_max": 16.0,
+      "change_tol": 0.01,
+      "fe": {
+        "coarse_dofs": 40000,
+        "e_min_ratio": 1e-6,
+        "final_tol": 1e-6,
+        "max_iter": 200,
+        "rel_tol": 0.0001,
+        "smoother_sweeps": 2
+      },
+      "filter_radius": null,
+      "max_iter": 80,
+      "optimizer": "Auto",
+      "penal": 3.0,
+      "preview_every": 5,
+      "robust": null
+    },
+    "starting_shape": null,
+    "symmetry": [
+      {
+        "at": 0.0,
+        "axis": "X",
+        "source": {
+          "Origin": "YZPlane"
+        }
+      }
+    ]
+  },
+  "blobs": [
+    "ext/gen.study/1/outcome-1.bin"
+  ]
+}

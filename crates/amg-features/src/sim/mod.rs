@@ -24,6 +24,8 @@
 //!
 //! Mapping targets onto tet meshes is FEM-03/FEM-15, the solve job FEM-17. Call [`link`] from a
 //! binary or test so the module is linked in.
+//!
+//! [`generative`] holds S14's `gen.study` record (GEN-01), which reuses the load-case model.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -40,6 +42,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::mesh::MeshEntityRef;
 
+pub mod generative;
 mod geometry;
 mod resolve;
 

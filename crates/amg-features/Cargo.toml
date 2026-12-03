@@ -48,6 +48,8 @@ amg-doc = { workspace = true, features = ["test-features"] }
 # SOL-01 goldens (tests/golden/solid/sol01_*.toml; already a workspace dependency).
 toml.workspace = true
 rayon.workspace = true
+# GEN-01: reads `design.json` out of saved `.amg` containers (already a workspace dependency).
+zip.workspace = true
 
 [[bench]]
 name = "mesh_shell"

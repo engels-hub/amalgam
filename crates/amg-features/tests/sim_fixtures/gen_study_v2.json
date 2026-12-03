@@ -1,0 +1,13 @@
+{
+  "kind": "gen.study",
+  "version": 2,
+  "data": {
+    "name": "From a newer build",
+    "kind": "Generative",
+    "design_space": {
+      "preserves": [{ "body": { "origin": 2, "slot": 0 }, "offset": 0.0 }],
+      "lattice_infill": { "cell": "gyroid", "size": 4.0 }
+    }
+  },
+  "blobs": []
+}

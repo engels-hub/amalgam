@@ -14,6 +14,9 @@ amg-compute.workspace = true
 amg-fem.workspace = true
 amg-implicit.workspace = true
 amg-mesh.workspace = true
+# GEN-01: serialized study types and errors (existing workspace dependencies).
+serde.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true

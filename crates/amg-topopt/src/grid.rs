@@ -1,0 +1,300 @@
+//! Design-space grid: frame, resolution and sizing (note §4).
+//!
+//! GEN-01 adds the frame and [`GridFrame::plan`] (the bounds → voxel size → dims step the study
+//! precheck uses for its voxel count and memory estimate). GEN-02 adds `build_grid` on top:
+//! symmetry alignment, multigrid-friendly dims and cell classification.
+
+use amg_core::{Aabb3, Point3};
+use serde::{Deserialize, Serialize};
+
+use crate::{AxisDir, TopoptError};
+
+/// Largest supported grid, elements (S14 design: "up to 8 M voxels").
+pub const MAX_VOXELS: u64 = 8_000_000;
+/// Default voxel count of a final run (owner, QUESTIONS #92).
+pub const DEFAULT_VOXELS: u64 = 1_000_000;
+/// Voxel count of a "quick preview" run (owner, QUESTIONS #92).
+pub const PREVIEW_VOXELS: u64 = 125_000;
+
+/// Grid resolution: a target element count or an explicit cell size.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Resolution {
+    /// About this many elements over the design bounds.
+    Voxels(u64),
+    /// Cell size in mm (the in-plane size for additive studies with α ≠ 45°).
+    Size(f64),
+}
+
+impl Default for Resolution {
+    fn default() -> Self {
+        Resolution::Voxels(DEFAULT_VOXELS)
+    }
+}
+
+impl Resolution {
+    /// True if the value is usable (`Voxels(n)` with `n > 0`, `Size(h)` finite and positive).
+    pub fn is_valid(&self) -> bool {
+        match *self {
+            Resolution::Voxels(n) => n > 0,
+            Resolution::Size(h) => h.is_finite() && h > 0.0,
+        }
+    }
+}
+
+/// Axis-aligned element grid. Element `(i, j, k)` spans `origin + (i, j, k) ⊙ h` to
+/// `origin + (i + 1, j + 1, k + 1) ⊙ h`; x is fastest in every flat array.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GridFrame {
+    /// Minimum corner, mm.
+    pub origin: Point3,
+    /// Cell size per axis, mm.
+    pub h: [f64; 3],
+    /// Elements per axis.
+    pub dims: [u32; 3],
+}
+
+impl GridFrame {
+    /// Number of elements.
+    pub fn elem_count(&self) -> usize {
+        self.dims.iter().map(|&d| d as usize).product()
+    }
+
+    /// Number of nodes, `(nx + 1)(ny + 1)(nz + 1)`.
+    pub fn node_count(&self) -> usize {
+        self.dims.iter().map(|&d| d as usize + 1).product()
+    }
+
+    /// Flat index of element `ijk` (x fastest).
+    pub fn elem_index(&self, ijk: [u32; 3]) -> usize {
+        let [nx, ny, _] = self.dims.map(|d| d as usize);
+        let [i, j, k] = ijk.map(|v| v as usize);
+        i + nx * (j + ny * k)
+    }
+
+    /// `(i, j, k)` of flat element index `e`.
+    pub fn elem_ijk(&self, e: usize) -> [u32; 3] {
+        let [nx, ny, _] = self.dims.map(|d| d as usize);
+        let i = e % nx;
+        let j = (e / nx) % ny;
+        let k = e / (nx * ny);
+        // Each part is below its u32 dimension.
+        [i, j, k].map(|v| u32::try_from(v).unwrap_or(u32::MAX))
+    }
+
+    /// Centre of element `e`.
+    pub fn elem_center(&self, e: usize) -> Point3 {
+        let ijk = self.elem_ijk(e);
+        Point3::new(
+            self.origin.x + (f64::from(ijk[0]) + 0.5) * self.h[0],
+            self.origin.y + (f64::from(ijk[1]) + 0.5) * self.h[1],
+            self.origin.z + (f64::from(ijk[2]) + 0.5) * self.h[2],
+        )
+    }
+
+    /// The element containing `p` (half-open cells; the max faces belong to the last cell).
+    pub fn elem_at(&self, p: Point3) -> Option<[u32; 3]> {
+        let mut out = [0u32; 3];
+        for a in 0..3 {
+            let t = (p[a] - self.origin[a]) / self.h[a];
+            let n = f64::from(self.dims[a]);
+            if !(t >= 0.0 && t <= n) {
+                return None;
+            }
+            // `t` is in `0..=n` with `n < 2^32`, so the cast is exact after `floor`.
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "t is finite and in 0..=dims, checked above"
+            )]
+            let i = (t.floor() as u32).min(self.dims[a].saturating_sub(1));
+            out[a] = i;
+        }
+        Some(out)
+    }
+
+    /// The box the grid covers.
+    pub fn bounds(&self) -> Aabb3 {
+        let ext = Point3::new(
+            f64::from(self.dims[0]) * self.h[0],
+            f64::from(self.dims[1]) * self.h[1],
+            f64::from(self.dims[2]) * self.h[2],
+        );
+        Aabb3::new(self.origin, self.origin + ext)
+    }
+
+    /// A grid over `bounds` at `resolution` (note §4.2, without the symmetry and multigrid
+    /// adjustments GEN-02 makes; those grow each dim by less than one coarse cell).
+    ///
+    /// `build` is the additive build direction and overhang angle α (radians): the cell size
+    /// along the build axis is `h · tan α` (note §7.2). `Voxels(n)` picks `h` so the cell
+    /// volume is `V / n`; dims are `ceil(size / h)`, at least 1.
+    pub fn plan(
+        bounds: &Aabb3,
+        resolution: Resolution,
+        build: Option<(AxisDir, f64)>,
+    ) -> Result<GridFrame, TopoptError> {
+        let size = bounds.size();
+        if bounds.is_empty() || !size.is_finite() || size.min_element() <= 0.0 {
+            return Err(TopoptError::Invalid(format!(
+                "design bounds {bounds:?} are empty or not finite"
+            )));
+        }
+        if !resolution.is_valid() {
+            return Err(TopoptError::Invalid(format!(
+                "resolution {resolution:?} must be positive"
+            )));
+        }
+        let aspect = match build {
+            Some((dir, alpha)) => {
+                let t = alpha.tan();
+                if !(t.is_finite() && t > 0.0) {
+                    return Err(TopoptError::AngleRange(alpha.to_degrees()));
+                }
+                let mut a = [1.0; 3];
+                a[dir.axis.index()] = t;
+                a
+            }
+            None => [1.0; 3],
+        };
+        let h0 = match resolution {
+            Resolution::Size(h) => h,
+            Resolution::Voxels(n) => {
+                // Cell volume h³·Π aspect = V / n.
+                #[allow(
+                    clippy::cast_precision_loss,
+                    reason = "voxel counts are far below 2^53"
+                )]
+                let n = n as f64;
+                let v = size.x * size.y * size.z;
+                (v / (n * aspect[0] * aspect[1] * aspect[2])).cbrt()
+            }
+        };
+        let h = aspect.map(|a| a * h0);
+        let mut dims = [0u32; 3];
+        for a in 0..3 {
+            let n = (size[a] / h[a]).ceil().max(1.0);
+            if !(n.is_finite() && n <= f64::from(u32::MAX)) {
+                return Err(TopoptError::Invalid(format!(
+                    "cell size {:.3e} mm is too small for {:.3} mm bounds",
+                    h[a], size[a]
+                )));
+            }
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "n is a finite integer in 1..=u32::MAX, checked above"
+            )]
+            let n = n as u32;
+            dims[a] = n;
+        }
+        Ok(GridFrame {
+            origin: bounds.min,
+            h,
+            dims,
+        })
+    }
+
+    /// [`elem_count`](Self::elem_count) as `u64`, saturating (no overflow on 32-bit hosts).
+    pub fn elem_count_u64(&self) -> u64 {
+        self.dims
+            .iter()
+            .fold(1u64, |acc, &d| acc.saturating_mul(u64::from(d)))
+    }
+
+    /// [`node_count`](Self::node_count) as `u64`, saturating.
+    pub fn node_count_u64(&self) -> u64 {
+        self.dims
+            .iter()
+            .fold(1u64, |acc, &d| acc.saturating_mul(u64::from(d) + 1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::float_cmp, reason = "exact values")]
+    use super::*;
+    use crate::Axis;
+
+    fn cube(s: f64) -> Aabb3 {
+        Aabb3::new(Point3::ZERO, Point3::splat(s))
+    }
+
+    #[test]
+    fn plan_by_size_and_by_count() {
+        let g = GridFrame::plan(&cube(10.0), Resolution::Size(1.0), None).unwrap();
+        assert_eq!(g.dims, [10, 10, 10]);
+        assert_eq!(g.elem_count(), 1000);
+        assert_eq!(g.node_count(), 1331);
+        assert_eq!(g.bounds(), cube(10.0));
+        let g = GridFrame::plan(
+            &Aabb3::new(Point3::ZERO, Point3::new(200.0, 100.0, 50.0)),
+            Resolution::Voxels(DEFAULT_VOXELS),
+            None,
+        )
+        .unwrap();
+        let n = g.elem_count_u64();
+        assert!(
+            (DEFAULT_VOXELS..DEFAULT_VOXELS * 11 / 10).contains(&n),
+            "{n}"
+        );
+        assert_eq!(g.h[0], g.h[1]);
+    }
+
+    #[test]
+    fn additive_aspect() {
+        let alpha = 55f64.to_radians();
+        let g = GridFrame::plan(
+            &cube(50.0),
+            Resolution::Voxels(100_000),
+            Some((AxisDir::PLUS_Z, alpha)),
+        )
+        .unwrap();
+        assert!((g.h[2] / g.h[0] - alpha.tan()).abs() < 1e-12);
+        let n = g.elem_count_u64();
+        assert!((100_000..112_000).contains(&n), "{n}");
+        let g = GridFrame::plan(
+            &cube(50.0),
+            Resolution::Size(1.0),
+            Some((
+                AxisDir {
+                    axis: Axis::X,
+                    positive: false,
+                },
+                alpha,
+            )),
+        )
+        .unwrap();
+        assert_eq!(g.h[1], 1.0);
+        assert!((g.h[0] - alpha.tan()).abs() < 1e-15);
+    }
+
+    #[test]
+    fn plan_rejects_bad_input() {
+        for (b, r) in [
+            (Aabb3::EMPTY, Resolution::Size(1.0)),
+            (cube(1.0), Resolution::Size(0.0)),
+            (cube(1.0), Resolution::Size(f64::NAN)),
+            (cube(1.0), Resolution::Voxels(0)),
+            (cube(1e9), Resolution::Size(1e-9)),
+        ] {
+            assert!(GridFrame::plan(&b, r, None).is_err(), "{b:?} {r:?}");
+        }
+    }
+
+    #[test]
+    fn indexing() {
+        let g = GridFrame {
+            origin: Point3::new(-1.0, 0.0, 2.0),
+            h: [0.5, 1.0, 2.0],
+            dims: [4, 3, 2],
+        };
+        for e in 0..g.elem_count() {
+            let ijk = g.elem_ijk(e);
+            assert_eq!(g.elem_index(ijk), e);
+            assert_eq!(g.elem_at(g.elem_center(e)), Some(ijk));
+        }
+        assert_eq!(g.elem_at(g.bounds().max), Some([3, 2, 1]));
+        assert_eq!(g.elem_at(Point3::new(-1.1, 0.0, 2.0)), None);
+        assert_eq!(g.elem_at(Point3::NAN), None);
+    }
+}
