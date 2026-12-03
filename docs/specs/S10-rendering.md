@@ -276,7 +276,8 @@ pub struct Diagnostics { pub adapter: String, pub backend: String, pub frame: Fr
                          pub timings: Option<GpuTimings>, pub vram: VramUsage, pub gpu_errors: u64 }
 impl Diagnostics { pub fn lines(&self) -> Vec<String>; }
 #[derive(Clone, Copy, Debug, Default)]
-pub struct FrameStats { pub instances_drawn: u32, pub triangles: u64, pub edge_segments: u64, pub culled: u32 }
+pub struct FrameStats { pub instances_drawn: u32, pub triangles: u64, pub edge_segments: u64, pub culled: u32,
+                        pub translucent: u32 /* RND-05: instances in the transparency pass */ }
 #[derive(Clone, Debug, Default)]
 pub struct GpuTimings { pub total_ms: f32, pub passes: Vec<(&'static str, f32)> }
 pub struct Capture { /* Readback<u8>, size, padded row */ }
@@ -489,7 +490,11 @@ pub struct View { pub camera: Camera, pub style: ViewStyle, pub sections_enabled
 impl View { pub fn size_px(&self) -> [u32; 2]; }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewStyle { pub visual: VisualStyle, pub xray: bool, pub silhouettes: bool, pub fxaa: bool,
-                       pub lighting: Lighting, pub background: Background }
+                       pub lighting: Lighting, pub background: Background,
+                       pub xray_alpha: f32 /* RND-05, default XRAY_ALPHA 0.25 */,
+                       pub xray_edge_alpha: f32 /* RND-05, default XRAY_EDGE_ALPHA 0.6 */ }
+// RND-05: `pub const GHOST_ALPHA: f32 = 0.3; XRAY_ALPHA: f32 = 0.25; XRAY_EDGE_ALPHA: f32 = 0.6;`
+// `pub fn wboit_weight(alpha: f32, t: f32) -> f32` (CPU reference of the shader's weight).
 /// Fusion's six visual styles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum VisualStyle { Shaded, #[default] ShadedVisibleEdges, ShadedHiddenEdges,
@@ -676,7 +681,7 @@ pub mod egui_glue {
 | RND-02 | Shading and visual-style framework: PBR-lite (GGX, studio key/fill + hemisphere), procedural matcap, oct-encoded normals, `normal` target, MSAA 1/4, optional FXAA, gradient background, pipeline variants via `override` constants and lazy variant creation on jobs, GPU timestamps (`gpu_timings`), `Material`. Bench `benches/viewport.rs` (headless). | RND-01 | P0 | Done | 1. `cargo bench -p amg-render --bench viewport` (owner GPU, 2560×1440, 4× MSAA, Studio, a 5 M-tri displaced sphere, 600-frame orbit) reports GPU p99 ≤ 9 ms and wall p99 ≤ 16.6 ms; with 1 M tris, GPU p50 ≤ 3 ms. 2. Depth pre-pass on/off measured, and the faster one kept (recorded). 3. A flat-shaded mesh without normals uses exactly 12 B/vertex + 12 B/tri of VRAM (`gpu_bytes` test). 4. Headless tests (WARP): Lambert brightness at known normals matches the CPU reference within 2/255; MSAA 4 reduces edge-pixel aliasing (a staircase metric on a tilted quad); the core pipeline set is created in ≤ 150 ms on the owner GPU (logged). |
 | RND-03 | `RenderScene`: slotmap keys, `Instance` storage buffer with dirty tracking, shared meshes across instances, layers, visibility, CPU frustum culling and front-to-back sort, multiple views, `upload_*` helpers with `ctx.checkpoint()` and `TooLarge`/`InvalidData` checks, `CameraUniform` + `shaders/camera.wgsl`, `ExternalLayer` composite pass, `visible_bounds`, `gpu_bytes`. | RND-01 | P0 | Done | 1. Criterion: `encode` of 10 k instances over 100 meshes takes ≤ 2 ms p99 CPU. 2. Changing one transform rewrites exactly 128 B (upload counter). 3. `upload_mesh` of 5 M tris on a job thread ≤ 300 ms (owner machine); `insert_mesh` ≤ 50 µs. Cancelling mid-upload returns `Cancelled` within 20 ms. 4. ExternalLayer test: a synthetic layer whose depth plane cuts a cube composites with correct occlusion on both sides (pixel assertions). 5. Two views with different cameras render one scene in one frame. 6. 1000 add/remove cycles return `gpu_bytes` to baseline. 7. `InvalidData` for an index out of range and for a NaN position. |
 | RND-04 | GPU picking: id + depth pick passes (B-rep face-id attribute; mesh `primitive_index` or vertex-pulling fallback; edges and points widened by the radius), scissored point pick, priority resolution, f64 world reconstruction, rectangle window/crossing via compute flags, hover/selection highlight (instance tint, face-range redraw with `depth_compare: Equal`, edge/point state buffers). Also RND-06 Done-when 5 (section picking), moved here: the pick pipelines get clipped variants (`section_clipped` in `shaders/section.wgsl`) and a cap pick variant (back faces, `section_ray` + `section_cap`, kind face, `CAP_SUB`) whose world point comes from `section_cap_point` in f64. | RND-12, RND-03 | P0 | Done | 1. On a synthetic box-with-hole test part (edges known): 1000 random cursor positions within 3 px of a projected 1-px edge return that edge in ≥ 99.5 %, and positions > 6 px from every edge or vertex return no edge in ≥ 99.5 %. 2. 1000 random interior face pixels (≥ 2 px from edges) return the correct face (100 %), and mesh triangle sub-ids are correct (100 %). 3. `PrimitiveIndex` and `VertexPulling` give identical results on the same scenes (WARP). 4. Results arrive ≤ 2 `encode` calls after the request (counted). 5. World position is within 1e-6 × distance of the analytic hit. 6. The rectangle test on a 3×3 box grid gives the expected window vs crossing sets. 7. Highlighted faces show the highlight colour with no z-fighting pixels (pixel test). 8. The pick pass costs ≤ 2 ms GPU at 5 M tris (owner bench). 9. RND-06 Done-when 5 (section picking): picking a clipped-away region returns the geometry behind it; picking a cap returns `CAP_SUB` with a world point on the plane (≤ 1e-6 mm). |
-| RND-05 | Transparency: WBOIT accum/revealage targets and composite, per-instance opacity (`base_color.a`), `Layer::Ghost`, x-ray style (all model instances at α 0.25 + dimmed always-on-top edges). | RND-02, RND-03 | P1 | Todo | 1. Three overlapping translucent quads rendered in all 6 submission orders differ by ≤ 2/255 per channel. 2. An opaque object behind and in front of translucent ones is correctly occluded. 3. X-ray shows hidden edges at the configured alpha. 4. Overhead ≤ 2 ms at 1440p with 1 M translucent tris (owner bench), and 0 when nothing is translucent (pass skipped). |
+| RND-05 | Transparency: WBOIT accum/revealage targets and composite, per-instance opacity (`base_color.a`), `Layer::Ghost`, x-ray style (all model instances at α 0.25 + dimmed always-on-top edges). | RND-02, RND-03 | P1 | Review | 1. Three overlapping translucent quads rendered in all 6 submission orders differ by ≤ 2/255 per channel. 2. An opaque object behind and in front of translucent ones is correctly occluded. 3. X-ray shows hidden edges at the configured alpha. 4. Overhead ≤ 2 ms at 1440p with 1 M translucent tris (owner bench), and 0 when nothing is translucent (pass skipped). |
 | RND-06 | Section planes: up to 6 planes, `discard` in every `clipped` model/edge/pick pipeline, back-face ray–plane caps with `frag_depth`, per-instance `cap_color`, screen-constant hatching, `closed` gating, cap picking (`CAP_SUB`). | RND-02, RND-03 | P0 | Done | 1. Closed sphere r = 10 cut by z = 0, viewed from +Z: every pixel inside the projected circle shrunk by 1 px is cap or hatch colour, and none is background (watertight). 2. A cube cut by 2 orthogonal planes gives an L-shaped cap; pixel test against analytic polygons. 3. An open mesh draws no cap. 4. Hatch spacing is 8 ± 1 px at zooms 0.01×–100×. 5. Picking a clipped-away region returns the geometry behind it; picking a cap returns `CAP_SUB` with a world point on the plane (≤ 1e-6 mm). 6. Overhead ≤ 1 ms at 5 M tris (owner bench). |
 | RND-07 | Overlay layer: `OverlayList` (polylines, arrows, rings, triads, plane quads, adaptive grid, image planes, points, sprites, pickable handles), constant pixel size, `DepthMode` incl. x-ray dimming, own overlay depth, `project_labels` + `egui_glue::paint_labels` (egui text), view-cube rendering hook for RND-11. | RND-12, RND-03 | P0 | Done | 1. Labels: projected anchors match `Camera::project` within 0.5 px for 20 random cameras, and text is egui-rasterised (crisp at every zoom by construction). 2. Arrow and ring sizes stay within ±1 px of the requested size across view distances 1e-2..1e5 mm. 3. Handle picking returns `SubKind::Handle` with the handle id. 4. Grid minor lines are never closer than 8 px. 5. An image plane shows a test PNG with correct orientation (corner-pixel test). 6. Overlays cost ≤ 0.5 ms GPU with 1000 primitives. |
 | RND-08 | Analyses and fields: `Shading::{Field, Analysis}`, zebra, draft and overhang shaders (note §11), scalar-field colormaps (Viridis, Turbo, Rainbow, BlueWhiteRed, Grey; LUT texture array), bands, isolines, out-of-range handling, `legend`, `colormap_rgb`, vector-field deformation with `Animation`. | RND-02, RND-03 | P0 | Done | 1. A test-mode readback of a per-pixel class target: overhang classification on an icosphere matches the note §11 CPU formula for 100 % of pixels whose normal is > 0.5° from the threshold or plate band. 2. Zebra on a sphere shows N ± 1 stripes along the profile. 3. Draft sign is correct on a ±10° drafted prism. 4. LUT bytes equal the embedded reference tables, and `colormap_rgb` agrees with the shader within 1/255. 5. `legend` gives nice ticks (table test). 6. Deformed positions (test readback) match the CPU `p + s·A·d` within 1e-4 relative. 7. Switching shading never re-uploads geometry (counter). 8. A 5 M-tri mesh with field shading stays inside the RND-02 budget (bench). |
@@ -1000,7 +1005,7 @@ install the MSVC ATL component and run
   instance across meshes; this is what lets 10 k instances be 100 draws. Overdraw cost between
   groups is the open question for RND-02's pre-pass decision.
 - `Layer::Ghost` is drawn like the other layers until RND-05 adds the transparency pass; use
-  `View::layers` to hide it.
+  `View::layers` to hide it. (RND-05: ghosts are now drawn translucent, see its log entry.)
 - Not in this WP although listed in the row's title: `EdgesKey`, `PointsKey`, `FieldKey`,
   `ImageKey` and `upload_edges` / `upload_points` / `upload_*_field` / `upload_image`. The types
   they return belong to RND-12 (edges, points), RND-08 (fields) and RND-07 (images), and the
@@ -2060,6 +2065,107 @@ repaints; the toggle is a viewport button, not a command or preference.
 
 *Leftovers:* not checked by eye in the running app. The home button keeps its own hover colour,
 tooltip and default cursor, as before.
+
+### 2026-12-03 - RND-05 transparency (WBOIT, opacity, ghost layer, x-ray)
+
+*Landed (status `Review`):*
+- `transparency.rs` (new): which instances are translucent in a view, the ghost and x-ray
+  constants (`GHOST_ALPHA` 0.3, `XRAY_ALPHA` 0.25, `XRAY_EDGE_ALPHA` 0.6) and `wboit_weight`. An
+  instance is translucent when the view shades faces, it uses its material (`Shading::Material`)
+  and either `base_color[3] < 1`, it is on `Layer::Ghost` (an opaque ghost is drawn at
+  `GHOST_ALPHA`), or the view is in x-ray and it is on `Layer::Model` (opacity capped at
+  `ViewStyle::xray_alpha`).
+- Draw plans: `DrawGroup::blend` (opaque, translucent, x-ray); translucent groups sort after every
+  opaque group, so with nothing translucent the plan is the one of before. `LineDraw::late`: the
+  edges and points of translucent instances are drawn after the composite; x-ray instances get a
+  `LinePass::HiddenXRay` pass (depth `Less`, solid at `xray_edge_alpha`) before their visible pass.
+- Pipelines: `PipelineKind::Wboit { lighting, flat, clipped, xray }` (`mesh.wgsl` `fs_wboit`; no
+  culling, depth test against the opaque depth without writing; `accum` Rgba16Float One/One,
+  `reveal` R8Unorm Zero/OneMinusSrc) and `PipelineKind::WboitComposite` (`wboit.wgsl`, new).
+  Requested lazily like the other variants; `prepare_view` requests them for a scene with
+  translucent instances. `StyleUniform` gains `wboit` (nearest translucent depth, 1/range, x-ray
+  alpha, x-ray edge alpha).
+- Frame (only when a translucent group is drawn): the opaque pass keeps the MSAA colour unresolved
+  and stores depth; **accumulation** pass (timed span `transparency` begins); when edges, points
+  or face highlights of translucent instances are to be drawn, the opaque depth is copied to a
+  **translucent depth** target and the translucent faces are drawn into it depth-only; the
+  **composite** pass runs per sample over the unresolved colour (`rgb = accum.rgb / accum.a`,
+  coverage `1 - reveal`, untouched samples discarded), then draws the late edges and points and
+  the face-range highlights of translucent instances against the translucent depth, and resolves
+  (span ends). The main depth stays opaque-only, so silhouettes, overlays, the grid and picking
+  are unchanged. View targets gain `accum`, `reveal` and the translucent depth, made on first use;
+  the main depth gets `COPY_SRC` once a view has drawn something translucent.
+- `ViewStyle::xray_alpha`, `ViewStyle::xray_edge_alpha`, `FrameStats::translucent` (additive).
+- Ghosts stay unpickable (as before); translucent model bodies are picked as before.
+
+*Evidence (RTX 5060 Ti, DX12; all GPU tests also pass on WARP):*
+1. Order independence: `tests/transparency.rs`
+   `gpu_three_translucent_quads_in_all_six_orders_match` (three 40 mm quads of opacity 0.5 /
+   0.4 / 0.6, tilted through each other on one bounding sphere so no sort can order them, drawn
+   in all six insertion orders, 1x and 4x MSAA): worst channel difference **1/255** (NVIDIA and
+   WARP; limit 2/255). `gpu_translucent_quad_blends_over_the_background_by_its_opacity`: one
+   layer at a = 0.25 / 0.5 / 0.8 is `a c + (1 - a) bg` in linear light within 1.5/255, two
+   coincident 0.5 layers cover 0.75.
+2. Occlusion: `gpu_opaque_objects_behind_and_in_front_of_translucent_ones_are_occluded` (1x, 4x):
+   where an opaque quad in front covers the translucent one the pixel is bit-identical to the
+   scene without it; over an opaque quad behind and over the background the translucent quad
+   blends by its opacity (within 1.5/255); outside its footprint no pixel changes.
+3. X-ray: `gpu_xray_shows_hidden_edges_at_the_configured_alpha` (cube with 12 edges,
+   `ShadedVisibleEdges`, 1x and 4x, edge alpha 0.6 and 0.3): every sampled pixel of the three
+   back edges (145/145, away from crossings with front edges) is white blended at the configured
+   alpha over the x-rayed body (within 3/255); the front edges are full white; the body is
+   translucent. Without x-ray a translucent cube keeps its back edges hidden. Also
+   `gpu_ghost_layer_is_translucent_and_not_picked`, `gpu_face_highlight_shows_on_a_translucent_body`,
+   unit tests `cull::tests::translucent_groups_come_after_opaque_ones_and_split_by_blend`,
+   `lines::tests::translucent_instances_draw_late_and_x_ray_ones_show_hidden_edges` and
+   `transparency::tests::*`.
+4. Overhead (`AMG_BENCH_TRANSPARENCY_ONLY=1 cargo bench -p amg-render --bench viewport`, 2560x1440,
+   4x MSAA, Studio, 1 M-triangle sphere, 600-frame orbit):
+
+   | case | GPU p50 | GPU p99 | overhead p50 / p99 | `transparency` span p50 / p99 |
+   |---|---|---|---|---|
+   | opaque (`Shaded`) | 0.593 | 0.617 | - | none |
+   | opacity 0.5 | 1.080 | 1.238 | +0.487 / **+0.620** | 0.928 / 1.073 |
+   | x-ray | 1.079 | 1.246 | +0.486 / +0.628 | 0.928 / 1.096 |
+   | opaque (`ShadedVisibleEdges`, 100 k segments) | 0.728 | 0.880 | - | none |
+   | opacity 0.5 + edges | 1.502 | 1.677 | +0.774 / +0.797 | 1.351 / 1.526 |
+
+   (ms; budget 2 ms, asserted with `AMG_STRICT_TIMING=1` for the opacity case.) Zero part:
+   `gpu_nothing_translucent_skips_the_pass` (1x, 4x): with nothing translucent there is no
+   `transparency` GPU span, no WBOIT target, `FrameStats::translucent` is 0, and the image is
+   bit-identical before a body turns translucent and after it turns opaque again; the opaque
+   bench cases have no `transparency` span. Every earlier amg-render test and render golden
+   passes unchanged (`cargo nextest run -p amg-render`: 223 passed, the new ones included).
+
+*Deviations:*
+- Weight: design note §9 names eq. 9 of McGuire & Bavoil with scene-normalised depth. At CAD scale
+  that curve sits on its clamp for every surface of a part seen from a few part sizes away (the
+  plain average). The weight here is relative to the frame's translucent depth range (from the
+  bounding spheres of the drawn translucent instances): `w = a (1 + 15 (1 - t)^2)`, the nearest
+  surface counting up to 16 times the farthest. Coverage is exact whatever the weight.
+- The composite runs per MSAA sample before the resolve (not on resolved targets), so translucent
+  edges against opaque ones stay antialiased.
+- X-ray edges: the row says "dimmed always-on-top edges". Visible parts are drawn at full
+  strength, hidden parts solid at `xray_edge_alpha` (default 0.6, note §9), so the front edges
+  stay distinct. Lines with `DepthMode::AlwaysOnTop` keep their own pass.
+- Analysis and field shading stay opaque (those programmes have no WBOIT variant); wireframe styles
+  draw no faces, so nothing is translucent there.
+- Translucent bodies cut by section planes are clipped but get no caps.
+- Silhouettes, overlays and the ground grid use the opaque depth: silhouettes of opaque bodies
+  and grid lines behind a translucent body are drawn over it; translucent bodies get no
+  silhouette.
+- Face-range highlights (hover, selection) of translucent bodies are drawn opaque on their
+  nearest face after the composite.
+
+*Leftovers:*
+- No UI: S10 lists no `amg-ui` hook for RND-05, so there is no opacity control or x-ray toggle
+  yet (the material opacity already reaches `base_color[3]` through the S11 adapter). Suggested
+  S11 / lane D WP: an x-ray toggle in the nav bar (`ViewStyle::xray`) and an opacity slider in
+  the body properties.
+- Owner bench on the target 1440p machine (numbers above are from this machine).
+- Not checked by eye in the running app.
+- No new dependency; THIRD_PARTY.md unchanged. No operation on the UI thread longer than before:
+  the new pipelines are built by the existing lazy variant jobs.
 
 ## Interface changes
 

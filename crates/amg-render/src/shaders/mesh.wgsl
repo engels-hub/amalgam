@@ -9,6 +9,7 @@
 //                 `section.wgsl`). Off, the shader has no discard and keeps early depth.
 //   CAPS          true (clipped closed meshes, drawn without culling): back faces become
 //                 section caps (see "Section caps" below).
+//   XRAY          `fs_wboit` only (RND-05): cap the opacity at the view's x-ray alpha.
 // Facet normals from screen derivatives (meshes without normals, or the view's flat toggle) use
 // the vertex stage `vs_flat`, which reads positions only and passes a zero normal; the fragment
 // stage is the same for both, so the backend compiles it once per lighting model.
@@ -20,6 +21,7 @@
 override LIGHTING: u32 = 0u;
 override CLIP: bool = false;
 override CAPS: bool = false;
+override XRAY: bool = false;
 
 // `InstanceRecord`, `StyleUniform` and the group-0 bindings are in `scene.wgsl`.
 
@@ -127,6 +129,52 @@ fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> FsOut {
     var out: FsOut;
     out.color = vec4<f32>(shade(LIGHTING, n, v, up, in.color.rgb, in.material), in.color.a);
     out.normal = oct_encode(n);
+    return out;
+}
+
+// Translucent faces (RND-05, design note §9): weighted blended order-independent transparency.
+// Drawn without culling and without depth write, after the opaque pass; both sides are lit from
+// the viewer's side. Target 0 (`accum`, Rgba16Float, blend One/One) gets `(c·W, W)` with the
+// weight `W = wboit_weight(a, t)`; target 1 (`reveal`, R8Unorm, blend Zero/OneMinusSrc) is
+// multiplied by `1 − a`. `t` is the fragment's place in the frame's translucent depth range
+// (`style.wboit.xy`); x-ray groups cap `a` at `style.wboit.z`.
+struct WboitOut {
+    @location(0) accum: vec4<f32>,
+    @location(1) reveal: vec4<f32>,
+}
+
+// `a · (1 + 15 (1 − t)²)`: the nearest translucent surface weighs 16 times the farthest
+// (`amg_render::wboit_weight` is the CPU reference).
+fn wboit_weight(alpha: f32, t: f32) -> f32 {
+    let near = 1.0 - clamp(t, 0.0, 1.0);
+    return alpha * (1.0 + 15.0 * near * near);
+}
+
+@fragment
+fn fs_wboit(in: VsOut, @builtin(front_facing) front: bool) -> WboitOut {
+    // Derivatives first, in uniform control flow.
+    let facet = normalize(cross(dpdy(in.view_pos), dpdx(in.view_pos)));
+    if CLIP && section_clipped(in.rte) {
+        discard;
+    }
+    var n = facet;
+    if dot(in.view_normal, in.view_normal) > 0.25 {
+        n = normalize(in.view_normal) * select(-1.0, 1.0, front);
+    }
+    var v = vec3<f32>(0.0, 0.0, 1.0);
+    if camera.ortho == 0u {
+        v = normalize(-in.view_pos);
+    }
+    let up = (camera.view_rte * vec4<f32>(0.0, 0.0, 1.0, 0.0)).xyz;
+    let rgb = shade(LIGHTING, n, v, up, in.color.rgb, in.material);
+    var a = clamp(in.color.a, 0.0, 1.0);
+    if XRAY {
+        a = min(a, style.wboit.z);
+    }
+    let w = wboit_weight(a, (-in.view_pos.z - style.wboit.x) * style.wboit.y);
+    var out: WboitOut;
+    out.accum = vec4<f32>(rgb * w, w);
+    out.reveal = vec4<f32>(a);
     return out;
 }
 

@@ -14,12 +14,15 @@
 // Override constants:
 //   HIDDEN   false: visible pass (dash and colour of the style); true: hidden pass (depth test
 //            Less; the hidden dash and alpha factor of the record).
+//   XRAY     with HIDDEN: the x-ray hidden pass (RND-05): the visible dash and the view's x-ray
+//            edge alpha (`style.wboit.w`) instead of the record's hidden dash and alpha.
 //   CLIP     true: discard the parts of sectioned instances removed by the view's section
 //            planes (RND-06, `section.wgsl`; `LineRecord::hidden.z` = 1 marks a sectioned
 //            instance).
 // The depth compare (GreaterEqual, Less, Always) is pipeline state.
 
 override HIDDEN: bool = false;
+override XRAY: bool = false;
 override CLIP: bool = false;
 
 // Pixels of world size an edge is moved toward the eye, plus its half width.
@@ -204,8 +207,12 @@ fn line_vertex_slot(vertex: u32, slot: u32) -> LineOut {
     color = vec4<f32>(apply_highlight(color.rgb, highlight), color.a);
     var dash = lines.dash.xy;
     if HIDDEN {
-        dash = lines.dash.zw;
-        color.a *= lines.hidden.x;
+        if XRAY {
+            color.a *= style.wboit.w;
+        } else {
+            dash = lines.dash.zw;
+            color.a *= lines.hidden.x;
+        }
     }
     out.dash = vec4<f32>(dash, select(0.0, 1.0, is_smooth(a.w)), select(0.0, 1.0, is_smooth(b.w)));
     out.color = color;
@@ -334,7 +341,7 @@ fn point_vertex_slot(vertex: u32, slot: u32) -> PointOut {
     let highlight = record.flags | element_highlight(record, geometry_ids[vertex / 6u], true);
     color = vec4<f32>(apply_highlight(color.rgb, highlight), color.a);
     if HIDDEN {
-        color.a *= lines.hidden.y;
+        color.a *= select(lines.hidden.y, style.wboit.w, XRAY);
     }
     out.color = color;
     out.rte = vec4<f32>(view_to_rte(v), select(0.0, 1.0, sectioned(lines)));

@@ -33,6 +33,13 @@
 //! rectangle on every frame, and the vertex-pulling backend (both reported only). Every pick
 //! must be answered within two `encode` calls. `AMG_BENCH_PICKS_ONLY=1` runs only these cases.
 //!
+//! RND-05 measures weighted blended transparency on the 1 M sphere in `Shaded` against the same
+//! orbit drawn opaque: the sphere at opacity 0.5, in the x-ray style, and at opacity 0.5 with
+//! 100 k edge segments (`ShadedVisibleEdges`; the translucent depth pass and late edges) against
+//! its own opaque baseline. Budget: the transparency pass costs <= 2 ms GPU (p99 difference),
+//! asserted for the opacity case; with nothing translucent the pass is skipped (0 ms; the opaque
+//! cases have no `transparency` span). `AMG_BENCH_TRANSPARENCY_ONLY=1` runs only these cases.
+//!
 //! The budgets are asserted only with `AMG_STRICT_TIMING=1`; the numbers are printed always.
 //!
 //! `cargo bench -p amg-render --bench viewport -- --test` (CI on WARP) runs a tiny version.
@@ -432,6 +439,16 @@ fn orbit_budgets(c: &mut Criterion) {
         section_budgets(&gpu, size, frames);
         return;
     }
+    // `AMG_BENCH_TRANSPARENCY_ONLY=1`: only the RND-05 transparency cases.
+    if std::env::var("AMG_BENCH_TRANSPARENCY_ONLY").is_ok_and(|v| v == "1") {
+        let (size, frames) = if test_mode() {
+            ([64, 64], 5)
+        } else {
+            (SIZE, FRAMES)
+        };
+        transparency_budgets(&gpu, size, frames);
+        return;
+    }
     // `AMG_BENCH_FIELDS_ONLY=1`: only the RND-08 field and analysis cases.
     if std::env::var("AMG_BENCH_FIELDS_ONLY").is_ok_and(|v| v == "1") {
         let (size, frames) = if test_mode() {
@@ -503,6 +520,7 @@ fn orbit_budgets(c: &mut Criterion) {
     section_budgets(&gpu, size, frames);
     field_budgets(&gpu, size, frames);
     pick_budgets(&gpu, size, frames);
+    transparency_budgets(&gpu, size, frames);
 
     // Criterion: wall time of one synchronous frame (encode, submit, wait).
     let tris = if test_mode() { 20_000 } else { 5_000_000 };
@@ -667,6 +685,97 @@ fn section_budgets(gpu: &Arc<Gpu>, size: [u32; 2], frames: usize) {
                     );
                 }
             }
+        }
+    }
+}
+
+/// RND-05 Done-when 4: the transparency pass on 1 M translucent triangles costs <= 2 ms GPU, and
+/// nothing when no instance is translucent.
+fn transparency_budgets(gpu: &Arc<Gpu>, size: [u32; 2], frames: usize) {
+    let tris = if test_mode() { 20_000 } else { 1_000_000 };
+    let mesh = displaced_icosphere(tris);
+    let edges = if test_mode() {
+        sphere_edges(4, 4, 50)
+    } else {
+        sphere_edges(50, 50, 1000)
+    };
+    let edged = Look {
+        visual: VisualStyle::ShadedVisibleEdges,
+        silhouettes: false,
+    };
+    // (name, edges, look, opacity, x-ray); each opaque case is the baseline of those after it.
+    let cases: [(&str, bool, Look, f32, bool); 5] = [
+        ("opaque", false, SHADED, 1.0, false),
+        ("opacity 0.5", false, SHADED, 0.5, false),
+        ("x-ray", false, SHADED, 1.0, true),
+        ("opaque + edges", true, edged, 1.0, false),
+        ("opacity 0.5 + edges", true, edged, 0.5, false),
+    ];
+    let mut baseline = None;
+    for (name, with_edges, look, opacity, xray) in cases {
+        let mut f = fixture(gpu, &mesh, with_edges.then_some(&edges), size, false, look);
+        f.renderer
+            .scene_mut()
+            .instance_mut(f.inst)
+            .unwrap()
+            .material
+            .base_color[3] = opacity;
+        f.renderer.view_mut(f.view).unwrap().style.xray = xray;
+        assert!(f.renderer.prepare_view(f.view));
+        run(&mut f, gpu, frames.min(60)); // warm-up
+        let r = run(&mut f, gpu, frames);
+        let (w50, w99) = (percentile(&r.wall_ms, 0.5), percentile(&r.wall_ms, 0.99));
+        let (g50, g99) = (percentile(&r.gpu_ms, 0.5), percentile(&r.gpu_ms, 0.99));
+        let mut passes: Vec<_> = r
+            .passes
+            .iter()
+            .map(|(k, v)| format!("{k} p50 {:.3}", percentile(v, 0.5)))
+            .collect();
+        passes.sort();
+        let span = r
+            .passes
+            .get("transparency")
+            .map(|v| (percentile(v, 0.5), percentile(v, 0.99)));
+        let translucent = opacity < 1.0 || xray;
+        let extra = match (translucent, baseline) {
+            (true, Some((b50, b99))) => format!(
+                "; overhead GPU p50 {:+.3} ms p99 {:+.3} ms; transparency span p50 {:.3} ms p99 {:.3} ms",
+                g50 - b50,
+                g99 - b99,
+                span.map_or(f64::NAN, |s| s.0),
+                span.map_or(f64::NAN, |s| s.1),
+            ),
+            _ => String::new(),
+        };
+        eprintln!(
+            "viewport transparency {name} ({} tris) {}x{} 4x MSAA Studio {:?}: {} frames, wall p50 {w50:.3} ms p99 {w99:.3} ms; GPU p50 {g50:.3} ms p99 {g99:.3} ms ({} timed; {}){extra}",
+            f.triangles,
+            size[0],
+            size[1],
+            look.visual,
+            r.wall_ms.len(),
+            r.gpu_ms.len(),
+            passes.join(", ")
+        );
+        if translucent {
+            assert!(
+                r.gpu_ms.is_empty() || span.is_some(),
+                "{name}: the transparency pass ran"
+            );
+            if strict()
+                && !test_mode()
+                && name == "opacity 0.5"
+                && let Some((_, b99)) = baseline
+            {
+                assert!(
+                    g99 - b99 <= 2.0,
+                    "transparency {name}: GPU p99 overhead {:.3} ms > 2 ms",
+                    g99 - b99
+                );
+            }
+        } else {
+            assert!(span.is_none(), "{name}: nothing translucent, no pass");
+            baseline = Some((g50, g99));
         }
     }
 }

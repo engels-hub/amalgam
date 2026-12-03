@@ -25,6 +25,10 @@ pub(crate) const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Fl
 pub(crate) const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub(crate) const FINAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// WBOIT accumulation target (RND-05, design note §9): premultiplied weighted colour + weight.
+pub(crate) const ACCUM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// WBOIT revealage target: the product of `1 − α` of every translucent layer.
+pub(crate) const REVEAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 const CAMERA_WGSL: &str = include_str!("shaders/camera.wgsl");
 const SHADING_WGSL: &str = include_str!("shaders/shading.wgsl");
@@ -42,6 +46,7 @@ const PICK_FIX_WGSL: &str = include_str!("shaders/pick_fix.wgsl");
 const OVERLAY_WGSL: &str = include_str!("shaders/overlay.wgsl");
 const OVERLAY_PICK_WGSL: &str = include_str!("shaders/overlay_pick.wgsl");
 const GROUND_GRID_WGSL: &str = include_str!("shaders/ground_grid.wgsl");
+const WBOIT_WGSL: &str = include_str!("shaders/wboit.wgsl");
 pub(crate) const FULLSCREEN_WGSL: &str = include_str!("shaders/fullscreen.wgsl");
 
 /// Pick id target (RND-04): pick id, `kind << 30 | sub`.
@@ -136,6 +141,17 @@ pub(crate) enum PipelineKind {
     /// The ground grid (RND-17) into the final image, reading the scene depth like the
     /// overlays; it has no pick variant.
     GroundGrid,
+    /// Translucent meshes into the WBOIT accumulation and revealage targets (RND-05): no
+    /// culling, depth test without write. `xray` caps the opacity at the view's x-ray alpha.
+    Wboit {
+        lighting: Lighting,
+        flat: bool,
+        clipped: bool,
+        xray: bool,
+    },
+    /// The WBOIT composite over the opaque colour, per sample (fullscreen; colour + normal
+    /// targets and a depth attachment, so the late edges share its pass).
+    WboitComposite,
 }
 
 /// A pipeline variant: what it draws and at which sample count.
@@ -192,7 +208,8 @@ impl PipelineKey {
             | PipelineKind::Wire { clipped, .. }
             | PipelineKind::PickFace { clipped, .. }
             | PipelineKind::PickLine { clipped, .. }
-            | PipelineKind::PickPoint { clipped, .. } => *clipped = on,
+            | PipelineKind::PickPoint { clipped, .. }
+            | PipelineKind::Wboit { clipped, .. } => *clipped = on,
             _ => {}
         }
         self
@@ -225,6 +242,8 @@ impl PipelineKey {
             | PipelineKind::PickOverlayPoint
             | PipelineKind::PickOverlayTri => "pick overlays",
             PipelineKind::GroundGrid => "ground grid",
+            PipelineKind::Wboit { .. } => "transparency",
+            PipelineKind::WboitComposite => "transparency composite",
         }
     }
 
@@ -402,6 +421,21 @@ pub(crate) fn silhouette_wgsl(samples: u32) -> String {
         .replace("DEPTH_TEXTURE", depth)
 }
 
+/// WGSL of the WBOIT composite reading targets of `samples` samples.
+pub(crate) fn wboit_wgsl(samples: u32) -> String {
+    let (accum, reveal) = if samples > 1 {
+        (
+            "texture_multisampled_2d<f32>",
+            "texture_multisampled_2d<f32>",
+        )
+    } else {
+        ("texture_2d<f32>", "texture_2d<f32>")
+    };
+    WBOIT_WGSL
+        .replace("ACCUM_TEXTURE", accum)
+        .replace("REVEAL_TEXTURE", reveal)
+}
+
 /// Bind group layouts the factory builds pipeline layouts from.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Layouts<'a> {
@@ -427,6 +461,8 @@ pub(crate) struct Layouts<'a> {
     pub overlay_image: &'a wgpu::BindGroupLayout,
     /// Group 0 of the ground grid: its uniform (group 1 is `overlay_depth`).
     pub ground_grid: &'a wgpu::BindGroupLayout,
+    /// Group 0 of the WBOIT composite: accumulation and revealage at one sample and several.
+    pub wboit: [&'a wgpu::BindGroupLayout; 2],
 }
 
 /// Everything needed to build any variant; cheap to share with job threads.
@@ -467,6 +503,9 @@ pub(crate) struct PipelineFactory {
     /// Ground grid modules (RND-17), as `overlay_shader`.
     ground_grid_shader: [OnceLock<wgpu::ShaderModule>; 2],
     ground_grid_layout: [wgpu::PipelineLayout; 2],
+    /// WBOIT composite modules (RND-05), as `overlay_shader`.
+    wboit_shader: [OnceLock<wgpu::ShaderModule>; 2],
+    wboit_layout: [wgpu::PipelineLayout; 2],
 }
 
 impl PipelineFactory {
@@ -571,7 +610,76 @@ impl PipelineFactory {
                     immediate_size: 0,
                 })
             }),
+            wboit_shader: [OnceLock::new(), OnceLock::new()],
+            wboit_layout: [0, 1].map(|i| layout("amg transparency composite", layouts.wboit[i])),
         }
+    }
+
+    /// Builds the WBOIT composite (RND-05): a fullscreen triangle shaded per sample, blended
+    /// over the colour target with `α = 1 − reveal`, leaving the normal target and depth alone.
+    fn build_wboit_composite(&self, key: PipelineKey, label: &str) -> wgpu::RenderPipeline {
+        let i = usize::from(key.samples > 1);
+        let module = self.wboit_shader[i].get_or_init(|| {
+            self.device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("amg transparency composite"),
+                    source: wgpu::ShaderSource::Wgsl(wboit_wgsl(key.samples).into()),
+                })
+        });
+        let over = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::SrcAlpha,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&self.wboit_layout[i]),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs_composite"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: key.samples,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some("fs_composite"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[
+                        Some(wgpu::ColorTargetState {
+                            format: HDR_FORMAT,
+                            blend: Some(over),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
+                        Some(wgpu::ColorTargetState {
+                            format: NORMAL_FORMAT,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::empty(),
+                        }),
+                    ],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
     }
 
     fn overlay_shader(&self, samples: u32) -> &wgpu::ShaderModule {
@@ -1051,6 +1159,68 @@ impl PipelineFactory {
             | PipelineKind::PickOverlayPoint
             | PipelineKind::PickOverlayTri => self.build_overlay(key, &label),
             PipelineKind::GroundGrid => self.build_ground_grid(key, &label),
+            PipelineKind::WboitComposite => self.build_wboit_composite(key, &label),
+            PipelineKind::Wboit {
+                lighting,
+                flat,
+                clipped,
+                xray,
+            } => {
+                // Both sides of every translucent surface (no culling): the far side shows
+                // through.
+                let (vertex, primitive) = geometry(flat, true);
+                let constants = [
+                    ("LIGHTING", f64::from(lighting.shader_id())),
+                    clip_constant(clipped),
+                    ("XRAY", f64::from(u8::from(xray))),
+                ];
+                let add = wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                };
+                let reveal = wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrc,
+                    operation: wgpu::BlendOperation::Add,
+                };
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(&label),
+                    layout: Some(&self.mesh_layout),
+                    vertex,
+                    primitive,
+                    depth_stencil: depth(false, wgpu::CompareFunction::GreaterEqual),
+                    multisample,
+                    fragment: Some(wgpu::FragmentState {
+                        module: &self.mesh_shader,
+                        entry_point: Some("fs_wboit"),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: &constants,
+                            ..Default::default()
+                        },
+                        targets: &[
+                            Some(wgpu::ColorTargetState {
+                                format: ACCUM_FORMAT,
+                                blend: Some(wgpu::BlendState {
+                                    color: add,
+                                    alpha: add,
+                                }),
+                                write_mask: wgpu::ColorWrites::ALL,
+                            }),
+                            Some(wgpu::ColorTargetState {
+                                format: REVEAL_FORMAT,
+                                blend: Some(wgpu::BlendState {
+                                    color: reveal,
+                                    alpha: reveal,
+                                }),
+                                write_mask: wgpu::ColorWrites::ALL,
+                            }),
+                        ],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            }
             PipelineKind::Mesh {
                 lighting,
                 flat,
@@ -1341,12 +1511,14 @@ impl PipelineFactory {
                 };
                 let targets = opaque_targets(Some(alpha), false);
                 let compare = match pass {
-                    LinePass::Hidden => wgpu::CompareFunction::Less,
+                    LinePass::Hidden | LinePass::HiddenXRay => wgpu::CompareFunction::Less,
                     LinePass::Visible => wgpu::CompareFunction::GreaterEqual,
                     LinePass::Always => wgpu::CompareFunction::Always,
                 };
+                let hidden = matches!(pass, LinePass::Hidden | LinePass::HiddenXRay);
                 let constants = [
-                    ("HIDDEN", f64::from(u8::from(pass == LinePass::Hidden))),
+                    ("HIDDEN", f64::from(u8::from(hidden))),
+                    ("XRAY", f64::from(u8::from(pass == LinePass::HiddenXRay))),
                     clip_constant(clipped),
                 ];
                 let wire = matches!(key.kind, PipelineKind::Wire { .. });

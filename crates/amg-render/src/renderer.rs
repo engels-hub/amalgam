@@ -29,6 +29,7 @@ use crate::pick::{
     PickRequest, PickResult, PickTicket, PointReadback, QueuedPick, ReadbackKind, RectReadback,
     build_rect_table, point_region,
 };
+use crate::pipelines::{ACCUM_FORMAT, REVEAL_FORMAT};
 use crate::pipelines::{
     DEPTH_FORMAT, FINAL_FORMAT, HDR_FORMAT, Layouts, NORMAL_FORMAT, PipelineFactory, PipelineKey,
     PipelineKind, Variants, core_keys,
@@ -38,6 +39,7 @@ use crate::scene::Layer;
 use crate::scene::{LayerMask, RECORD_BYTES, RenderScene};
 use crate::section::{SECTION_UNIFORM_BYTES, SectionUniform};
 use crate::shading::Lighting;
+use crate::transparency::{Blend, XRAY_ALPHA, XRAY_EDGE_ALPHA, blend_of, wboit_params};
 use crate::upload::GpuMesh;
 use crate::{InstanceKey, MeshKey, PickId, RenderError, ViewId};
 
@@ -55,9 +57,9 @@ const INITIAL_STATE_WORDS: u64 = 64;
 
 /// In-flight timestamp readbacks per view; a frame with none free is simply not timed.
 const TIMER_SLOTS: usize = 4;
-/// Begin and end of up to eight passes (depth pre-pass, opaque, cap depth, edges, silhouettes,
-/// final, ground grid, overlays).
-const TIMER_QUERIES: u32 = 16;
+/// Begin and end of up to nine passes (depth pre-pass, opaque, cap depth, edges, transparency,
+/// silhouettes, final, ground grid, overlays).
+const TIMER_QUERIES: u32 = 18;
 /// Finished frames kept for [`Renderer::drain_gpu_timings`].
 const TIMER_HISTORY: usize = 256;
 
@@ -89,14 +91,23 @@ const PASS_SETS: [&[&str]; 8] = [
 ];
 
 /// The timed passes of a frame, indexed by `prepass | caps << 1 | silhouettes << 2 |
-/// overlays << 3 | ground grid << 4`: [`PASS_SETS`], plus the `ground grid` pass (RND-17) and
-/// the `overlays` pass (RND-07) after `final`.
+/// overlays << 3 | ground grid << 4 | transparency << 5`: [`PASS_SETS`], plus the
+/// `transparency` pass (RND-05: accumulation, translucent depth, composite, the edges of
+/// translucent instances and the MSAA resolve) before `silhouettes` / `final`, the
+/// `ground grid` pass (RND-17) and the `overlays` pass (RND-07) after `final`.
 fn pass_set(index: usize) -> &'static [&'static str] {
     static SETS: OnceLock<Vec<&'static [&'static str]>> = OnceLock::new();
     SETS.get_or_init(|| {
-        (0..32)
+        (0..64)
             .map(|i| {
                 let mut v = PASS_SETS[i & 7].to_vec();
+                if i & 32 != 0 {
+                    let at = v
+                        .iter()
+                        .position(|&p| p == "silhouettes" || p == "final")
+                        .unwrap_or(v.len());
+                    v.insert(at, "transparency");
+                }
                 if i & 16 != 0 {
                     v.push("ground grid");
                 }
@@ -107,7 +118,7 @@ fn pass_set(index: usize) -> &'static [&'static str] {
                 leaked
             })
             .collect()
-    })[index & 31]
+    })[index & 63]
 }
 
 /// Silhouette thresholds (design note §6): normal angle above 35°, or a linear-depth jump above
@@ -183,6 +194,9 @@ pub struct FrameStats {
     pub capped: u32,
     /// Instances skipped because a section plane removes them entirely.
     pub sectioned_away: u32,
+    /// Instances drawn by the transparency pass (RND-05; also counted in `instances_drawn`).
+    /// 0 means the pass was skipped.
+    pub translucent: u32,
 }
 
 /// GPU time of one finished frame; needs `TIMESTAMP_QUERY`.
@@ -300,6 +314,15 @@ pub struct ViewStyle {
     /// Linear RGB of the ground grid lines (minor lines are drawn fainter). Default: a mid
     /// blue-grey for the default dark background.
     pub ground_grid_color: [f32; 3],
+    /// X-ray (RND-05): every model-layer body that uses its material is drawn translucent at
+    /// `xray_alpha` (or its own lower opacity), and its edges and points show their hidden
+    /// parts at `xray_edge_alpha`, solid. Shaded styles only. Default off.
+    pub xray: bool,
+    /// Opacity of model bodies in x-ray. Default [`XRAY_ALPHA`] (0.25).
+    pub xray_alpha: f32,
+    /// Alpha factor of the hidden parts of edges and points in x-ray. Default
+    /// [`XRAY_EDGE_ALPHA`] (0.6).
+    pub xray_edge_alpha: f32,
 }
 
 impl Default for ViewStyle {
@@ -317,6 +340,9 @@ impl Default for ViewStyle {
             silhouette_color: [0.015, 0.017, 0.02],
             ground_grid: false,
             ground_grid_color: [0.22, 0.24, 0.28],
+            xray: false,
+            xray_alpha: XRAY_ALPHA,
+            xray_edge_alpha: XRAY_EDGE_ALPHA,
         }
     }
 }
@@ -410,10 +436,12 @@ pub(crate) struct StyleUniform {
     bg_bottom: [f32; 4],
     /// Highlight colours of the layers in [`HighlightLayer`] order (RND-04).
     highlight: [[f32; 4]; 4],
+    /// RND-05: nearest translucent view depth, `1 / span`, x-ray body and edge alpha.
+    wboit: [f32; 4],
 }
 
 impl StyleUniform {
-    fn new(style: &ViewStyle, highlight: [[f32; 4]; 4]) -> StyleUniform {
+    fn new(style: &ViewStyle, highlight: [[f32; 4]; 4], wboit: [f32; 4]) -> StyleUniform {
         let (top, bottom) = match style.background {
             Background::Solid(c) => (c, c),
             Background::Gradient { top, bottom } => (top, bottom),
@@ -422,6 +450,7 @@ impl StyleUniform {
             bg_top: [top[0], top[1], top[2], 1.0],
             bg_bottom: [bottom[0], bottom[1], bottom[2], 1.0],
             highlight,
+            wboit,
         }
     }
 }
@@ -456,6 +485,23 @@ struct ViewTargets {
     final_bind: wgpu::BindGroup,
     /// `resolved` + bilinear sampler for FXAA.
     post_bind: wgpu::BindGroup,
+    /// `depth` has `COPY_SRC` (a view that has drawn translucent instances copies it into the
+    /// translucent depth; RND-05).
+    depth_copy: bool,
+    /// The WBOIT targets, made when the view first draws a translucent instance (RND-05).
+    wboit: Option<WboitTargets>,
+    /// Opaque + translucent depth (`samples` samples), made when the view first draws edges or
+    /// highlights of translucent instances.
+    translucent_depth: Option<wgpu::TextureView>,
+}
+
+/// The transparency targets of a view (RND-05, design note §9).
+#[derive(Debug)]
+struct WboitTargets {
+    accum: wgpu::TextureView,
+    reveal: wgpu::TextureView,
+    /// `accum` and `reveal` for the composite.
+    bind: wgpu::BindGroup,
 }
 
 #[derive(Debug)]
@@ -597,6 +643,25 @@ impl GpuTimer {
         }
     }
 
+    /// The start of timed span `pass` at the beginning of a render pass (a span over several
+    /// render passes; RND-05).
+    fn begin_write(&self, pass: usize) -> wgpu::RenderPassTimestampWrites<'_> {
+        wgpu::RenderPassTimestampWrites {
+            query_set: &self.queries,
+            beginning_of_pass_write_index: Some(2 * pass as u32),
+            end_of_pass_write_index: None,
+        }
+    }
+
+    /// The end of timed span `pass` at the end of a render pass.
+    fn end_write(&self, pass: usize) -> wgpu::RenderPassTimestampWrites<'_> {
+        wgpu::RenderPassTimestampWrites {
+            query_set: &self.queries,
+            beginning_of_pass_write_index: None,
+            end_of_pass_write_index: Some(2 * pass as u32 + 1),
+        }
+    }
+
     /// Records the resolve and copy, and maps the staging buffer once `encoder` is submitted.
     fn finish(&self, slot: usize, encoder: &mut wgpu::CommandEncoder) {
         let slot = &self.slots[slot];
@@ -621,6 +686,8 @@ impl ViewTargets {
         [&self.depth, &self.overlay_depth, &self.resolved]
             .into_iter()
             .chain(self.msaa_color.as_ref())
+            .chain(self.wboit.iter().flat_map(|w| [&w.accum, &w.reveal]))
+            .chain(self.translucent_depth.as_ref())
             .map(|v| texture_bytes(v.texture()))
             .sum::<u64>()
             + texture_bytes(&self.normal)
@@ -660,6 +727,9 @@ struct ViewSlot {
     overlay: OverlayGpu,
     /// The ground grid uniform and its bind group, made when the view first draws it (RND-17).
     ground_grid: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+    /// The view has drawn a translucent instance (RND-05): its depth target keeps `COPY_SRC`
+    /// from then on, so translucency coming and going never rebuilds the targets.
+    translucent_seen: bool,
 }
 
 /// The id, depth and depth-test targets of a view's pick passes (single-sampled).
@@ -793,6 +863,9 @@ pub struct Renderer {
     overlay_image_layout: wgpu::BindGroupLayout,
     /// Group 0 of the ground grid pipeline: its uniform (RND-17).
     ground_grid_layout: wgpu::BindGroupLayout,
+    /// Group 0 of the WBOIT composite (accumulation, revealage) at one sample and several
+    /// (RND-05).
+    wboit_bind_layouts: [wgpu::BindGroupLayout; 2],
     overlay_sampler: wgpu::Sampler,
     /// Group 3 for untextured overlay draws (a 1x1 white image).
     white_image_bind: wgpu::BindGroup,
@@ -918,6 +991,22 @@ impl Renderer {
                     wgpu::BufferBindingType::Uniform,
                 )],
             });
+        let wboit_bind_layouts = [false, true].map(|multisampled| {
+            let texture = |binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled,
+                },
+                count: None,
+            };
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("amg transparency composite"),
+                entries: &[texture(0), texture(1)],
+            })
+        });
 
         let mut core_timings = Vec::new();
         let start = Instant::now();
@@ -936,6 +1025,7 @@ impl Renderer {
                 overlay_depth: [&overlay_depth_layouts[0], &overlay_depth_layouts[1]],
                 overlay_image: &overlay_image_layout,
                 ground_grid: &ground_grid_layout,
+                wboit: [&wboit_bind_layouts[0], &wboit_bind_layouts[1]],
             },
         );
         let fullscreen = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1076,6 +1166,7 @@ impl Renderer {
             overlay_depth_layouts,
             overlay_image_layout,
             ground_grid_layout,
+            wboit_bind_layouts,
             overlay_sampler,
             white_image_bind,
             fixed_bytes,
@@ -1213,13 +1304,26 @@ impl Renderer {
             (self.active_samples, self.active_prepass),
             (self.requested_samples, self.requested_prepass),
         ];
-        // Analysis programmes the scene's instances use, per geometry kind.
+        // Analysis programmes the scene's instances use, per geometry kind, and the WBOIT
+        // variants of its translucent instances (RND-05: flat, double-sided, x-ray).
         let mut shades = Vec::new();
+        let mut translucent = Vec::new();
         for inst in self.scene.table().instances() {
             let shade = self.scene.group_shade(inst, self.analysis_output);
             let Some(mesh) = inst.mesh.and_then(|k| self.scene.mesh(k)) else {
                 continue;
             };
+            let blend = blend_of(inst, style.visual.shades_faces(), style.xray);
+            if blend.is_translucent() {
+                let kind = (
+                    style.flat_shading || !mesh.has_normals(),
+                    !mesh.is_closed(),
+                    blend == Blend::XRay,
+                );
+                if !translucent.contains(&kind) {
+                    translucent.push(kind);
+                }
+            }
             if shade.key.is_material() {
                 continue;
             }
@@ -1233,7 +1337,32 @@ impl Renderer {
             }
         }
         for (samples, prepass) in configs {
+            if !translucent.is_empty() {
+                self.variants.request(PipelineKey {
+                    kind: PipelineKind::WboitComposite,
+                    samples,
+                });
+            }
             for clip in clip_modes.iter().copied() {
+                for &(flat, double_sided, xray) in &translucent {
+                    self.variants.request(PipelineKey {
+                        kind: PipelineKind::Wboit {
+                            lighting: style.lighting,
+                            flat,
+                            clipped: clip,
+                            xray,
+                        },
+                        samples,
+                    });
+                    self.variants.request(PipelineKey {
+                        kind: PipelineKind::Depth {
+                            flat,
+                            double_sided: double_sided || clip,
+                            clipped: clip,
+                        },
+                        samples,
+                    });
+                }
                 for &(shade, flat, double_sided) in &shades {
                     self.variants.request(
                         PipelineKey::mesh(style.lighting, flat, double_sided, false, samples)
@@ -1274,7 +1403,15 @@ impl Renderer {
                         }
                     }
                 }
-                for pass in [LinePass::Hidden, LinePass::Visible, LinePass::Always] {
+                for pass in [
+                    LinePass::Hidden,
+                    LinePass::HiddenXRay,
+                    LinePass::Visible,
+                    LinePass::Always,
+                ] {
+                    if pass == LinePass::HiddenXRay && !style.xray {
+                        continue;
+                    }
                     self.variants.request(PipelineKey {
                         kind: PipelineKind::Line {
                             pass,
@@ -1538,6 +1675,7 @@ impl Renderer {
             pick_timer: GpuTimer::new(&self.gpu),
             overlay: OverlayGpu::default(),
             ground_grid: None,
+            translucent_seen: false,
         })
     }
 
@@ -1822,45 +1960,12 @@ impl Renderer {
             !scene.overlays().is_empty() || insets.iter().any(|i| !i.overlays.is_empty());
         // RND-17: the ground grid reads the depth the same way.
         slot.overlay.sampled_depth |= has_overlays || slot.view.style.ground_grid;
-        let depth_sampled = slot.view.style.silhouettes || slot.overlay.sampled_depth;
-        if slot.targets.as_ref().is_none_or(|t| {
-            t.size != size
-                || t.samples != samples
-                || t.silhouette_bind.is_some() != slot.view.style.silhouettes
-                || t.depth_sampled != depth_sampled
-        }) {
-            slot.targets = Some(create_targets(
-                device,
-                TargetLayouts {
-                    final_bind: &self.final_bind_layout,
-                    post_bind: &self.post_bind_layout,
-                    post_sampler: &self.post_sampler,
-                    silhouette_bind: &self.silhouette_bind_layouts[usize::from(samples > 1)],
-                    silhouette_buffer: &slot.silhouette_buffer,
-                    cap_marks_bind: &self.cap_marks_bind_layouts[usize::from(samples > 1)],
-                    overlay_depth: &self.overlay_depth_layouts[usize::from(samples > 1)],
-                },
-                size,
-                samples,
-                depth_sampled,
-                slot.view.style.silhouettes,
-            ));
-            slot.generation += 1;
-        }
 
         let camera = slot.view.camera;
         let style = slot.view.style;
         let depth_range = view_depth_range(scene, &camera, slot.view.layers);
         let camera_uniform = camera.uniform_in(size, depth_range);
         queue.write_buffer(&slot.camera_buffer, 0, bytemuck::bytes_of(&camera_uniform));
-        queue.write_buffer(
-            &slot.style_buffer,
-            0,
-            bytemuck::bytes_of(&StyleUniform::new(
-                &style,
-                HighlightLayer::ALL.map(|l| scene.highlight_color(l)),
-            )),
-        );
 
         let sections = if slot.view.sections_enabled {
             scene.active_sections()
@@ -1896,7 +2001,11 @@ impl Renderer {
         let frustum = Frustum::from_view_proj(
             &(camera.proj_matrix_in(size, depth_range) * camera.view_matrix()),
         );
-        plan.build_sectioned(
+        let visual = style.visual;
+        let shade = visual.shades_faces();
+        // RND-05: which instances are translucent in this view.
+        let blend = |inst: &crate::scene::Instance| blend_of(inst, shade, style.xray);
+        plan.build_blended(
             scene.table(),
             |k| {
                 scene
@@ -1908,6 +2017,7 @@ impl Renderer {
                     })
             },
             |inst| scene.group_shade(inst, analysis_output),
+            blend,
             &frustum,
             camera.eye,
             slot.view.layers,
@@ -1916,8 +2026,6 @@ impl Renderer {
         );
         stats.culled = plan.culled;
         stats.sectioned_away = plan.sectioned_away;
-        let visual = style.visual;
-        let shade = visual.shades_faces();
 
         // Choose each group's pipeline; request variants that are not built yet.
         group_pipelines.clear();
@@ -1927,6 +2035,16 @@ impl Renderer {
         let mut group_prepass = Vec::with_capacity(plan.groups.len());
         if shade {
             for g in &plan.groups {
+                if g.blend.is_translucent() {
+                    // RND-05: the transparency pass; requested here, skipped until built.
+                    let key = wboit_key(style.lighting, g, samples);
+                    if !variants.has(key) {
+                        variants.request(key);
+                    }
+                    group_pipelines.push(key);
+                    group_prepass.push(false);
+                    continue;
+                }
                 // Analysis groups skip the pre-pass too (deformation moves their depth).
                 let equal = prepass && !g.clipped && g.shade.key.is_material();
                 let want =
@@ -1970,6 +2088,7 @@ impl Renderer {
             let g = &plan.groups[i];
             g.clipped
                 && !g.double_sided
+                && !g.blend.is_translucent()
                 && group_pipelines
                     .get(i)
                     .is_some_and(|k| matches!(k.kind, PipelineKind::Mesh { clipped: true, .. }))
@@ -2016,7 +2135,7 @@ impl Renderer {
         };
         let depth_pass = (prepass && shade) || wire_depth;
 
-        line_plan.build(
+        line_plan.build_blended(
             scene.table(),
             &frustum,
             LineView {
@@ -2028,6 +2147,7 @@ impl Renderer {
             |k| scene.mesh(k).is_some_and(|m| m.index_count() > 0),
             |k| scene.edge_set(k).map(GpuEdges::segment_count),
             |k| scene.point_set(k).is_some_and(|p| p.point_count() > 0),
+            blend,
         );
         stats.edge_segments = line_plan.segments;
         line_pipelines.clear();
@@ -2072,6 +2192,9 @@ impl Renderer {
         // the same vertex stage and depth `Equal`, so they cover exactly the pixels the faces drew.
         let mut hl_entries: Vec<u32> = Vec::new();
         let mut hl_draws: Vec<HighlightDraw> = Vec::new();
+        // RND-05: highlights of translucent instances, redrawn on their nearest face after the
+        // transparency composite (depth `Equal` against the translucent depth).
+        let mut hl_late: Vec<HighlightDraw> = Vec::new();
         let face_highlights = scene.face_highlights();
         if shade && !face_highlights.is_empty() {
             let mut group_of: HashMap<u32, usize> = HashMap::new();
@@ -2090,13 +2213,18 @@ impl Renderer {
                     variants.request(key);
                     continue;
                 }
-                hl_draws.push(HighlightDraw {
+                let draw = HighlightDraw {
                     key,
                     mesh: g.mesh,
                     flat: g.flat,
                     tris: fh.tris.clone(),
                     entry: hl_entries.len() as u32,
-                });
+                };
+                if g.blend.is_translucent() {
+                    hl_late.push(draw);
+                } else {
+                    hl_draws.push(draw);
+                }
                 hl_entries.push(fh.slot | (fh.bits << SLOT_BITS));
             }
         }
@@ -2139,6 +2267,64 @@ impl Renderer {
             let uniform = ground_grid_uniform(&camera, size, depth_range, style.ground_grid_color);
             queue.write_buffer(buffer, 0, bytemuck::bytes_of(&uniform));
         }
+        // RND-05: the transparency pass. With no translucent group drawn this frame nothing of
+        // it is recorded and no target is made.
+        let composite_key = PipelineKey {
+            kind: PipelineKind::WboitComposite,
+            samples,
+        };
+        let translucent_groups: Vec<usize> = (0..plan.groups.len())
+            .filter(|&i| {
+                plan.groups[i].blend.is_translucent()
+                    && group_pipelines.get(i).is_some_and(|&k| variants.has(k))
+            })
+            .collect();
+        let wboit = !translucent_groups.is_empty() && {
+            let ready = variants.has(composite_key);
+            if !ready {
+                variants.request(composite_key);
+            }
+            ready
+        };
+        // Edges, points and face highlights of translucent instances are drawn after the
+        // composite, against the opaque depth plus the translucent faces' depth.
+        let late_lines = wboit && line_plan.draws.iter().any(|d| d.late);
+        let late = late_lines || (wboit && !hl_late.is_empty());
+        if late {
+            for &i in &translucent_groups {
+                let key = translucent_depth_key(&plan.groups[i], samples);
+                if !variants.has(key) {
+                    variants.request(key);
+                }
+            }
+        }
+        // The translucent view-depth range of the frame (the weight's `t`).
+        let mut wboit_range: Option<(f64, f64)> = None;
+        if wboit {
+            let forward = camera.forward().get();
+            let info = scene.table().info();
+            for &i in &translucent_groups {
+                let g = &plan.groups[i];
+                for &s in &plan.slots[g.first as usize..(g.first + g.count) as usize] {
+                    if let Some(sphere) = info[s as usize].sphere {
+                        let d = (sphere.center - camera.eye).dot(forward);
+                        let (lo, hi) = ((d - sphere.radius).max(0.0), d + sphere.radius);
+                        wboit_range =
+                            Some(wboit_range.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
+                    }
+                }
+            }
+            slot.translucent_seen = true;
+        }
+        queue.write_buffer(
+            &slot.style_buffer,
+            0,
+            bytemuck::bytes_of(&StyleUniform::new(
+                &style,
+                HighlightLayer::ALL.map(|l| scene.highlight_color(l)),
+                wboit_params(wboit_range, style.xray_alpha, style.xray_edge_alpha),
+            )),
+        );
         let variants = &*variants;
 
         let mut rebind = slot.bound_generation != self.instance_gpu.generation;
@@ -2224,12 +2410,54 @@ impl Renderer {
                 }))
             });
 
+        let depth_sampled = slot.view.style.silhouettes || slot.overlay.sampled_depth;
+        if slot.targets.as_ref().is_none_or(|t| {
+            t.size != size
+                || t.samples != samples
+                || t.silhouette_bind.is_some() != slot.view.style.silhouettes
+                || t.depth_sampled != depth_sampled
+                || t.depth_copy != slot.translucent_seen
+        }) {
+            slot.targets = Some(create_targets(
+                device,
+                TargetLayouts {
+                    final_bind: &self.final_bind_layout,
+                    post_bind: &self.post_bind_layout,
+                    post_sampler: &self.post_sampler,
+                    silhouette_bind: &self.silhouette_bind_layouts[usize::from(samples > 1)],
+                    silhouette_buffer: &slot.silhouette_buffer,
+                    cap_marks_bind: &self.cap_marks_bind_layouts[usize::from(samples > 1)],
+                    overlay_depth: &self.overlay_depth_layouts[usize::from(samples > 1)],
+                },
+                size,
+                samples,
+                depth_sampled,
+                slot.view.style.silhouettes,
+                slot.translucent_seen,
+            ));
+            slot.generation += 1;
+        }
+        if wboit && let Some(t) = slot.targets.as_mut() {
+            if t.wboit.is_none() {
+                t.wboit = Some(create_wboit_targets(
+                    device,
+                    &self.wboit_bind_layouts[usize::from(samples > 1)],
+                    size,
+                    samples,
+                ));
+            }
+            if late && t.translucent_depth.is_none() {
+                t.translucent_depth = Some(create_translucent_depth(device, size, samples));
+            }
+        }
+
         let passes = pass_set(
             usize::from(depth_pass)
                 | usize::from(caps) << 1
                 | usize::from(silhouettes) << 2
                 | usize::from(draw_overlays) << 3
-                | usize::from(draw_grid) << 4,
+                | usize::from(draw_grid) << 4
+                | usize::from(wboit) << 5,
         );
         let timer_slot = slot.timer.as_mut().and_then(|t| {
             t.harvest();
@@ -2241,30 +2469,43 @@ impl Renderer {
         let Some(targets) = slot.targets.as_ref() else {
             return Ok(stats);
         };
-        // `depth_only`: the depth pre-pass (the groups in `group_prepass`), or the depth-only
-        // faces pass of a wireframe style (`wire_depth`, every group).
-        let draw_meshes = |pass: &mut wgpu::RenderPass<'_>, depth_only: bool| {
+        // `Prepass`: the depth pre-pass (the groups in `group_prepass`), or the depth-only
+        // faces pass of a wireframe style (`wire_depth`, every group). `Opaque` and
+        // `Translucent` (RND-05) draw the groups of that blend with their pipelines,
+        // `TranslucentDepth` the translucent groups depth only.
+        let draw_meshes = |pass: &mut wgpu::RenderPass<'_>, mode: MeshPass| {
             let mut drawn = (0u32, 0u64);
             let mut bound = None;
             for (i, group) in plan.groups.iter().enumerate() {
-                if depth_only && !wire_depth && !group_prepass.get(i).copied().unwrap_or(false) {
-                    continue;
-                }
-                let Some(mesh) = scene.mesh(group.mesh) else {
-                    continue;
-                };
-                let key = if depth_only {
-                    PipelineKey {
-                        kind: PipelineKind::Depth {
-                            flat: group.flat,
-                            double_sided: group.double_sided,
-                            clipped: group.clipped,
-                        },
-                        samples,
+                let translucent = group.blend.is_translucent();
+                let key = match mode {
+                    MeshPass::Prepass => {
+                        if !wire_depth && !group_prepass.get(i).copied().unwrap_or(false) {
+                            continue;
+                        }
+                        PipelineKey {
+                            kind: PipelineKind::Depth {
+                                flat: group.flat,
+                                double_sided: group.double_sided,
+                                clipped: group.clipped,
+                            },
+                            samples,
+                        }
                     }
-                } else if let Some(&key) = group_pipelines.get(i) {
-                    key
-                } else {
+                    MeshPass::TranslucentDepth if translucent => {
+                        translucent_depth_key(group, samples)
+                    }
+                    MeshPass::Opaque | MeshPass::Translucent
+                        if translucent == (mode == MeshPass::Translucent) =>
+                    {
+                        let Some(&key) = group_pipelines.get(i) else {
+                            continue;
+                        };
+                        key
+                    }
+                    _ => continue,
+                };
+                let Some(mesh) = scene.mesh(group.mesh) else {
                     continue;
                 };
                 if bound != Some(key) {
@@ -2303,12 +2544,17 @@ impl Renderer {
             }
             drawn
         };
-        let draw_lines = |pass: &mut wgpu::RenderPass<'_>| {
+        // `late`: only the draws of opaque (`Some(false)`) or translucent (`Some(true)`)
+        // instances (RND-05); `None`: all.
+        let draw_lines = |pass: &mut wgpu::RenderPass<'_>, late: Option<bool>| {
             let mut bound = None;
             for (draw, key) in line_plan.draws.iter().zip(line_pipelines.iter()) {
                 let Some(key) = *key else {
                     continue;
                 };
+                if late.is_some_and(|l| l != draw.late) {
+                    continue;
+                }
                 let instances = line_base + draw.first..line_base + draw.first + draw.count;
                 let pipeline = || variants.get(key);
                 match draw.geometry {
@@ -2365,7 +2611,11 @@ impl Renderer {
             }
             if let Some(pipeline) = variants.get(occluder_key) {
                 pass.set_pipeline(pipeline);
-                for group in plan.groups.iter().filter(|g| g.clipped && !g.double_sided) {
+                for group in plan
+                    .groups
+                    .iter()
+                    .filter(|g| g.clipped && !g.double_sided && !g.blend.is_translucent())
+                {
                     let Some(mesh) = scene.mesh(group.mesh) else {
                         continue;
                     };
@@ -2397,7 +2647,7 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &slot.bind_group, &[]);
-            draw_meshes(&mut pass, true);
+            draw_meshes(&mut pass, MeshPass::Prepass);
         }
         {
             let clear = match style.background {
@@ -2411,7 +2661,7 @@ impl Renderer {
             };
             // With caps the pass ends after them (everything stored) so the cap depth pass can
             // read the normal target; `opaque_attachments` then describes the edges pass too.
-            let first = opaque_attachments(targets, clear, caps, true);
+            let first = opaque_attachments(targets, clear, caps, true, wboit);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("amg opaque"),
                 color_attachments: &first.color,
@@ -2423,8 +2673,9 @@ impl Renderer {
                         } else {
                             wgpu::LoadOp::Clear(0.0)
                         },
-                        // The cap depth, silhouettes and overlay passes read the depth.
-                        store: if silhouettes || caps || draw_overlays || draw_grid {
+                        // The cap depth, transparency, silhouettes and overlay passes read the
+                        // depth.
+                        store: if silhouettes || caps || draw_overlays || draw_grid || wboit {
                             wgpu::StoreOp::Store
                         } else {
                             wgpu::StoreOp::Discard
@@ -2450,7 +2701,7 @@ impl Renderer {
                 draw_occluders(&mut pass);
             }
             if shade {
-                let (instances, triangles) = draw_meshes(&mut pass, false);
+                let (instances, triangles) = draw_meshes(&mut pass, MeshPass::Opaque);
                 stats.instances_drawn = instances;
                 stats.triangles = triangles;
                 draw_highlights(&mut pass, &hl_draws, hl_base, scene, variants);
@@ -2480,7 +2731,7 @@ impl Renderer {
                     fix.draw(0..3, 0..1);
                 }
                 drop(fix);
-                let second = opaque_attachments(targets, clear, caps, false);
+                let second = opaque_attachments(targets, clear, caps, false, wboit);
                 pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("amg edges"),
                     color_attachments: &second.color,
@@ -2488,7 +2739,7 @@ impl Renderer {
                         view: &targets.depth,
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Load,
-                            store: if silhouettes || draw_overlays || draw_grid {
+                            store: if silhouettes || draw_overlays || draw_grid || wboit {
                                 wgpu::StoreOp::Store
                             } else {
                                 wgpu::StoreOp::Discard
@@ -2515,7 +2766,140 @@ impl Renderer {
             }
             if !line_plan.draws.is_empty() {
                 pass.set_bind_group(0, &slot.bind_group, &[]);
-                draw_lines(&mut pass);
+                // Translucent instances' edges wait for the composite (RND-05).
+                draw_lines(&mut pass, wboit.then_some(false));
+            }
+        }
+        // RND-05: accumulation, translucent depth, composite (+ late edges and highlights) and
+        // the MSAA resolve. One timed span, `transparency`.
+        if wboit && let Some(w) = targets.wboit.as_ref() {
+            let index = pass_index("transparency");
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("amg transparency"),
+                    color_attachments: &[
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &w.accum,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        }),
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &w.reveal,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        }),
+                    ],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &targets.depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: timer.map(|t| t.begin_write(index)),
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_bind_group(0, &slot.bind_group, &[]);
+                let (instances, triangles) = draw_meshes(&mut pass, MeshPass::Translucent);
+                stats.instances_drawn += instances;
+                stats.triangles += triangles;
+                stats.translucent = instances;
+            }
+            let late_depth = targets.translucent_depth.as_ref().filter(|_| late);
+            if let Some(xdepth) = late_depth {
+                encoder.copy_texture_to_texture(
+                    targets.depth.texture().as_image_copy(),
+                    xdepth.texture().as_image_copy(),
+                    wgpu::Extent3d {
+                        width: size[0],
+                        height: size[1],
+                        depth_or_array_layers: 1,
+                    },
+                );
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("amg translucent depth"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: xdepth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_bind_group(0, &slot.bind_group, &[]);
+                draw_meshes(&mut pass, MeshPass::TranslucentDepth);
+            }
+            let msaa = targets.msaa_color.is_some();
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("amg transparency composite"),
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: targets.msaa_color.as_ref().unwrap_or(&targets.resolved),
+                        depth_slice: None,
+                        resolve_target: targets.msaa_color.as_ref().map(|_| &targets.resolved),
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: if msaa {
+                                wgpu::StoreOp::Discard
+                            } else {
+                                wgpu::StoreOp::Store
+                            },
+                        },
+                    }),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &targets.normal_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                ],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: late_depth.unwrap_or(&targets.depth),
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: if late_depth.is_none()
+                            && (silhouettes || draw_overlays || draw_grid)
+                        {
+                            wgpu::StoreOp::Store
+                        } else {
+                            wgpu::StoreOp::Discard
+                        },
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: timer.map(|t| t.end_write(index)),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if let Some(p) = variants.get(composite_key) {
+                pass.set_pipeline(p);
+                pass.set_bind_group(0, &w.bind, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            if late_depth.is_some() {
+                pass.set_bind_group(0, &slot.bind_group, &[]);
+                if late_lines {
+                    draw_lines(&mut pass, Some(true));
+                }
+                draw_highlights(&mut pass, &hl_late, hl_base, scene, variants);
             }
         }
         if let Some(p) = variants
@@ -2747,6 +3131,45 @@ impl Renderer {
     }
 }
 
+/// Which groups `draw_meshes` draws, and how.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MeshPass {
+    /// Depth pre-pass groups (or every group in a hidden-line wireframe style), depth only.
+    Prepass,
+    /// Opaque groups with their pipelines.
+    Opaque,
+    /// Translucent groups with their WBOIT pipelines (RND-05).
+    Translucent,
+    /// Translucent groups, depth only, into the translucent depth (RND-05).
+    TranslucentDepth,
+}
+
+/// The WBOIT pipeline of a translucent group (RND-05).
+fn wboit_key(lighting: Lighting, g: &crate::cull::DrawGroup, samples: u32) -> PipelineKey {
+    PipelineKey {
+        kind: PipelineKind::Wboit {
+            lighting,
+            flat: g.flat,
+            clipped: g.clipped,
+            xray: g.blend == Blend::XRay,
+        },
+        samples,
+    }
+}
+
+/// The depth-only pipeline of a translucent group in the translucent depth: a clipped group is
+/// drawn without culling, like its WBOIT draw (its back faces show through the cut).
+fn translucent_depth_key(g: &crate::cull::DrawGroup, samples: u32) -> PipelineKey {
+    PipelineKey {
+        kind: PipelineKind::Depth {
+            flat: g.flat,
+            double_sided: g.double_sided || g.clipped,
+            clipped: g.clipped,
+        },
+        samples,
+    }
+}
+
 fn fxaa_key() -> PipelineKey {
     PipelineKey {
         kind: PipelineKind::Fxaa,
@@ -2905,9 +3328,11 @@ fn opaque_attachments<'a>(
     clear: wgpu::Color,
     split: bool,
     first: bool,
+    defer_resolve: bool,
 ) -> OpaqueAttachments<'a> {
     let msaa = targets.msaa_color.is_some();
-    let resolve = !split || !first;
+    // With translucent instances the transparency pass resolves (RND-05).
+    let resolve = (!split || !first) && !defer_resolve;
     OpaqueAttachments {
         color: [
             Some(wgpu::RenderPassColorAttachment {
@@ -3235,6 +3660,7 @@ fn create_targets(
     samples: u32,
     sampled_depth: bool,
     silhouettes: bool,
+    depth_copy: bool,
 ) -> ViewTargets {
     let TargetLayouts {
         final_bind: final_bind_layout,
@@ -3286,11 +3712,14 @@ fn create_targets(
     });
     // Sampled by the silhouettes pass only when they are on, and by the overlay pass.
     let sampled_depth = sampled_depth || silhouettes;
-    let depth_usage = if sampled_depth {
+    let mut depth_usage = if sampled_depth {
         attach | wgpu::TextureUsages::TEXTURE_BINDING
     } else {
         attach
     };
+    if depth_copy {
+        depth_usage |= wgpu::TextureUsages::COPY_SRC;
+    }
     let depth =
         target("amg depth", DEPTH_FORMAT, samples, depth_usage, &[]).create_view(&default_view);
     let overlay_depth =
@@ -3373,7 +3802,84 @@ fn create_targets(
         final_view,
         final_bind,
         post_bind,
+        depth_copy,
+        wboit: None,
+        translucent_depth: None,
     }
+}
+
+/// The WBOIT accumulation and revealage targets of a view (RND-05).
+fn create_wboit_targets(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    size: [u32; 2],
+    samples: u32,
+) -> WboitTargets {
+    let target = |label, format| {
+        device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default())
+    };
+    let accum = target("amg transparency accum", ACCUM_FORMAT);
+    let reveal = target("amg transparency reveal", REVEAL_FORMAT);
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("amg transparency composite"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&accum),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&reveal),
+            },
+        ],
+    });
+    WboitTargets {
+        accum,
+        reveal,
+        bind,
+    }
+}
+
+/// The translucent depth of a view (RND-05): the opaque depth copied in, then the nearest
+/// translucent faces.
+fn create_translucent_depth(
+    device: &wgpu::Device,
+    size: [u32; 2],
+    samples: u32,
+) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("amg translucent depth"),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: samples,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 /// The ground grid pipeline of a view at `samples` scene samples (RND-17).
@@ -3807,7 +4313,7 @@ fn build_pick_plan(
     }
     for d in &line_plan.draws {
         let always = match d.pass {
-            LinePass::Hidden => continue,
+            LinePass::Hidden | LinePass::HiddenXRay => continue,
             LinePass::Visible => false,
             LinePass::Always => true,
         };

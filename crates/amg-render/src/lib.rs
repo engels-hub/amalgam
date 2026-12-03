@@ -64,8 +64,13 @@
 //! uploads return [`amg_jobs::gpu::GpuError::DeviceLost`] and the `egui_glue` viewport paints a
 //! placeholder; [`GpuErrorLog`] sends uncaptured wgpu errors to `tracing`, each once;
 //! [`Renderer::vram_usage`] counts VRAM by category and [`Renderer::diagnostics`] feeds the
-//! diagnostics overlay (`egui_glue::paint_diagnostics`). The remaining S10 API arrives with the
-//! later work packages.
+//! diagnostics overlay (`egui_glue::paint_diagnostics`).
+//!
+//! RND-05 adds transparency (design note §9): weighted blended order-independent transparency
+//! for instances whose opacity (`Material::base_color[3]`) is below 1, the [`Layer::Ghost`] layer
+//! ([`GHOST_ALPHA`]) and the x-ray style ([`ViewStyle::xray`]: model bodies at [`XRAY_ALPHA`],
+//! their hidden edges at [`XRAY_EDGE_ALPHA`]). Nothing is recorded when nothing is translucent.
+//! The remaining S10 API arrives with the later work packages.
 
 #![warn(missing_docs)]
 
@@ -86,6 +91,7 @@ mod renderer;
 mod scene;
 mod section;
 mod shading;
+mod transparency;
 mod upload;
 
 #[cfg(feature = "egui")]
@@ -126,6 +132,7 @@ pub use scene::{
 };
 pub use section::{Hatch, MAX_SECTIONS, SectionPlane, section_cap_point};
 pub use shading::{Lighting, oct_decode, oct_encode, shade_reference};
+pub use transparency::{GHOST_ALPHA, XRAY_ALPHA, XRAY_EDGE_ALPHA, wboit_weight};
 pub use upload::{
     FaceRange, GpuMesh, MeshData, UNASSIGNED_FACE, geometry_bytes_uploaded, upload_mesh,
     upload_mesh_with_faces,

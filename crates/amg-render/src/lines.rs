@@ -19,6 +19,7 @@ use amg_jobs::gpu::Gpu;
 
 use crate::cull::Frustum;
 use crate::scene::{Instance, InstanceTable, LayerMask};
+use crate::transparency::Blend;
 use crate::upload::{check_size, upload_chunked};
 use crate::{EdgesKey, MeshKey, PointsKey, RenderError};
 
@@ -534,6 +535,9 @@ pub(crate) fn pack_cap_color(c: Option<[f32; 3]>) -> f32 {
 pub(crate) enum LinePass {
     /// Behind surfaces: depth `Less` (reversed-Z), dashed and dimmed.
     Hidden,
+    /// Behind surfaces in the x-ray style (RND-05): depth `Less`, solid (or the visible dash) at
+    /// the view's x-ray edge alpha.
+    HiddenXRay,
     /// In front of surfaces: depth `GreaterEqual`.
     Visible,
     /// Depth `Always`.
@@ -554,6 +558,9 @@ pub(crate) enum LineGeometry {
 /// One instanced line, point or wireframe draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LineDraw {
+    /// Edges or points of a translucent instance (RND-05): drawn after the transparency
+    /// composite, against the translucent depth. Late draws follow every other draw.
+    pub late: bool,
     pub pass: LinePass,
     pub geometry: LineGeometry,
     /// First entry of [`LinePlan::slots`].
@@ -582,17 +589,19 @@ pub(crate) struct LinePlan {
     pub slots: Vec<u32>,
     /// Segments drawn (each instance's edge set counted once).
     pub segments: u64,
-    items: Vec<(LinePass, LineGeometry, u32)>,
+    items: Vec<(bool, LinePass, LineGeometry, u32)>,
 }
 
 impl LinePlan {
-    /// Rebuilds the plan. The `*_ok` closures say whether a key is live and non-empty; `segs`
-    /// gives an edge set's segment count.
+    /// Rebuilds the plan. The `*_ok` closures say whether a key is live and non-empty;
+    /// `edge_segments` gives an edge set's segment count. `blend_of` says which instances are
+    /// translucent (RND-05): their draws are late, and x-ray instances draw their occluded parts
+    /// in the [`LinePass::HiddenXRay`] pass.
     #[allow(
         clippy::too_many_arguments,
         reason = "plain inputs of one planning step"
     )]
-    pub fn build(
+    pub fn build_blended(
         &mut self,
         table: &InstanceTable,
         frustum: &Frustum,
@@ -600,6 +609,7 @@ impl LinePlan {
         mesh_ok: impl Fn(MeshKey) -> bool,
         edge_segments: impl Fn(EdgesKey) -> Option<u32>,
         points_ok: impl Fn(PointsKey) -> bool,
+        blend_of: impl Fn(&Instance) -> Blend,
     ) {
         self.draws.clear();
         self.slots.clear();
@@ -617,9 +627,13 @@ impl LinePlan {
                 continue;
             }
             let slot = slot as u32;
+            let blend = blend_of(inst);
+            let late = blend.is_translucent();
+            let xray = blend == Blend::XRay;
             let passes = |depth: DepthMode, hidden_style: bool| -> &'static [LinePass] {
                 match depth {
                     DepthMode::AlwaysOnTop => &[LinePass::Always],
+                    _ if xray => &[LinePass::HiddenXRay, LinePass::Visible],
                     DepthMode::XRay { .. } if view.has_depth => {
                         &[LinePass::Hidden, LinePass::Visible]
                     }
@@ -637,7 +651,8 @@ impl LinePlan {
                 let edge_passes = passes(inst.edge_style.depth, style.shows_hidden_edges());
                 if let Some(mesh) = wire {
                     for &pass in edge_passes {
-                        self.items.push((pass, LineGeometry::Wire(mesh), slot));
+                        self.items
+                            .push((late, pass, LineGeometry::Wire(mesh), slot));
                     }
                 } else if let Some((key, n)) = inst
                     .edges
@@ -645,36 +660,40 @@ impl LinePlan {
                 {
                     self.segments += u64::from(n);
                     for &pass in edge_passes {
-                        self.items.push((pass, LineGeometry::Edges(key), slot));
+                        self.items
+                            .push((late, pass, LineGeometry::Edges(key), slot));
                     }
                 }
             }
             if let Some(key) = inst.points.filter(|&k| points_ok(k)) {
                 let point_passes: &[LinePass] = match inst.point_style.depth {
-                    DepthMode::Test => &[LinePass::Visible],
+                    DepthMode::Test if !xray => &[LinePass::Visible],
                     other => passes(other, false),
                 };
                 for &pass in point_passes {
-                    self.items.push((pass, LineGeometry::Points(key), slot));
+                    self.items
+                        .push((late, pass, LineGeometry::Points(key), slot));
                 }
             }
         }
-        // Hidden first (dimmed, underneath), then visible, then always-on-top; one draw per run.
+        // Opaque instances' draws first, then the late ones (translucent instances); in each,
+        // hidden first (dimmed, underneath), then visible, then always-on-top; one draw per run.
         self.items.sort_unstable();
+        let key = |item: &(bool, LinePass, LineGeometry, u32)| (item.0, item.1, item.2);
         let mut start = 0;
         for i in 1..=self.items.len() {
-            let boundary = i == self.items.len()
-                || (self.items[i].0, self.items[i].1) != (self.items[start].0, self.items[start].1);
+            let boundary = i == self.items.len() || key(&self.items[i]) != key(&self.items[start]);
             if boundary {
                 if i > start {
                     self.draws.push(LineDraw {
-                        pass: self.items[start].0,
-                        geometry: self.items[start].1,
+                        late: self.items[start].0,
+                        pass: self.items[start].1,
+                        geometry: self.items[start].2,
                         first: self.slots.len() as u32,
                         count: (i - start) as u32,
                     });
                     self.slots
-                        .extend(self.items[start..i].iter().map(|&(_, _, s)| s));
+                        .extend(self.items[start..i].iter().map(|&(_, _, _, s)| s));
                 }
                 start = i;
             }
@@ -701,6 +720,95 @@ mod tests {
 
     fn smooth(w: f32) -> bool {
         w.to_bits() >> 31 != 0
+    }
+
+    /// RND-05: edges of translucent instances are late, x-ray instances draw their hidden parts
+    /// in the x-ray pass (whatever the visual style), and opaque instances keep their passes.
+    #[test]
+    fn translucent_instances_draw_late_and_x_ray_ones_show_hidden_edges() {
+        use amg_core::{Dir3, SlotMap, Transform};
+
+        let mesh = SlotMap::<MeshKey, ()>::with_key().insert(());
+        let edges = SlotMap::<EdgesKey, ()>::with_key().insert(());
+        let mut table = InstanceTable::default();
+        for _ in 0..3 {
+            let mut i = Instance::new(mesh, Transform::IDENTITY);
+            i.edges = Some(edges);
+            table.insert(i);
+        }
+        let mut runs = Vec::new();
+        table.flush(
+            |_| {
+                Some((
+                    Point3::ZERO,
+                    Aabb3::new(Point3::splat(-1.0), Point3::splat(1.0)),
+                ))
+            },
+            &mut runs,
+        );
+        let cam = crate::Camera {
+            eye: Point3::new(0.0, -100.0, 0.0),
+            target: Point3::ZERO,
+            up: Dir3::Z,
+            projection: crate::Projection::Perspective { fov_y: 0.8 },
+        };
+        let frustum = Frustum::from_view_proj(&(cam.proj_matrix([64, 64]) * cam.view_matrix()));
+        let view = LineView {
+            style: VisualStyle::ShadedVisibleEdges,
+            layers: LayerMask::ALL,
+            triangle_wire: false,
+            has_depth: true,
+        };
+        let slot_of = |inst: &Instance| {
+            table
+                .instances()
+                .iter()
+                .position(|i| std::ptr::eq(i, inst))
+                .unwrap()
+        };
+        let mut plan = LinePlan::default();
+        plan.build_blended(
+            &table,
+            &frustum,
+            view,
+            |_| true,
+            |_| Some(4),
+            |_| true,
+            |inst| match slot_of(inst) {
+                1 => Blend::Translucent,
+                2 => Blend::XRay,
+                _ => Blend::Opaque,
+            },
+        );
+        let draws: Vec<(bool, LinePass, Vec<u32>)> = plan
+            .draws
+            .iter()
+            .map(|d| {
+                let slots = plan.slots[d.first as usize..(d.first + d.count) as usize].to_vec();
+                (d.late, d.pass, slots)
+            })
+            .collect();
+        assert_eq!(
+            draws,
+            [
+                (false, LinePass::Visible, vec![0]),
+                (true, LinePass::HiddenXRay, vec![2]),
+                (true, LinePass::Visible, vec![1, 2]),
+            ]
+        );
+        // Nothing translucent: every draw is early, as before RND-05.
+        plan.build_blended(
+            &table,
+            &frustum,
+            view,
+            |_| true,
+            |_| Some(4),
+            |_| true,
+            |_| Blend::Opaque,
+        );
+        assert_eq!(plan.draws.len(), 1);
+        assert!(!plan.draws[0].late);
+        assert_eq!(plan.draws[0].count, 3);
     }
 
     #[test]

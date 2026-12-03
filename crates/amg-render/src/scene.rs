@@ -27,7 +27,8 @@ pub enum Layer {
     Model,
     /// A preview of an operation result.
     Preview,
-    /// Translucent context geometry (drawn by the transparency pass, RND-05).
+    /// Translucent context geometry: drawn by the transparency pass (RND-05) at its base
+    /// colour's opacity, or [`crate::GHOST_ALPHA`] when that is opaque; never picked.
     Ghost,
     /// Construction geometry.
     Construction,
@@ -384,7 +385,11 @@ pub(crate) fn build_records(
         flags: 0,
         nrm2: ncol(normal.z_axis),
         states: 0,
-        color: inst.material.base_color,
+        // RND-05: an opaque ghost is drawn at `GHOST_ALPHA`.
+        color: {
+            let [r, g, b, _] = inst.material.base_color;
+            [r, g, b, crate::transparency::record_alpha(inst)]
+        },
     };
     let lines = build_line_record(
         inst,

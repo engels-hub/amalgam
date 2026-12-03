@@ -29,6 +29,9 @@ struct StyleUniform {
     bg_bottom: vec4<f32>,
     // Highlight colours (linear RGB) of the layers Hover, Selected, Error, Preview (RND-04).
     highlight: array<vec4<f32>, 4>,
+    // Transparency (RND-05): x = nearest translucent view depth, y = 1 / its depth span,
+    // z = x-ray body alpha, w = x-ray hidden-edge alpha.
+    wboit: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> camera: CameraUniform;

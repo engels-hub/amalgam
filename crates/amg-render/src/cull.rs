@@ -9,6 +9,7 @@ use crate::MeshKey;
 use crate::analysis::GroupShade;
 use crate::scene::{Instance, InstanceTable, LayerMask};
 use crate::section::{SectionPlane, SectionState, classify};
+use crate::transparency::Blend;
 
 /// View frustum as inward-facing planes `n·p + d >= 0` in world space, f64.
 #[derive(Clone, Copy, Debug)]
@@ -82,6 +83,9 @@ pub(crate) struct DrawGroup {
     pub clipped: bool,
     /// Material or analysis programme, and the field buffers it binds (RND-08).
     pub shade: GroupShade,
+    /// Opaque, or drawn by the transparency pass (RND-05). Translucent groups come after every
+    /// opaque group.
+    pub blend: Blend,
     /// First entry of [`DrawPlan::slots`].
     pub first: u32,
     pub count: u32,
@@ -103,6 +107,7 @@ pub(crate) struct DrawPlan {
 
 #[derive(Clone, Copy, Debug)]
 struct Item {
+    blend: Blend,
     flat: bool,
     double_sided: bool,
     clipped: bool,
@@ -113,15 +118,22 @@ struct Item {
 }
 
 impl Item {
-    /// Pipeline order: smooth before flat, closed before double-sided, unclipped before
-    /// clipped, material before analyses.
-    fn pipeline(&self) -> (bool, bool, bool, crate::analysis::ShadeKey) {
-        (self.flat, self.double_sided, self.clipped, self.shade.key)
+    /// Pipeline order: opaque before translucent, smooth before flat, closed before
+    /// double-sided, unclipped before clipped, material before analyses.
+    fn pipeline(&self) -> (Blend, bool, bool, bool, crate::analysis::ShadeKey) {
+        (
+            self.blend,
+            self.flat,
+            self.double_sided,
+            self.clipped,
+            self.shade.key,
+        )
     }
 
     /// What one instanced draw shares: the pipeline, the mesh and the bound fields.
-    fn draw_key(&self) -> (bool, bool, bool, GroupShade, MeshKey) {
+    fn draw_key(&self) -> (Blend, bool, bool, bool, GroupShade, MeshKey) {
         (
+            self.blend,
             self.flat,
             self.double_sided,
             self.clipped,
@@ -159,6 +171,7 @@ impl DrawPlan {
     /// [`DrawPlan::build`] with the view's active section planes: sectioned instances whose
     /// bounding sphere lies entirely on the removed side of a plane are skipped, those that
     /// cross a plane go into clipped groups. `shade_of` resolves an instance's shading (RND-08).
+    #[cfg(test)]
     #[allow(
         clippy::too_many_arguments,
         reason = "plain inputs of one planning step"
@@ -168,6 +181,37 @@ impl DrawPlan {
         table: &InstanceTable,
         mesh_info: impl Fn(MeshKey) -> Option<M>,
         shade_of: impl Fn(&Instance) -> GroupShade,
+        frustum: &Frustum,
+        eye: Vec3,
+        layers: LayerMask,
+        force_flat: bool,
+        sections: &[SectionPlane],
+    ) {
+        self.build_blended(
+            table,
+            mesh_info,
+            shade_of,
+            |_| Blend::Opaque,
+            frustum,
+            eye,
+            layers,
+            force_flat,
+            sections,
+        );
+    }
+
+    /// [`DrawPlan::build_sectioned`] where `blend_of` says which instances are translucent
+    /// (RND-05); their groups follow every opaque group.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "plain inputs of one planning step"
+    )]
+    pub fn build_blended<M: Into<MeshDraw>>(
+        &mut self,
+        table: &InstanceTable,
+        mesh_info: impl Fn(MeshKey) -> Option<M>,
+        shade_of: impl Fn(&Instance) -> GroupShade,
+        blend_of: impl Fn(&Instance) -> Blend,
         frustum: &Frustum,
         eye: Vec3,
         layers: LayerMask,
@@ -205,6 +249,7 @@ impl DrawPlan {
                 continue;
             }
             self.items.push(Item {
+                blend: blend_of(inst),
                 flat: force_flat || !draw.has_normals,
                 double_sided: !draw.closed,
                 clipped: state == SectionState::Cut,
@@ -252,6 +297,7 @@ impl DrawPlan {
                 double_sided: items[from].double_sided,
                 clipped: items[from].clipped,
                 shade: items[from].shade,
+                blend: items[from].blend,
                 first: self.slots.len() as u32,
                 count: (to - from) as u32,
             });
@@ -580,5 +626,57 @@ mod tests {
             plan.groups.iter().all(|g| g.flat),
             "the view forces flat shading"
         );
+    }
+
+    #[test]
+    fn translucent_groups_come_after_opaque_ones_and_split_by_blend() {
+        let meshes = keys(1);
+        let table = table_of(4, |_| meshes[0], |i| Vec3::new(0.0, 10.0 * i as f64, 0.0));
+        let cam = camera(Projection::Perspective { fov_y: 0.8 });
+        let mut plan = DrawPlan::default();
+        // Instances 0 and 2 translucent, 3 x-ray: three groups of one mesh.
+        let blend = |inst: &Instance| {
+            let slot = table
+                .instances()
+                .iter()
+                .position(|i| std::ptr::eq(i, inst))
+                .unwrap();
+            match slot {
+                0 | 2 => Blend::Translucent,
+                3 => Blend::XRay,
+                _ => Blend::Opaque,
+            }
+        };
+        plan.build_blended(
+            &table,
+            |_| Some(true),
+            |_| GroupShade::default(),
+            blend,
+            &frustum(&cam),
+            cam.eye,
+            LayerMask::ALL,
+            false,
+            &[],
+        );
+        let blends: Vec<Blend> = plan.groups.iter().map(|g| g.blend).collect();
+        assert_eq!(blends, [Blend::Opaque, Blend::Translucent, Blend::XRay]);
+        let g = &plan.groups[1];
+        let mut slots = plan.slots[g.first as usize..(g.first + g.count) as usize].to_vec();
+        slots.sort_unstable();
+        assert_eq!(slots, [0, 2]);
+        // Nothing translucent: one group, as before RND-05.
+        plan.build_blended(
+            &table,
+            |_| Some(true),
+            |_| GroupShade::default(),
+            |_| Blend::Opaque,
+            &frustum(&cam),
+            cam.eye,
+            LayerMask::ALL,
+            false,
+            &[],
+        );
+        assert_eq!(plan.groups.len(), 1);
+        assert_eq!(plan.groups[0].blend, Blend::Opaque);
     }
 }
