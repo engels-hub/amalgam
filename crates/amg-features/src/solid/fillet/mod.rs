@@ -15,11 +15,16 @@
 //! corner patches `Corner#k` by the role-only rule; neighbours keep their names (`Modified`
 //! 1:1).
 //!
-//! G1 only (G2 is S20 KH-10, QUESTIONS #55); setback corners are SOL-21.
+//! Corner types (SOL-21): rolling ball (`MakeFillet`'s vertex blend, the default) or setback
+//! ([`CornerType::Setback`], S20's `robust::fillet::setback`: KH-19's corner patches with
+//! automatic or given setbacks, module `setback`). Record version 2 ([`fillet_migrate`]).
+//!
+//! G1 only (G2 is S20 KH-10, QUESTIONS #55).
 
 pub mod chain;
 mod dialog;
 pub mod harness;
+mod setback;
 
 use std::sync::Arc;
 
@@ -97,14 +102,59 @@ pub struct FilletSet {
     pub radius: FilletRadius,
 }
 
-/// How fillets meet at a vertex.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// How fillets meet where three filleted edges share a vertex (Fusion's *Corner Type*).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum CornerType {
-    /// OCCT's rolling-ball corner patch.
+    /// `MakeFillet`'s rolling-ball vertex blend (a sphere where equal radii meet at a box
+    /// corner).
     #[default]
     RollingBall,
-    /// Setback corners (SOL-21; `NotYet` here).
-    Setback,
+    /// Setback corners (SOL-21): each blend stops short of the vertex by the setback and a G1
+    /// patch (S20 KH-19's own N-sided patch) fills the corner. Corners outside the patch's
+    /// scope (curved faces or edges, other than three edges at a vertex) keep rolling-ball
+    /// blends, with a warning.
+    Setback {
+        /// The setback of every corner (length), measured along each edge from the vertex;
+        /// `None`: each corner's automatic setback, the smallest that fits there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distance: Option<Expr>,
+        /// Per-corner setbacks over `distance`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        corners: Vec<CornerSetback>,
+    },
+}
+
+impl CornerType {
+    /// Setback corners at their automatic setbacks.
+    pub fn setback() -> CornerType {
+        CornerType::Setback {
+            distance: None,
+            corners: Vec::new(),
+        }
+    }
+
+    /// Setback corners with `distance` (an expression such as `"6 mm"`) at every corner.
+    pub fn setback_of(distance: &str) -> CornerType {
+        CornerType::Setback {
+            distance: Some(inline(distance)),
+            corners: Vec::new(),
+        }
+    }
+
+    /// Whether this is a setback corner type.
+    pub fn is_setback(&self) -> bool {
+        matches!(self, CornerType::Setback { .. })
+    }
+}
+
+/// The setback at one corner (SOL-21).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CornerSetback {
+    /// The corner: a vertex of the input body where three filleted edges meet.
+    pub vertex: TopoRef,
+    /// Its setback (length).
+    pub distance: Expr,
 }
 
 fn yes() -> bool {
@@ -319,17 +369,65 @@ fn plan_edges(
 
 // ---- compute --------------------------------------------------------------------------------
 
-/// Names a blend result (picked edges by selection key) and records the body change.
+/// `h` without the `Generated` relations from corner vertices to corner-patch faces (SOL-21).
+///
+/// The naming note's fillet row names corner patches by the role-only rule (§4.2 rule 4:
+/// `Corner#0` from the named faces next to it). S20 KH-19's corner patches are instead
+/// `Generated` from the corner vertex, which names all N quads of a setback corner alike up
+/// to a dedup `Split` index that resolution treats as a hint: after an edit that moves the
+/// corner (TNP-27's height edit) the quads' fingerprints alone can't tell them apart
+/// (`Ambiguous`). Without the vertex source, each quad is named from the blend and the face it
+/// touches, a different pair for each. Applied to setback fillets only: rolling-ball fillets
+/// (including KH-19 patches the default chain builds) keep their names (coordinator,
+/// 2026-12-03).
+fn corners_by_neighbours(
+    h: &amg_brep::ShapeHistory,
+) -> std::borrow::Cow<'_, amg_brep::ShapeHistory> {
+    use amg_brep::{OpRole, Relation};
+    let patch = |o: &SubShape| {
+        h.roles
+            .iter()
+            .any(|(s, role)| s == o && *role == OpRole::CornerPatch)
+    };
+    let from_vertex = |(i, rel): &(amg_brep::InputSub, Relation)| {
+        i.sub.kind == SubKind::Vertex
+            && matches!(rel, Relation::Generated(outs) if outs.iter().any(patch))
+    };
+    if !h.entries.iter().any(from_vertex) {
+        return std::borrow::Cow::Borrowed(h);
+    }
+    let mut out = h.clone();
+    for (i, rel) in &mut out.entries {
+        if i.sub.kind == SubKind::Vertex
+            && let Relation::Generated(outs) = rel
+        {
+            outs.retain(|o| !patch(o));
+        }
+    }
+    out.entries
+        .retain(|(_, rel)| !matches!(rel, Relation::Generated(outs) if outs.is_empty()));
+    std::borrow::Cow::Owned(out)
+}
+
+/// Names a blend result (picked edges by selection key) and records the body change;
+/// `setback`: a setback fillet's result, whose corner patches are named by their neighbours.
 fn emit(
     ctx: &RecomputeCtx<'_>,
     p: &BodyEdges,
     naming: &BodyNaming,
     r: OpResult,
+    setback: bool,
     out: &mut FeatureOutput,
 ) -> Result<(), FeatureError> {
     let k = op_kernel(ctx);
     let mut b = ctx.naming_builder();
-    b.from_history(&[(0, OperandNaming::Named(naming))], &r.history);
+    // Rolling-ball fillets and chamfers keep their names unchanged.
+    let history = if setback {
+        corners_by_neighbours(&r.history)
+    } else {
+        std::borrow::Cow::Borrowed(&r.history)
+    };
+    b.from_history(&[(0, OperandNaming::Named(naming))], &history);
     for e in &p.edges {
         if let Some(key) = e.key {
             b.selection(
@@ -430,7 +528,12 @@ fn edge_inputs<'a>(refs: impl Iterator<Item = &'a TopoRef>) -> Vec<Dependency> {
 
 impl Feature for Fillet {
     fn inputs(&self) -> Vec<Dependency> {
-        edge_inputs(self.sets.iter().flat_map(|s| &s.edges))
+        edge_inputs(
+            self.sets
+                .iter()
+                .flat_map(|s| &s.edges)
+                .chain(self.corner_setbacks().iter().map(|c| &c.vertex)),
+        )
     }
 
     fn input_is_optional(&self, dep: &Dependency) -> bool {
@@ -438,10 +541,16 @@ impl Feature for Fillet {
     }
 
     fn exprs(&self) -> Vec<&Expr> {
-        self.sets
+        let mut v: Vec<&Expr> = self
+            .sets
             .iter()
             .flat_map(|s| set_exprs_fillet(&s.radius))
-            .collect()
+            .collect();
+        if let CornerType::Setback { distance, corners } = &self.corner {
+            v.extend(distance.iter());
+            v.extend(corners.iter().map(|c| &c.distance));
+        }
+        v
     }
 
     fn exprs_mut(&mut self) -> Vec<(&mut Expr, Dim)> {
@@ -457,6 +566,10 @@ impl Feature for Fillet {
                 }
             }
         }
+        if let CornerType::Setback { distance, corners } = &mut self.corner {
+            v.extend(distance.iter_mut().map(|e| (e, Dim::LENGTH)));
+            v.extend(corners.iter_mut().map(|c| (&mut c.distance, Dim::LENGTH)));
+        }
         v
     }
 
@@ -468,6 +581,13 @@ impl Feature for Fillet {
         {
             return Err(invalid("radius", "a variable radius needs a position"));
         }
+        if self
+            .corner_setbacks()
+            .iter()
+            .any(|c| c.vertex.kind != TopoKind::Vertex)
+        {
+            return Err(invalid("corners", "a setback corner must be a vertex"));
+        }
         Ok(())
     }
 
@@ -477,6 +597,22 @@ impl Feature for Fillet {
 }
 
 impl Fillet {
+    /// The per-corner setbacks (empty for rolling-ball corners).
+    fn corner_setbacks(&self) -> &[CornerSetback] {
+        match &self.corner {
+            CornerType::Setback { corners, .. } => corners,
+            CornerType::RollingBall => &[],
+        }
+    }
+
+    /// The evaluated setbacks: `None` for rolling-ball corners.
+    fn setbacks(&self, ctx: &RecomputeCtx<'_>) -> Result<Option<setback::Evaluated>, FeatureError> {
+        let CornerType::Setback { distance, corners } = &self.corner else {
+            return Ok(None);
+        };
+        setback::evaluate(ctx, distance.as_ref(), corners).map(Some)
+    }
+
     /// The kernel spec of every set, in set order.
     fn specs(&self, ctx: &RecomputeCtx<'_>) -> Result<Vec<FilletSpec>, FeatureError> {
         self.sets
@@ -492,14 +628,9 @@ impl Fillet {
         ctx: &RecomputeCtx<'_>,
         failure: &mut Option<FilletFailure>,
     ) -> Result<FeatureOutput, FeatureError> {
-        if self.corner == CornerType::Setback {
-            return Err(SolidError::NotYet {
-                what: "setback fillet corners",
-            }
-            .into());
-        }
         let specs = self.specs(ctx)?;
         let plan = self.plan(ctx)?;
+        let setbacks = self.setbacks(ctx)?;
         let k = op_kernel(ctx);
         let policy = fillet_policy(ctx.mode());
         let deadline = (ctx.mode() == ComputeMode::Preview)
@@ -513,19 +644,32 @@ impl Fillet {
                 .iter()
                 .map(|e| (e.edge, specs[e.set].clone()))
                 .collect();
+            let body_setbacks = match &setbacks {
+                Some(sb) => Some(setback::for_body(ctx, sb, p, shape, &edges, &mut out)?),
+                None => None,
+            };
             #[allow(
                 clippy::result_large_err,
                 reason = "S20's `robust::fillet::fillet` signature; the failure carries its diagnosis"
             )]
-            let run = |job: &amg_jobs::JobCtx| {
-                amg_brep::robust::fillet::fillet(
+            let run = |job: &amg_jobs::JobCtx| match &body_setbacks {
+                None => amg_brep::robust::fillet::fillet(
                     k,
                     shape,
                     &edges,
                     &FilletOpts::default(),
                     &policy,
                     &chain::robust_ctx(job),
-                )
+                ),
+                Some(sb) => amg_brep::robust::fillet::setback(
+                    k,
+                    shape,
+                    &edges,
+                    &FilletOpts::default(),
+                    &policy,
+                    &chain::robust_ctx(job),
+                    sb,
+                ),
             };
             let r = match &deadline {
                 Some(d) => run(&d.job()),
@@ -533,8 +677,13 @@ impl Fillet {
             };
             match r {
                 Ok(done) => {
-                    chain::strategy_warnings(&done.report, &mut out);
-                    emit(ctx, p, naming, done.result, &mut out)?;
+                    if body_setbacks.is_some() {
+                        chain::setback_warnings(&done.report, &mut out);
+                    } else {
+                        chain::strategy_warnings(&done.report, &mut out);
+                    }
+                    let setback = body_setbacks.is_some();
+                    emit(ctx, p, naming, done.result, setback, &mut out)?;
                 }
                 Err(f) => {
                     let timed_out = deadline.as_ref().is_some_and(chain::Deadline::fired);
@@ -593,7 +742,38 @@ impl Fillet {
     }
 }
 
-register_feature!(Fillet, "solid.fillet", version = 1);
+register_feature!(
+    Fillet,
+    "solid.fillet",
+    version = 2,
+    migrate = fillet_migrate
+);
+
+/// Migrates a `solid.fillet` record to version 2 (SOL-21): v1's unit `"corner": "Setback"`
+/// (which failed `NotYet`) becomes setback corners at their automatic setbacks; everything else
+/// is unchanged (`"RollingBall"`, or no `corner`, stays rolling ball).
+///
+/// # Errors
+/// Versions other than 1, or a v1 record that is not an object.
+pub fn fillet_migrate(
+    from: u32,
+    mut raw: serde_json::Value,
+) -> Result<serde_json::Value, amg_doc::MigrationError> {
+    if from != 1 {
+        return Err(amg_doc::MigrationError(format!(
+            "no solid.fillet migration from v{from}"
+        )));
+    }
+    let Some(obj) = raw.as_object_mut() else {
+        return Err(amg_doc::MigrationError(
+            "a v1 solid.fillet record is an object".into(),
+        ));
+    };
+    if obj.get("corner").and_then(serde_json::Value::as_str) == Some("Setback") {
+        obj.insert("corner".into(), serde_json::json!({ "Setback": {} }));
+    }
+    Ok(raw)
+}
 
 /// The reference face of a two-distance or distance-angle set, checked against the set's
 /// edges on `body`.
@@ -723,7 +903,7 @@ impl Feature for Chamfer {
                 .collect();
             let r = with_job(ctx, |job| k.chamfer(shape, &edges, job))
                 .map_err(|e| kernel_failure(ctx, Some(p.body), e, &mut out))?;
-            emit(ctx, p, naming, r, &mut out)?;
+            emit(ctx, p, naming, r, false, &mut out)?;
         }
         Ok(out)
     }

@@ -387,7 +387,11 @@ pub struct Pipe { pub path: Vec<EntityRef>, pub chain: bool, pub section: CoilSe
 pub enum FilletRadius { Constant(Expr), Chord(Expr), Variable(Vec<VarRadius>) }
 pub struct VarRadius { pub at: Expr /* fraction 0..1 along the chain */, pub radius: Expr }
 pub struct FilletSet { pub edges: Vec<TopoRef>, pub radius: FilletRadius }
-pub enum CornerType { RollingBall, Setback }
+/// SOL-21: `Setback` uses S20 `robust::fillet::setback` (KH-19 corner patches); `distance: None`
+/// = each corner's automatic setback (the smallest that fits). Record v2 (`fillet_migrate`:
+/// v1's unit `"Setback"` → automatic setback; no `corner` / `"RollingBall"` stay rolling ball).
+pub enum CornerType { RollingBall, Setback { distance: Option<Expr>, corners: Vec<CornerSetback> } }
+pub struct CornerSetback { pub vertex: TopoRef /* a three-edge corner vertex */, pub distance: Expr }
 pub struct Fillet { pub sets: Vec<FilletSet>, pub tangent_chain: bool, pub corner: CornerType }
 /// solid.chamfer (SOL-05).
 pub enum ChamferKind { Equal(Expr), TwoDistances { d1: Expr, d2: Expr, face: TopoRef }, DistanceAngle { d: Expr, angle: Expr, face: TopoRef } }
@@ -704,7 +708,7 @@ note §5.2 checked by at least one edit-and-resolve test per feature.
 | SOL-18 | Thin extrude and thin revolve: open and closed chains, side 1/2/center (R-S04-3), names `ThinInner`/`ThinOuter`/`ThinEnd` | SOL-02, SOL-03 | P0 | Done | 1. Thin extrude of an open line+arc chain (length L, t 2 mm, h 10 mm) in each side mode: volume L·t·h within 1e-9 relative. 2. A closed rectangle thin extrude gives a ring with the analytic volume. 3. A thin revolve of an open chain matches Pappus within 1e-9. 4. Editing the thickness keeps all names (`Exact`). |
 | SOL-19 | Coil (all size modes, sections, positions, taper) and pipe (path chain, sections, hollow, distance) | SOL-04, SOL-10, BREP-11 | P0 | Done | 1. Circular-section coil (d 20, 5 turns, pitch 4, section 2): volume within 0.1 % of section area × helix length. 2. Square and triangle sections and inside/outside positions give valid solids with reference volumes within 0.1 %. 3. Hollow pipe along a 3-segment path: volume within 1e-6 of the analytic value. 4. A coil whose pitch is smaller than its section size fails with a self-intersection error, never an invalid body. |
 | SOL-20 | Fillet/chamfer on S20's robust chain: `robust::fillet::fillet` with `FilletDiagnosis` (failing edges highlighted, largest workable radius in the message), `max_radius` as a background job, interactive policy in preview | SOL-05, KH-03 | P0 | Done | 1. On the KH-02 fillet corpus driven through `solid.fillet`, the success rate equals KH-03's recorded rate (no loss in the feature layer). 2. 100 % of failures highlight ≥ 1 edge and show a max radius when `max_radius` returns one. 3. Preview never exceeds the interactive deadline (test with an injected slow strategy). |
-| SOL-21 | Setback corners for fillets (S20 KH-19 corner patches): `CornerType::Setback` with setback distances | SOL-20, KH-19 | P1 | Todo | 1. The `corner3` subset driven through `solid.fillet` with setback reaches KH-19's success rate (≥ 95 %). 2. TNP-27 still meets its `expect` with setback on. |
+| SOL-21 | Setback corners for fillets (S20 KH-19 corner patches): `CornerType::Setback` with setback distances | SOL-20, KH-19 | P1 | Review | 1. The `corner3` subset driven through `solid.fillet` with setback reaches KH-19's success rate (≥ 95 %). 2. TNP-27's scenario with setback on: every corner-patch face resolves Ok/Exact at the moved corner after the height edit; the TNP-27 golden (rolling ball) still passes (amended 2026-12-03, see Refinement log). |
 | SOL-22 | Silhouette split (R-S04-4): faces split along the silhouette for a view direction, optional body split | SOL-07 | P1 | Done | 1. A sphere r 10 split for +Z gives two faces of area 2π·100 within 1e-6 relative. 2. A cylinder seen side-on splits into two half-cylinders; with `split_body` the body splits into two solids of equal volume within 1e-9. 3. A B-spline face split matches the sampled silhouette within 1e-4 mm. |
 | SOL-23 | Pattern on path (spacing/extent, start, orientation), face pattern (boss/pocket on a planar support), adjust compute type | SOL-08, CON-03 | P0 | Done | 1. 8 instances along a spline path with path-direction orientation: instance frames within 1e-9 of `CurveEval` frames. 2. A face pattern of a boss (6 faces) on a plate gives the analytic volume; a pocket the same. 3. Adjust compute of a to-object extrude seed across a sloped target gives per-instance heights matching the reference within 1e-6. |
 | SOL-24 | Component operations: "New component" body op (`new_component`, S11 request), component pattern and mirror (occurrences), cross-component participants | SOL-08, ASM-02 | P0 | Done | 1. Extrude with "New component" creates one component and one body in one undo entry. 2. A circular pattern of an occurrence creates 6 occurrences with the right transforms; mirror creates a mirrored occurrence. 3. A cut whose participant is in a sub-component (assembly context) works and is undone in one step. |
@@ -3090,6 +3094,91 @@ kittest `crates/amg-ui/tests/solid_silhouette.rs`; every solid BRepCheck-valid):
   surface).
 - No benchmark: the vision document sets no silhouette budget.
 
+### 2026-12-03 - SOL-21 setback corners (lane A)
+**Landed.**
+- `amg_features::solid::CornerType` is `RollingBall | Setback { distance: Option<Expr>,
+  corners: Vec<CornerSetback> }` and `CornerSetback { vertex: TopoRef, distance: Expr }`
+  (Interfaces). `distance: None` = each corner's automatic setback, KH-19's rule
+  (max(1.25·ext, 0.5 r) per edge); a given distance applies to all three blends of every
+  corner, and a `CornerSetback` overrides it at one vertex. Validation: corner refs must be
+  vertices; distances finite and positive (lengths, parameters allowed).
+- Record `solid.fillet` v2 with `fillet_migrate`: v1's unit `"Setback"` (which failed
+  `NotYet`) becomes `{"Setback": {}}` (automatic); v1 records without `corner` or with
+  `"RollingBall"` load unchanged as rolling ball. Rolling-ball records serialize as before.
+- Compute: setback fillets run S20 `robust::fillet::setback` (new, additive, S20 Interface
+  changes 2026-12-03) through the same jobs, deadline and cancellation as SOL-20. Corners in
+  KH-19's scope (three straight edges between planes) get the G1 own patch with the asked
+  setback. A setback below the smallest or above the largest that fits is a field error
+  (`setback` or `corners`) naming the corner point and the limit, with the corner's edges
+  highlighted. Corners out of scope, or whose patch fails, keep rolling-ball corners with the
+  warning "N corner(s) are rolling-ball blends, not setback corners: <why>". Picked corner
+  vertices that aren't three-edge corners are ignored with a warning.
+- Naming (setback fillets only): corner-patch faces are named by the naming note's role-only
+  rule (§4.2 rule 4, `Corner#0` from the adjacent faces, as its fillet row specifies) instead
+  of KH-19's `Generated`-from-vertex. With the vertex source, the 6 quads of a corner got one
+  name up to a dedup `Split` hint and were `Ambiguous` (6 candidates) after TNP-27's height
+  edit. `fillet::corners_by_neighbours` drops those vertex relations before `from_history`.
+  Rolling-ball fillets and chamfers name exactly as before (coordinator, 2026-12-03).
+- Dialog (`amg_features::solid::fillet::dialog`, rendered by S11's generic dialog): *Corner
+  type* dropdown (Rolling ball / Setback), *Setback* (Automatic / Distance, shown for Setback),
+  *Setback distance* (shown for Distance, default 1 mm). The dialog edits the common distance;
+  per-corner setbacks of an edited record are kept. Previews stay preview jobs with S11's busy
+  feedback.
+
+**Done-when evidence** (`crates/amg-features/tests/solid_fillet_sol21.rs`, `--features occt`).
+1. `dw1_the_corner3_subset_with_setback_reaches_kh19s_rate`: the 23 `corner3` cases through
+   `solid.fillet` with `CornerType::setback()`: **22/23 pass (95.7 %)**, the same as KH-19's
+   hardened chain on the same cases (22/23; the one failure, `cube-all-edges-r5-sphere`, fails
+   both). 18 cases / 40 corners get setback patches (G0 ≤ 1.1e-7 mm, G1 ≤ 0.0009° to the
+   faces around, ≤ 0.22° between quads, at 50 samples). 4 cases
+   (`prism_mixed_edges-0012/-0027/-0031`, `cube-all-edges-r4p9`) are out of the patch scope and
+   pass with rolling-ball corners and the warning. Patched-case compute 273 ms to 3.0 s
+   (8-corner cubes 2.4–3.0 s).
+2. `dw2_tnp27_the_setback_corner_patch_survives_a_height_edit`: TNP-27's box, edges and r 5
+   with setback on; one probe per patch face (6 quads), box height 40 → 50: **6/6 Ok +
+   Exact**, each the quad recomputed at the moved corner (worst centroid 7.81e-13 mm, area
+   2.69e-12 mm²). `tnp27s_default_corner_is_still_the_rolling_ball_sphere` and the unchanged
+   TNP corpus keep the golden's Sphere expect.
+   *Amended (coordinator, 2026-12-03):* the row said "TNP-27 still meets its `expect` with
+   setback on", but that `expect` names a Sphere face (centroid (97.5, 2.5, 47.5), area
+   39.27 mm²). A setback corner has no sphere (it is 6 B-spline quads), so the expect can't
+   hold to the letter. The Done-when now asks for the same scenario on every patch face.
+
+Further tests: dialog schema, v1 → v2 migration and round trip, automatic vs. given setbacks
+(cube r 2: rolling ball 7949.835 mm³, automatic setback 7949.282, 4 / 6 / 9 / 12 mm
+7946.437 / 7939.381 / 7920.461 / 7889.468), misfits (1 mm: "below the smallest that fits …
+2.500 mm"; 25 mm: "above the largest … 19.800 mm"), per-corner override, out-of-scope
+fallback, cancellation, and `crates/amg-brep/tests/robust_fillet_setback.rs` for the kernel
+API. App: `crates/amg-ui/tests/solid_fillet.rs` drives the dialog on a 40 mm box corner
+(r 5): rolling-ball preview 156 ms; Setback preview 320 ms as a job with the busy feedback
+shown, slowest UI frame 1.4 ms; 2 mm shows "smallest that fits"; 9 mm previews in 337 ms and
+OK adds one `solid.fillet` (distance promoted to a parameter) with 6 patch quads.
+
+**Busy feedback (measured).** 12-edge cube r 1 (8 setback corners): full compute 2.44–2.64 s
+(job, progress, cancel); preview 1.50–1.55 s, within the 2 s preview deadline. Previews skip
+the corner patches' G1 measurement as they skip BRepCheck (S20 Interface changes); before
+that the preview took 2.17 s and missed the deadline.
+
+**Deviations.**
+- `tests/solid_fillet.rs::setback_corners_and_empty_selections_fail_cleanly` asserted SOL-05's
+  `NotYet` placeholder for `CornerType::Setback`; it now asserts the empty-selection field
+  error with setback on (the only edit to an existing test).
+- Setback data lives in `CornerType::Setback { .. }` (not new `Fillet` fields), so existing
+  `Fillet { sets, tangent_chain, corner }` literals compile unchanged.
+- One distance for all three blends of a corner (Fusion's single setback value). The smallest
+  allowed is KH-19's automatic setback, since the patch needs the blends' full section ends.
+- Setback fillets widen the robust chain's volume bounds by 2·sb³ per corner (the rolling-ball
+  bounds rejected 9 mm setbacks).
+
+**Leftovers.**
+- Default (rolling-ball) fillets that fall to KH-19's patch path still name the patch quads
+  from the vertex and can be `Ambiguous` after an edit that moves the corner. The role-only
+  naming would fix it but changes rolling-ball names (left as is by decision).
+- Per-corner setbacks have no dialog UI (vertex picks in the dialog); they are kept and
+  editable in the record. Setback corners on curved edges or non-planar faces (outside KH-19's
+  scope) fall back to rolling ball; setbacks at 4+ edge vertices are not done.
+- 8-corner setback computes take 2.4–3.0 s (G1 check ~0.9 s, sewing and history ~0.5 s).
+
 ## Interface changes
 
 ### 2026-11-30: UI-26 (lane D, S11) - additive change in `amg_features::dialog`
@@ -3202,3 +3291,13 @@ kittest `crates/amg-ui/tests/solid_silhouette.rs`; every solid BRepCheck-valid):
   `solid-silhouette-split` (`gen_cmd_icons.py`, `assets/icons/cmd/solid-silhouette-split.svg`,
   `icons::cmd::SOLID_SILHOUETTE_SPLIT` in `FEATURE_SET`). No other UI code.
 - No new dependency; `THIRD_PARTY.md` unchanged.
+
+### 2026-12-03: SOL-21 (lane A) - setback corners
+- `amg_features::solid` (S04-owned): `CornerType::Setback` gains fields (`distance`,
+  `corners`), `CornerType::{setback, setback_of, is_setback}`, `CornerSetback` (re-exported),
+  `fillet::fillet_migrate`, `fillet::harness::run_fillet_with`; `solid.fillet` record v2.
+- S20 / `amg_brep::robust` (additive, recorded in S20's Interface changes 2026-12-03):
+  `fillet::{setback, setback_corners}`, `corner::{Setbacks, CornerLimits}`; previews skip the
+  corner patch's G1 measurement (BRepCheck off).
+- No `amg-ui` framework change (the dialog is schema-only); no new dependency, `THIRD_PARTY.md`
+  unchanged.

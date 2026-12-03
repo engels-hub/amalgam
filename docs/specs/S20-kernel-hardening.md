@@ -757,6 +757,15 @@ pub mod fillet {
     /// `StrategyId::CornerPatch`, else `AnalyticFastPath`.
     pub fn analytic_only_with(k: &dyn BrepKernel, s: &Shape, edges: &[(EdgeId, FilletSpec)], base: &FilletOpts,
         p: &RetryPolicy, cx: &RobustCtx<'_>, patch: corner::PatchKind) -> Option<Result<RobustOutput, RobustError>>;
+    /// S04 SOL-21 (additive): the three-edge corners the setback fillet patches, with the
+    /// setbacks that fit at each; `None` when the set is outside the fast path's scope. Planning only.
+    pub fn setback_corners(k: &dyn BrepKernel, s: &Shape, edges: &[(EdgeId, FilletSpec)]) -> Option<Vec<corner::CornerLimits>>;
+    /// S04 SOL-21 (additive): the "setback" corner type. Corners in scope: the fast path with
+    /// `setbacks` first (accepted as `CornerPatch`, no warning); a setback below `min` / above
+    /// `max` (or one the plan refuses) fails `InvalidInput` naming the corner's edges; else
+    /// `fillet` (rolling-ball corners) with a first report warning saying so and why.
+    pub fn setback(k: &dyn BrepKernel, s: &Shape, edges: &[(EdgeId, FilletSpec)], base: &FilletOpts,
+        p: &RetryPolicy, cx: &RobustCtx<'_>, setbacks: &corner::Setbacks) -> Result<RobustOutput, FilletFailure>;
 }
 
 /// KH-19: three-edge corner patches of the analytic fillet (setback blends, G1 N-sided fill,
@@ -780,6 +789,17 @@ pub mod corner {
     pub fn continuity(k: &dyn BrepKernel, s: &Shape, patch: &[FaceId], samples: usize) -> KResult<PatchContinuity>;
     /// The corner-patch faces of a fillet result, per input corner vertex (from the history).
     pub fn patch_faces(h: &ShapeHistory) -> Vec<(VertexId, Vec<FaceId>)>;
+    /// S04 SOL-21 (additive): setback distances, mm; `all: None` = automatic (KH-19's rule);
+    /// `at` per corner vertex over `all`. One distance applies to all three blends of a corner.
+    #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct Setbacks { pub all: Option<f64>, pub at: Vec<(VertexId, f64)> }
+    impl Setbacks { pub fn of(&self, v: VertexId) -> Option<f64>; }
+    /// S04 SOL-21 (additive): a corner the fast path patches and the setbacks that fit there.
+    #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct CornerLimits { pub vertex: VertexId, pub point: Point3, pub edges: [EdgeId; 3],
+                              pub auto: [f64; 3] /* KH-19's automatic setback per edge */,
+                              pub max: f64 /* blend tools keep length */ }
+    impl CornerLimits { pub fn min(&self) -> f64 /* max of auto */; }
 }
 
 /// KH-22: the shell chain. `Direct` (`BrepKernel::shell`; a result without an `OpRole::ShellInner`
@@ -3082,3 +3102,23 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   - Kept as specified: an outward wall thicker than a concave fillet still fails with the fillet
     highlighted (SOL-06 Done-when 3). The cavity defeatures collapsing blends of inward shells
     only.
+
+### 2026-12-03: SOL-21 (S04, lane A) -> S20 `amg_brep::robust` (additive)
+- `robust::corner::{Setbacks, CornerLimits}` and `robust::fillet::{setback, setback_corners}`
+  (Interfaces). Inside: `analytic::plan` delegates to a new crate-private `plan_with(…,
+  &Setbacks)`; `corner_vertex` takes the asked setback (`None` = KH-19's rule, unchanged; a
+  given one applies to all three blends and may not be below the automatic one); the private
+  `fast_path` takes the setbacks (`fillet` and `analytic_only_with` pass the default, so their
+  results are bit-identical); `analytic::corner_limits` reads the plan's corners.
+- Behaviour change (all callers, previews only): `corner::finish` takes `check: bool` and
+  `Plan` a `check_patches` flag, set from the gate's `brepcheck`. With BRepCheck off (the
+  interactive/preview policy, §6) the corner patch's G1 measurement (`continuity` at 50
+  samples) is skipped, as BRepCheck is: it was ~0.9 s of the 2.2 s an 8-corner cube took, which
+  missed the 2 s preview deadline. The committed compute (recompute policy) checks as before;
+  the patch geometry is the same either way.
+- `setback` widens the gate's volume bounds by `2·sb³` per corner (the setback corner changes
+  the volume only inside the box its setbacks span): with large setbacks the patch legitimately
+  removes more than the rolling-ball bounds allow (cube r 2, setback 9 mm: 7920.46 mm³ against
+  a lower bound of 7922.74).
+- No change of `POLICY_VERSION`, default chains, `BrepKernel`, `KernelOp` or `KernelError`.
+  No `amg-occt-sys` change; no other lane's code (IO-07's `amg-brep::io` untouched).

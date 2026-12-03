@@ -139,11 +139,23 @@ fn case_naming(k: &dyn BrepKernel, shape: &Shape) -> Result<BodyNaming, FilletRu
         .map_err(|e| fail(FeatureError::Kernel(format!("naming the case: {e}"))))
 }
 
-/// Runs `solid.fillet` on `case` with kernel `k`.
+/// Runs `solid.fillet` on `case` with kernel `k` (rolling-ball corners).
 ///
 /// # Errors
 /// The feature's error, with the highlighted edges for kernel failures.
 pub fn run_fillet(k: &dyn BrepKernel, case: &FilletCase<'_>) -> Result<FilletRun, FilletRunError> {
+    run_fillet_with(k, case, &CornerType::RollingBall)
+}
+
+/// [`run_fillet`] with the feature's corner type (SOL-21: setback corners on the corpus).
+///
+/// # Errors
+/// As [`run_fillet`].
+pub fn run_fillet_with(
+    k: &dyn BrepKernel,
+    case: &FilletCase<'_>,
+    corner: &CornerType,
+) -> Result<FilletRun, FilletRunError> {
     super::super::link();
     let doc = Document::new("fillet-harness");
     let design = doc.design();
@@ -175,7 +187,7 @@ pub fn run_fillet(k: &dyn BrepKernel, case: &FilletCase<'_>) -> Result<FilletRun
     let feature = Fillet {
         sets,
         tangent_chain: case.tangent_chain,
-        corner: CornerType::RollingBall,
+        corner: corner.clone(),
     };
     feature.validate().map_err(fail)?;
     let ctx = RecomputeCtx::new(design, &before, FeatureId(2), root, case.mode).with_kernel(k);

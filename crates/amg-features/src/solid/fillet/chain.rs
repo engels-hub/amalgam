@@ -248,6 +248,24 @@ pub(super) fn strategy_warnings(report: &RobustReport, out: &mut FeatureOutput) 
     }
 }
 
+/// The warnings of a setback fillet (SOL-21): a corner-patch result has none of its own (it is
+/// the requested shape); a rolling-ball fallback says which corners are rolling-ball blends and
+/// why, also when the direct fillet made them; other strategies warn as [`strategy_warnings`].
+pub(super) fn setback_warnings(report: &RobustReport, out: &mut FeatureOutput) {
+    match report.accepted {
+        Some(StrategyId::Direct) | None => {
+            for detail in &report.warnings {
+                out.warnings.push(Diagnostic {
+                    message: format!("fillet: {detail}"),
+                    cause: None,
+                    entities: Vec::new(),
+                });
+            }
+        }
+        Some(_) => strategy_warnings(report, out),
+    }
+}
+
 // ---- max radius job -------------------------------------------------------------------------
 
 /// The largest workable radius of one highlighted edge.
