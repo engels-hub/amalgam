@@ -87,6 +87,9 @@ clap = { version = "4.6.7", features = ["derive"] }
 toml = "1.1.8"
 # AM-06: read-only registry access for slicer detection (Windows only; MIT, ADR-012, THIRD_PARTY.md).
 winreg = "0.56.0"
+# amg-script `python` feature (S18 SCR-01, ADR-011): the `amalgam._native` module. abi3: one
+# build for CPython >= 3.12. Only built with that feature (maturin, `-p amg-script --features python`).
+pyo3 = { version = "0.30.1", features = ["abi3-py312"] }
 # html_reports (no extra crates): the CI bench job uploads target/criterion as HTML. Set here
 # so the feature set is identical for `-p` and `--workspace` builds.
 criterion = { version = "0.8.2", features = ["html_reports"] }

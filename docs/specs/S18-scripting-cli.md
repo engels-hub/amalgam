@@ -124,6 +124,12 @@ impl ScriptDoc {
     pub fn document(&self) -> &Document;
     pub fn path(&self) -> Option<&Path>;
     pub fn apply(&mut self, label: &str, cmds: Vec<Command>) -> Result<Vec<CommandOutcome>, ScriptError>;
+    /// Undo groups (SCR-01, `with doc.transaction()`), over `amg_doc::History::begin_group`.
+    pub fn begin_group(&mut self, label: &str) -> amg_doc::GroupToken;
+    pub fn end_group(&mut self, token: amg_doc::GroupToken);
+    /// Outermost group: restores the state before it, no undo/redo entry left.
+    pub fn cancel_group(&mut self, token: amg_doc::GroupToken) -> bool;
+    pub fn in_group(&self) -> bool;
     pub fn undo(&mut self) -> bool;
     pub fn redo(&mut self) -> bool;
     /// Evaluated state for the current revision; recomputes (blocking, off the UI thread) if stale.
@@ -331,13 +337,67 @@ pub mod runtime {
     }
 }
 
-// ===== amg_script::py (feature "python") — the `amalgam._native` module ====================
+// ===== amg_script::py (feature "python") — the `amalgam._native` module (SCR-01) ===========
+// Cargo features of amg-script: `python` (pyo3 0.30, abi3-py312), `extension-module` (maturin),
+// `occt`, `manifold`, `test-features` (amg-doc test kinds; pytest builds only).
 #[cfg(feature = "python")]
 pub mod py {
-    /// Module init used by the wheel (`#[pymodule]`) and by `runtime` (`append_to_inittab!`).
+    /// Module init used by the wheel (`#[pymodule] fn _native`) and by `runtime` (`append_to_inittab!`).
+    /// Calls `crate::link()`; adds `API_LEVEL`, `__version__`, the exception types and classes.
     pub fn init_module(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()>;
     pub const API_LEVEL: u32 = 1;
+    /// `amalgam.Document`; holds the `ScriptDoc` (SCR-03 builds one per run around a shadow doc).
+    #[pyo3::pyclass(module = "amalgam", name = "Document")]
+    pub struct PyDocument { /* pub(crate) doc: ScriptDoc, per-revision body-props cache */ }
 }
+```
+
+Python surface of SCR-01 (`amalgam`, re-exported from `amalgam._native`; internal units, every
+write a command; reads of evaluated state recompute first; computing calls release the GIL and
+poll Ctrl+C every 50 ms):
+
+```python
+__version__: str; api_level: int                     # 1
+def new(name: str = "Untitled") -> Document; def open(path: str | PathLike) -> Document
+def registered_kinds() -> list[str]; def units() -> list[str]
+class Document:
+    def __init__(self, name: str = "Untitled"); @staticmethod def open(path) -> Document
+    name: str (settable, command); path: Path | None; revision: int; modified: bool
+    warnings: list[str]; root_component: int
+    params: Params; timeline: Timeline; bodies: Bodies
+    def save(self, path=None, *, cache: bool = True) -> Path
+    def undo(self) -> bool; def redo(self) -> bool       # refused inside a transaction
+    can_undo: bool; can_redo: bool; undo_label: str | None; redo_label: str | None
+    def history(self) -> list[dict]                      # applied entries {"label", "commands": [Command JSON]}
+    def transaction(self, label: str = "Script") -> Transaction   # context manager; raises -> rolled back
+    def apply(self, commands: dict | str | list, label: str | None = None) -> list[tuple[str, int]]
+    def recompute(self, *, strict: bool = False) -> dict # RecomputeReport; strict: FeatureFailed
+    def export(self, path, *, bodies=None, format: str | None = None, refinement: str | None = None) -> dict
+    def properties(self, bodies=None) -> dict            # PropsReport (mesh and solid bodies)
+class Params:   # len, in, iter, ["name"] (KeyError)
+    def add(self, name, expr: str | float, unit: str | None = None, comment: str = "") -> Param
+    def get(self, name, default=None); def set(self, name, expr); def rename(self, name, new_name)
+    def delete(self, name); def all(self) -> list[Param]; def user(self) -> list[Param]; def names(self) -> list[str]
+class Param:    # live handle, eq/hash by (document, id)
+    id: int; name: str (settable: rename); expression: str (settable); value: float; unit: str | None
+    text: str; comment: str (settable); favorite: bool (settable); kind: "user" | "model"
+    owner: Feature | None; def value_in(self, unit: str) -> float; def delete(self)
+class Timeline: # len, iter, [index | name]
+    marker: int (settable); def features(self) -> list[Feature]; def by_id(self, id: int) -> Feature
+    def move(self, feature, to: int); def delete(self, features); def suppress(self, features, suppressed=True)
+class Feature:  # live handle
+    id: int; kind: str; name: str (settable); index: int; suppressed: bool (settable); rolled_back: bool
+    health: str; messages: list[str]; data: dict; params: list[Param]; def delete(self); def move(self, to: int)
+class Bodies:   # len, iter, in, [index | name]
+    def all(self) -> list[Body]; def names(self) -> list[str]
+class Body:     # (feature, slot) handle, valid while the body exists
+    id: tuple[int, int]; feature: Feature; name: str (settable); visible: bool (settable); kind: str
+    exists: bool; volume: float | None; area: float; mass: float | None
+    centroid: tuple | None; bbox: tuple[tuple, tuple] | None; watertight: bool | None
+    def properties(self) -> dict
+class Transaction: label: str                          # __enter__ returns the Document
+# AmalgamError(.hint) > CommandError, FieldError(.field), FeatureFailed(.features), RecomputeError,
+#   IoError, InspectError, NotFoundError, StaleEntityError, Cancelled.  Ctrl+C -> KeyboardInterrupt.
 ```
 
 `amg-cli` exposes no library API. Its subcommands are listed in the note §10.
@@ -350,7 +410,7 @@ All lane E. SCR-01..06 keep their original meaning; SCR-05 lost `study run` (now
 | SCR-07 | `amg_script::ops` + `host::ScriptDoc` (no mirror): `link`, `ScriptError`, `open`/`new`/`save`, `evaluated()` auto-recompute, `RecomputeReport`, `export` (via `scene_from_document` + `amg_io::export`), `convert`, `properties` (mesh bodies), JSON reports with `schema: 1` | DOC-14, IO-14, IO-02, IO-11, INS-03 | P1 | Done | 1. Integration tests on 3 fixture designs (mesh-only, mixed with a test feature, one with a failing feature): `recompute` reports the right computed/cached counts and the failing feature as `error` with its message; `has_errors()` is true only for the third. 2. `export` to STL and 3MF re-imports with the same triangle count and volume within 1e-9 relative; `BodyFilter::Names` with an unknown name gives `NotFound`. 3. `convert` STL→3MF→STL keeps triangle count and bbox exactly. 4. `properties` on a 10 mm mesh cube gives volume 1000 ± 1e-9 mm³ and area 600. 5. Report JSON validated against checked-in `tests/schema/*.json` snapshots. 6. Cancelling a slow (sleeping) test feature returns `Cancelled` within 100 ms. |
 | SCR-05 | CLI: `recompute`, `export`, `convert`, `props` (S05 request) with `--json`, exit codes 0/1/2/3/130, progress on stderr | SCR-07, FND-07 | P1 | Done | 1. `assert_cmd` tests per subcommand on the SCR-07 fixtures: stdout JSON parses and matches the schema snapshot; nothing but JSON on stdout with `--json`. 2. Exit code 3 for the failing-feature design, 1 for a missing file and a corrupt `.amg` (message names the `FormatError`), 2 for bad usage. 3. `recompute --save` writes a file that loads with 0 feature computes (DOC-14 cache). 4. Ctrl+C (a test sends `CTRL_BREAK` to a child running a slow export) exits 130 within 500 ms and leaves no partial output file (atomic sink). 5. `amg-cli convert` of a 1 GB / 20 M-triangle binary STL to 3MF finishes in < 15 s on the reference machine (import budget 5 s + write), measured in the log. |
 | SCR-08 | CLI `kernel replay`, `kernel promote`, `kernel harness` (S20 request) over `amg_brep::capture::{replay, promote}` and the KH-02 harness entry point; harness worker processes are `amg-cli kernel harness-worker` (hidden) | KH-01, KH-02, SCR-05 | P1 | Done | 1. `kernel replay` on the KH-01 test dumps prints one line per dump and `--json` matches KH-01's `ReplayReport` serialisation; exit 0 if all `Reproduced`/`NowSucceeds`, 1 otherwise. 2. `kernel promote` produces the same corpus case as KH-01's `promote` test. 3. `kernel harness` on the KH-02 smoke subset writes the same report as the `kernel-harness` example (diff of the JSON ignoring timings is empty), and an injected access violation counts as `Crash` without ending the run. 4. S20's examples are kept or deleted per S20's choice; the spec log says which. |
-| SCR-01 | pyo3 module: `python` feature (`abi3-py312`), `amalgam._native` + pure-Python `amalgam` package, maturin `pyproject.toml`, wheel with OCCT/vcpkg DLLs (delvewheel); `Document` (open/new/save/undo/redo/transaction), `params` (get/set/add/rename/delete, values with units), timeline (features list, suppress, rename, delete, move, marker), raw `apply(dict)` (externally tagged `Command` JSON), `bodies` (name, kind, visible, volume/area/bbox), `export`/`properties` via `ops`, exception hierarchy, GIL released in Rust work, Ctrl+C polling | SCR-07, DOC-05 | P1 | Todo | 1. In a clean venv on Windows, `pip install <wheel>` then `python -c "import amalgam; print(amalgam.__version__)"` works with no other env vars; the same with CPython 3.12 and the newest 3.x (CI). 2. pytest suite (`tests/py/test_doc.py`, ≥ 40 tests) covers every class/method listed, including: set a parameter → recompute → body volume changes as expected; `with doc.transaction()` makes one undo entry; an invalid expression raises `CommandError` with the `ParamError` text. 3. `doc.apply({"AddParam": {...}})` round-trips: the same JSON from `Command` serde. 4. Ctrl+C during a slow recompute raises `KeyboardInterrupt` within 200 ms and the document stays usable. 5. `import amalgam` cold < 500 ms on the reference machine (measured with `-X importtime`). 6. Wheel licence check: `THIRD_PARTY.md` lists pyo3, maturin, delvewheel. |
+| SCR-01 | pyo3 module: `python` feature (`abi3-py312`), `amalgam._native` + pure-Python `amalgam` package, maturin `pyproject.toml`, wheel with OCCT/vcpkg DLLs (delvewheel); `Document` (open/new/save/undo/redo/transaction), `params` (get/set/add/rename/delete, values with units), timeline (features list, suppress, rename, delete, move, marker), raw `apply(dict)` (externally tagged `Command` JSON), `bodies` (name, kind, visible, volume/area/bbox), `export`/`properties` via `ops`, exception hierarchy, GIL released in Rust work, Ctrl+C polling | SCR-07, DOC-05 | P1 | Review | 1. In a clean venv on Windows, `pip install <wheel>` then `python -c "import amalgam; print(amalgam.__version__)"` works with no other env vars; the same with CPython 3.12 and the newest 3.x (CI). 2. pytest suite (`tests/py/test_doc.py`, ≥ 40 tests) covers every class/method listed, including: set a parameter → recompute → body volume changes as expected; `with doc.transaction()` makes one undo entry; an invalid expression raises `CommandError` with the `ParamError` text. 3. `doc.apply({"AddParam": {...}})` round-trips: the same JSON from `Command` serde. 4. Ctrl+C during a slow recompute raises `KeyboardInterrupt` within 200 ms and the document stays usable. 5. `import amalgam` cold < 500 ms on the reference machine (measured with `-X importtime`). 6. Wheel licence check: `THIRD_PARTY.md` lists pyo3, maturin, delvewheel. |
 | SCR-09 | Selectors: `amg_script::select` (`entities`, `filter`, `order`, `children`, `to_entity_ref`) and the Python `Selection`/`Face`/`Edge`/`Vertex` handles, `StaleEntityError`; mesh face groups; `feature.resolutions` and `doc.accept_matches(feature)` (naming note §7) | SCR-01, DOC-06, BREP-02, BREP-09 | P1 | Todo | 1. On a box with a through-hole and filleted top edges: `faces().normal("+z").largest()` is the top face; `faces().kind("cylinder").radius(2.5)` has exactly the hole face; `edges().created_by(fillet)` count equals the fillet's face count; `nearest(p)` is checked against brute force on 1 000 random points. 2. A handle turned into a feature input via `to_entity_ref` survives the DOC-11 corpus edits used by SOL-05 (same entity resolved, `MatchQuality::Exact`). 3. Using a handle after an edit raises `StaleEntityError`. 4. Ordering ties are broken by index (determinism test over 2 runs and 1 vs 16 threads). 5. Selector on a 10 k-face body < 20 ms (criterion). |
 | SCR-10 | Sketch scripting: `doc.sketches.add(plane)`, `with sketch.edit() as e:` (`point`, `line`, `circle`, `arc_3pt`, `rectangle`, `center_rectangle`, `polygon`, `constraint(kind, ...)`, `dimension(entity, expr)`, `construction`), `sketch.profiles`, `sketch.dimensions`; one `EditFeature` per `edit()` block via `SketchFeature::apply` | SCR-01, SK-19 | P1 | Todo | 1. A script draws a fully constrained 40×20 rectangle with a centred Ø8 circle dimensioned by the parameter `d`; `sketch.profiles` has 2 regions with areas 800 − 16π and 16π (1e-9 relative); changing `d` re-solves. 2. A failing edit (conflicting constraint) raises with the solver diagnosis and leaves the sketch unchanged (undo stack unchanged). 3. One `edit()` block is one undo entry. 4. 1 000-line sketch built in one block in < 200 ms (excluding solve). |
 | SCR-02 | Generated feature API: `amg_script::features` (`to_field_values`, `add_command`, `edit_command`, `raw_feature`, `attr_path`), `doc.features.add(kind, **kw)`, generated namespaces (`doc.features.solid.extrude(...)`), `feature.edit(**kw)`, `feature.values`, `add_raw(kind, dict)` for kinds without a dialog | SOL-01, SCR-09, SCR-10 | P1 | Todo | 1. A test enumerates `amg_doc::registry().kinds()`: every kind is creatable either through `add` (dialog) or `add_raw` (a serde fixture per kind), and none needs hand-written glue. 2. For every `DialogRegistration`: `add(kind)` with defaults on a fixture input gives the same `FeatureBox` JSON as `build(defaults(..))`, and `feature.edit()` with no args leaves the feature byte-identical. 3. Every `FieldKey` is a valid non-keyword Python identifier. 4. Wrong types, unknown keys, unknown choice ids and out-of-range ints raise `FieldError` naming the key and the valid values. 5. `distance=30` and `distance="30 mm"` give identical features. 6. Python rebuild of the `sol01_*` golden extrudes matches their golden volumes. |
@@ -561,7 +621,96 @@ All lane E. SCR-01..06 keep their original meaning; SCR-05 lost `study run` (now
   timeout for a hanging dump; `promote` of a dump that still crashes the kernel crashes the CLI
   (all three need `amg-brep` additions, see S20 Interface changes). No `kernel list`/`recover`.
 
+### 2026-12-03 - SCR-01 (pyo3 module, `amalgam` package and wheel, lane E)
+- **Landed:** `amg_script::py` behind the cargo feature `python` (pyo3 0.30.1, `abi3-py312`):
+  `init_module`, `API_LEVEL = 1`, `#[pymodule] _native`, classes `Document`, `Transaction`,
+  `Params`/`Param`, `Timeline`/`Feature`, `Bodies`/`Body`, `registered_kinds()`, `units()` and the
+  exception hierarchy `AmalgamError` (`.hint`) > `CommandError`, `FieldError` (`.field`),
+  `FeatureFailed` (`.features`), `RecomputeError`, `IoError`, `InspectError`, `NotFoundError`,
+  `StaleEntityError`, `Cancelled`. Pure-Python package `crates/amg-script/python/amalgam`
+  (`new`, `open`, `api_level`, re-exports, docs), maturin `crates/amg-script/pyproject.toml`
+  (`module-name = "amalgam._native"`), Python surface listed under Interfaces. Other features of
+  amg-script: `extension-module`, `occt`, `manifold`, `test-features` (amg-doc test kinds, for the
+  pytest build only). Without `python` the crate has no pyo3 at all; `cargo clippy --workspace`
+  never builds pyo3.
+- **Behaviour to know (SCR-02, SCR-03, SCR-09):**
+  - Every computing call (`open`, `save`, `recompute`, evaluated reads such as `bodies`, `health`,
+    `volume`, `export`, `properties`) runs on a scoped thread with the GIL released; the caller
+    wakes every 50 ms, takes the GIL and runs `PyErr_CheckSignals`. A raising handler (Ctrl+C)
+    cancels the work's `CancelToken`, joins it and re-raises; the document stays usable
+    (`py::blocking::run`). Parameter, timeline and name reads are plain table reads.
+  - `with doc.transaction(label)` is an `amg_doc::History` undo group (new, S01 Interface
+    changes): steps are visible at once, the block is one undo entry, an exception cancels the
+    group (state restored, no redo entry), nesting is flat, `undo`/`redo` inside raise.
+  - `doc.apply(cmd | json str | [cmds], label=None)` deserializes the externally tagged
+    `Command` JSON; a list is atomic and one entry. `doc.history()` returns the applied entries
+    with their commands in the same JSON (round trip tested). Created ids come back as
+    `(kind, id)` tuples.
+  - Handles (`Param`, `Feature`, `Body`) are live ids, compared by (document, id); a deleted
+    target raises `NotFoundError`. `Body` is `(feature, slot)` and survives edits while the body
+    exists. Body properties are cached per document revision.
+  - `ops::properties` now measures solid bodies (`solid_mass_props`, INS-10; kind `"solid"`, box =
+    the shape's box moved by the placement; schema enum extended, `schema` stays 1). This closes
+    the SCR-07 leftover. A placeholder solid (test features) still gives `NotFound { what: "solid
+    properties" }`; a build without OCCT gives `Inspect(BackendUnavailable)` for real solids.
+  - Raw `AddFeature` needs the feature's serde data: `doc.root_component` gives the context;
+    `Feature.data` returns `{"kind", "v", "data"}`. The keyword API is SCR-02.
+- **Wheel:** `maturin build --release --features extension-module,occt` (features on the command
+  line: maturin 1.16 cannot detect an optional pyo3 from the `features` key and fails with
+  "unknown binding type"), then `delvewheel repair --add-path C:/Windows/System32 --include
+  concrt140.dll`. OCCT and Manifold are static (`x64-windows-amg`); the module imports
+  `msvcp140.dll` and `concrt140.dll` (MSVC C++ runtime, not shipped with Python), which the
+  repaired wheel bundles; no vcpkg DLL is imported (`mpir.dll` is not reached from amg-script).
+  Raw wheel 45 MB `.pyd`, repaired wheel 17.8 MB. `maturin develop` copies the `.pyd` and the dev
+  `.pdb` (391 MB) into `python/amalgam/`: they are git-ignored and excluded from the wheel, and the
+  CI job uses `maturin build` + `pip install` instead.
+- **Done-when evidence** (Windows 11, CPython 3.12.2, machine shared with another worker):
+  1. Clean venv on G:, `pip install` of the repaired wheel, then with only `SYSTEMROOT`, `TEMP`,
+     `WINDIR` and `PATH=System32;Windows` set: `import amalgam` prints `0.1.0`, api level 1, 71
+     registered kinds. Only CPython 3.12 is installed here; **the newest 3.x runs in CI only**
+     (new `python` job, matrix `3.12` / `3.x`, `actions/setup-python` v7.1.0).
+  2. `crates/amg-script/tests/py/test_doc.py`: 44 tests over every class and method above.
+     Test-feature module (dev build): 44 passed. Released wheel in the clean venv: 40 passed,
+     4 skipped (the `test.slow`/`test.counter` tests). Includes: `w` 30 → 45 mm on a `solid.box`
+     changes the body volume 6000 → 9000 mm³ (1e-9 relative) and undo restores it; a transaction
+     is one undo entry; `"10 mm +"` raises `CommandError` with the same text as the command layer's
+     `ParamError::Expr`.
+  3. `doc.apply({"AddParam": {...}})`: `doc.history()[-1]["commands"]` equals the input dict
+     (Command serde), and applying that JSON string to a new document gives the same entry.
+  4. Ctrl+C during a 60 s `test.slow` recompute: `_thread.interrupt_main()` (what the SIGINT
+     handler does) → `KeyboardInterrupt` after 29-48 ms (median 32, n = 20); a real console event
+     (`CTRL_BREAK_EVENT` to a child process, mapped to `KeyboardInterrupt`) 4-62 ms (median 10,
+     n = 10); budget 200 ms. The document recomputes normally afterwards (tested).
+  5. `python -X importtime -c "import amalgam"` (release wheel, clean venv): first run after
+     install 8.0 ms (`amalgam._native` 6.3 ms), ten more runs 6.8-10.3 ms; budget 500 ms. The job
+     system starts on first `Document`, not at import.
+  6. `THIRD_PARTY.md`: pyo3 (+ build-time crates, target-lexicon Apache-2.0 WITH LLVM-exception),
+     maturin, delvewheel (+ pefile, and the bundled MSVC runtime DLLs), pytest; ADR-012 check
+     2026-12-03, all permissive.
+  - Perf table: a `Param.value` read takes 0.07 µs, `doc.params["w"]` 0.19 µs (median per call,
+    release; budget 20 µs).
+- **Deviations:** the pytest suite runs against an installed module (wheel or
+  `maturin build --profile dev`), not in-process through `tests/python.rs` + `append_to_inittab!`
+  (§Testing): that needs the embedding of SCR-03 (`runtime::embed`). The CI `python` job runs it.
+  The undo-group API in amg-doc landed here instead of with SCR-03 (journal records still SCR-03).
+  CI: `clippy (all features)` now excludes amg-script, which the `python` job lints with all
+  features (it needs OCCT and Python).
+- **Leftovers:** crash-journal group records (SCR-03); type stubs (SCR-06); `body.mesh()` /
+  numpy (SCR-14); measure (SCR-09). `pip install .` from source does not work (maturin binding
+  detection, see Wheel); the documented `maturin build` command does. No progress reporting to
+  Python yet (long calls are silent but interruptible).
+
 ## Interface changes
+Landed with SCR-01 (2026-12-03), additive:
+- **S01 (amg-doc, lane E):** `History::{begin_group, end_group, cancel_group, in_group}` and
+  `GroupToken` (the 2026-11-08 request below, without the journal records, which stay with SCR-03).
+  Recorded in S01 Interface changes.
+- **This spec:** `ScriptDoc::{begin_group, end_group, cancel_group, in_group}`; `ops::properties`
+  measures solid bodies (`BodyProps.kind` `"solid"`; `tests/schema/props_report.json` enum
+  extended, `REPORT_SCHEMA` stays 1); cargo features `python`, `extension-module`, `occt`,
+  `manifold`, `test-features` on amg-script.
+- **CI (`.github/workflows/ci.yml`):** new `python` job (wheel, clean venv, pytest; 3.12 and 3.x);
+  `clippy (all features)` excludes amg-script (linted in the `python` job with OCCT and Python).
 Requested with SCR-08 (2026-11-29), lane A: removal of the `amg-brep` examples, `run_isolated`
 progress and cancel, `promote` from a report, a `replay_in_child` timeout and shared KH-01 test
 calls. Recorded in S20 Interface changes; no code outside `amg-cli` changed.

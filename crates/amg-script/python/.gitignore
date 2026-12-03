@@ -1,0 +1,5 @@
+# Build artefacts an editable `maturin develop` copies next to the sources (never commit, never
+# pack into the wheel: pyproject.toml excludes them too).
+*.pyd
+*.pdb
+__pycache__/

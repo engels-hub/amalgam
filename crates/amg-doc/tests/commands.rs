@@ -161,6 +161,71 @@ fn transaction_commit_is_one_entry_and_rollback_restores() {
     assert_eq!(h.stack().applied(), 0);
 }
 
+/// S18 SCR-01: an undo group merges every step into one entry, nests flat, and a cancelled
+/// group restores the state before it without a redo entry.
+#[test]
+fn undo_group_merges_steps_and_cancel_restores() {
+    amg_doc::testing::link();
+    let mut h = History::new(Design::new("t"));
+    h.apply(add_box(&h, 1.0)).unwrap();
+    let start = json(h.design());
+    h.mark_saved();
+
+    let outer = h.begin_group("Script");
+    assert!(h.in_group());
+    h.apply(add_box(&h, 2.0)).unwrap();
+    // Each step is visible at once.
+    assert_eq!(h.design().timeline().len(), 2);
+    let inner = h.begin_group("inner");
+    let mut tx = h.transaction("tx");
+    tx.apply(add_box_tx(&tx, 3.0)).unwrap();
+    tx.commit();
+    h.end_group(inner);
+    assert!(h.is_dirty());
+    h.apply(add_box(&h, 4.0)).unwrap();
+    h.end_group(outer);
+    assert!(!h.in_group());
+    let end = json(h.design());
+    assert_eq!(h.stack().applied(), 2);
+    assert_eq!(h.undo_label(), Some("Script"));
+    let e = h.stack().entries().last().unwrap();
+    assert_eq!(e.commands.len(), 3);
+    assert!(h.undo());
+    assert_eq!(json(h.design()), start);
+    assert!(!h.is_dirty());
+    assert!(h.redo());
+    assert_eq!(json(h.design()), end);
+    // A step after the group is its own entry.
+    h.apply(add_box(&h, 5.0)).unwrap();
+    assert_eq!(h.stack().applied(), 3);
+    assert!(h.undo());
+
+    // Cancel: back to the state before the group, no entry and no redo left.
+    let rev = h.revision();
+    let g = h.begin_group("Cancelled");
+    h.apply(add_box(&h, 6.0)).unwrap();
+    h.apply(add_box(&h, 7.0)).unwrap();
+    assert!(h.cancel_group(g));
+    assert_eq!(json(h.design()), end);
+    assert!(h.revision() > rev);
+    assert_eq!(h.stack().applied(), 2);
+    assert!(!h.can_redo());
+    // An empty group adds nothing; cancelling it is a no-op.
+    let g = h.begin_group("empty");
+    h.end_group(g);
+    let g = h.begin_group("empty");
+    assert!(h.cancel_group(g));
+    assert_eq!(h.stack().applied(), 2);
+    // An inner cancel only closes the inner group.
+    let outer = h.begin_group("outer");
+    h.apply(add_box(&h, 8.0)).unwrap();
+    let inner = h.begin_group("inner");
+    assert!(h.cancel_group(inner));
+    assert_eq!(h.design().timeline().len(), 5);
+    h.end_group(outer);
+    assert_eq!(h.stack().applied(), 3);
+}
+
 fn add_box_tx(tx: &amg_doc::Transaction<'_>, w: f64) -> Command {
     Command::AddFeature {
         at: None,

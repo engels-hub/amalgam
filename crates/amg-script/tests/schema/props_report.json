@@ -23,7 +23,7 @@
             "properties": { "origin": { "type": "integer" }, "slot": { "type": "integer" } }
           },
           "name": { "type": "string" },
-          "kind": { "type": "string", "enum": ["mesh"] },
+          "kind": { "type": "string", "enum": ["mesh", "solid"] },
           "volume_mm3": { "type": ["number", "null"] },
           "area_mm2": { "type": "number" },
           "mass_g": { "type": ["number", "null"] },

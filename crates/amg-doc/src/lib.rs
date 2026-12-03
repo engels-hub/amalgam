@@ -61,7 +61,7 @@ pub use feature::{
     FeatureDataError, FeatureError, FeatureMeta, FeatureOutput, MigrationError, RecomputeCtx,
     UnknownFeature,
 };
-pub use history::{DEFAULT_UNDO_DEPTH, History, Transaction, UndoEntry, UndoStack};
+pub use history::{DEFAULT_UNDO_DEPTH, GroupToken, History, Transaction, UndoEntry, UndoStack};
 pub use id::{
     BodyId, BodyRef, ComponentId, ConfigId, ConstructionId, ExtKey, FeatureId, GroupId, JointId,
     OccurrenceId, ParamId, Revision, SketchId,

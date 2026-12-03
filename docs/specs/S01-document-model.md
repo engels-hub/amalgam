@@ -2313,3 +2313,21 @@ Small changes in `recompute.rs`; no change to `Dependency`, `design.json` or `EN
   `crates/amg-features/tests/sim_study.rs` (`body_key_follows_the_last_writer_and_its_upstream_inputs`).
 - Still open from the S13 list: blob read/write for extension records outside a full save
   (`BlobSource`, pending blobs on `SetExt`, FEM-17).
+
+### 2026-12-03 - SCR-01 (lane E, S18 Python transactions) - additive, `amg_doc::History`
+- Undo groups, requested by the S18 refinement (2026-11-08) for SCR-03 and landed early because
+  SCR-01's `with doc.transaction():` needs them headless:
+  `History::begin_group(&mut self, label: &str) -> GroupToken`, `end_group(&mut self, GroupToken)`,
+  `cancel_group(&mut self, GroupToken) -> bool` and `in_group(&self) -> bool`; `GroupToken` is
+  exported from the crate root. While a group is open, every published step (`apply`, a committed
+  `Transaction`, a direct-mode bake) merges into one `UndoEntry` with the group's label (first
+  `before`, last `after`, commands concatenated; the merged entry gets a fresh `seq`, so
+  `is_dirty` stays right). Steps are visible at once, unlike a `Transaction`. Groups nest flat.
+  `cancel_group` on the outermost group restores the state before `begin_group` and drops the
+  entry (no redo entry); an inner token only closes the inner level. Undo/redo inside a group work
+  on whole entries (S18's Python layer refuses them inside a transaction).
+- Not done (SCR-03): crash-journal `GroupBegin`/`GroupEnd` records. The observer still gets one
+  `on_commit` per step and one `on_undo` for a cancelled group, so a journal replay of a cancelled
+  multi-step group would undo only its last step; nothing in the app opens groups yet.
+- No behaviour change without groups. Test: `tests/commands.rs`
+  `undo_group_merges_steps_and_cancel_restores`.

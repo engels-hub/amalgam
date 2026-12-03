@@ -17,13 +17,29 @@ amg-io.workspace = true
 amg-mesh.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+# SCR-01: `Command` JSON for `Document.apply` (already a workspace dependency).
+serde_json.workspace = true
+# SCR-01: the `amalgam._native` module (feature `python`).
+pyo3 = { workspace = true, optional = true }
+
+[features]
+# SCR-01: the pyo3 layer `amg_script::py` (the `amalgam._native` module). Without it this crate
+# has no Python at all (S18 Design 1).
+python = ["dep:pyo3"]
+# What maturin builds for the wheel (pyproject.toml): `python` as an extension module.
+extension-module = ["python", "pyo3/extension-module"]
+# Solid bodies through OCCT (amg-brep), as in the app. The wheel turns it on; needs AMG_OCCT_DIR.
+occt = ["amg-features/occt"]
+# Mesh booleans through Manifold (amg-mesh).
+manifold = ["amg-features/manifold"]
+# Registers the amg-doc test features (`test.slow`, `test.counter`, ...) in the module, for the
+# pytest suite only. Never in a released wheel.
+test-features = ["amg-doc/test-features"]
 
 [dev-dependencies]
 # SCR-07: the lane-E test features (`test.counter`, `test.slow`) in the fixture designs.
 amg-doc = { workspace = true, features = ["test-features"] }
 amg-testkit.workspace = true
-# SCR-07: the report schema snapshots (already a workspace dependency).
-serde_json.workspace = true
 # SCR-07: temporary directories (already used by `amg-io` tests, THIRD_PARTY.md).
 tempfile = "3.27.0"
 

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use amg_doc::io::BlobStore;
-use amg_doc::{Command, CommandOutcome, DesignMode, Document, Evaluated, SaveOptions};
+use amg_doc::{Command, CommandOutcome, DesignMode, Document, Evaluated, GroupToken, SaveOptions};
 use amg_jobs::{CancelToken, JobCtx, JobSystem};
 
 use crate::ScriptError;
@@ -122,6 +122,30 @@ impl ScriptDoc {
             o.revision = revision;
         }
         Ok(out)
+    }
+
+    /// Opens an undo group (`with doc.transaction()`): every [`ScriptDoc::apply`] until the
+    /// matching [`ScriptDoc::end_group`] merges into one undo entry `label`. Groups nest flat.
+    /// See [`amg_doc::History::begin_group`].
+    pub fn begin_group(&mut self, label: &str) -> GroupToken {
+        self.doc.history_mut().begin_group(label)
+    }
+
+    /// Closes the group `token` opened; its entry stays.
+    pub fn end_group(&mut self, token: GroupToken) {
+        self.doc.history_mut().end_group(token);
+    }
+
+    /// Closes the group `token` opened and, for the outermost group, restores the state before
+    /// it (no undo or redo entry is left). False if that was not possible because the group's
+    /// entry was undone inside the group (the state is left as it is).
+    pub fn cancel_group(&mut self, token: GroupToken) -> bool {
+        self.doc.history_mut().cancel_group(token)
+    }
+
+    /// True while an undo group is open.
+    pub fn in_group(&self) -> bool {
+        self.doc.history().in_group()
     }
 
     /// Steps back one undo entry. False if there is nothing to undo.
