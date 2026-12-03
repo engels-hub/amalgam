@@ -1,0 +1,28 @@
+# Golden metrics for inspect/interference_sphere_box_cap. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 543.3259665484305
+area = 389.6104257401263
+vertices = 227
+triangles = 450
+boundary_edges = 0
+non_manifold_edges = 0
+euler = 2
+
+[metrics.bbox]
+min = [
+    2.0447979333866044,
+    -4.0,
+    -6.0,
+]
+max = [
+    9.999999999999998,
+    7.094239758989294,
+    4.0,
+]

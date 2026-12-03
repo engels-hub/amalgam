@@ -69,6 +69,11 @@ harness = false
 name = "inspect_props"
 harness = false
 
+# INS-04: 50 bodies × 100 k triangles < 2 s (volumes need `--features manifold`).
+[[bench]]
+name = "inspect_interference"
+harness = false
+
 # IO-09: solid bodies to 3MF through the OCCT tessellation.
 [[bench]]
 name = "io_tessellate"

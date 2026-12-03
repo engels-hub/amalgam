@@ -264,6 +264,7 @@ command_icons! {
     /// `inspect`.
     INSPECT_SET {
         INSPECT_COMPONENT_COLORS = "inspect-component-colors",
+        INSPECT_INTERFERENCE = "inspect-interference",
         INSPECT_MEASURE = "inspect-measure",
         INSPECT_PROPERTIES = "inspect-properties",
         INSPECT_SECTION = "inspect-section",
