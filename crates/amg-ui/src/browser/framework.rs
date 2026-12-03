@@ -15,6 +15,9 @@
 //! - **Rename:** bodies → `SetBodyProps.name`, occurrences and the root → `RenameComponent`
 //!   (S01 R3), sketches / construction → `RenameFeature`, selection sets → the
 //!   `ui.selection_sets` record.
+//! - **Opacity / Ghost (UI-31):** body and occurrence rows get "Opacity Control…", occurrence
+//!   rows a "Ghost" check ([`crate::display::browser_menu`]); ghosted and translucent rows show a
+//!   mark after the label.
 //! - **Double-click:** sketches, construction and bodies → edit the creating feature
 //!   ([`AppCx::edit_feature`]); selection sets → restore; named views → orient the camera.
 
@@ -397,6 +400,15 @@ fn parse_u64(rest: &str) -> Option<u64> {
     rest.parse().ok()
 }
 
+/// The body of a `body/…` row or the occurrence of an `occ/…` row.
+fn row_ids(kind: &str, rest: &str) -> (Option<BodyId>, Option<OccurrenceId>) {
+    match kind {
+        "body" => (parse_body(rest), None),
+        "occ" => (None, parse_u64(rest).map(OccurrenceId)),
+        _ => (None, None),
+    }
+}
+
 /// Bodies of component `comp`.
 fn bodies_of(env: &CmdEnv<'_>, comp: ComponentId) -> Vec<BodyId> {
     env.evaluated
@@ -615,6 +627,20 @@ impl BrowserProvider for FrameworkNodes {
                 }
             }
             _ => {}
+        }
+        // UI-31: Opacity Control on bodies and occurrences, Ghost on occurrences.
+        if matches!(kind, "body" | "occ") {
+            let (body, occ) = row_ids(kind, rest);
+            crate::display::browser_menu(kind, body, occ, ui, cx);
+        }
+    }
+
+    fn decorate(&self, env: &CmdEnv<'_>, node: &BrowserNode, out: &mut super::RowDecoration) {
+        // UI-31: ghosted and translucent bodies and occurrences.
+        let (kind, rest) = split(&node.key);
+        if matches!(kind, "body" | "occ") {
+            let (body, occ) = row_ids(kind, rest);
+            crate::display::decorate(env, kind, body, occ, out);
         }
     }
 }

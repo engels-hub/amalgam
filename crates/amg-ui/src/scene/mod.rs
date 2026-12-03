@@ -30,7 +30,7 @@ use std::sync::{Arc, OnceLock};
 use amg_core::{Point3, Ray3, Transform};
 use amg_doc::{
     BodyGeom, BodyId, ComponentId, ConstructionId, Design, DocEvent, EvalBody, Evaluated, OccPath,
-    OriginItem, Placements, SketchId, TopoKind,
+    OccurrenceId, OriginItem, Placements, SketchId, TopoKind,
 };
 use amg_features::construct::display::ConstructionDisplay;
 use amg_jobs::{JobError, JobHandle, JobSystem, SpawnOptions};
@@ -216,6 +216,45 @@ pub type BodyShadings = BTreeMap<BodyId, amg_render::Shading>;
 /// body's opacity (additive, INS-10: "Display component colours"). Bodies not listed keep
 /// their material; a [`BodyView::tint`] wins over it.
 pub type BodyTints = BTreeMap<BodyId, [f32; 3]>;
+
+/// Display overrides of committed bodies (UI-31, S11 §7): opacity per occurrence, ghosted
+/// occurrences, and a body opacity that is being edited. The effective opacity of a body
+/// instance is its material's opacity × the body's opacity (`BodyProps::opacity`, or
+/// `body_opacity` while set) × the opacity of every occurrence on its path; an instance under a
+/// ghosted occurrence goes to `Layer::Ghost` (RND-05: translucent, never picked). A
+/// [`BodyView`] (AM-11) wins over all of it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DisplayOverrides {
+    /// Opacity of an occurrence, `0..=1`; occurrences not listed are opaque.
+    pub occurrence_opacity: BTreeMap<OccurrenceId, f32>,
+    /// Ghosted occurrences.
+    pub ghosted: BTreeSet<OccurrenceId>,
+    /// Body opacity that replaces `BodyProps::opacity` while set (a slider being dragged).
+    pub body_opacity: BTreeMap<BodyId, f32>,
+}
+
+impl DisplayOverrides {
+    /// Whether nothing is overridden.
+    pub fn is_empty(&self) -> bool {
+        self.occurrence_opacity.is_empty()
+            && self.ghosted.is_empty()
+            && self.body_opacity.is_empty()
+    }
+
+    /// The opacity factor of occurrence path `path` (product along it) and whether an
+    /// occurrence on it is ghosted.
+    pub fn path(&self, path: &[OccurrenceId]) -> (f32, bool) {
+        let mut factor = 1.0_f32;
+        let mut ghost = false;
+        for o in path {
+            if let Some(a) = self.occurrence_opacity.get(o) {
+                factor *= a.clamp(0.0, 1.0);
+            }
+            ghost |= self.ghosted.contains(o);
+        }
+        (factor, ghost)
+    }
+}
 
 /// Per-body section display (INS-09): which bodies the view's section planes clip
 /// (`Instance::sectioned`) and their cap colours (linear RGB; `None` = RND-06's darkened base
@@ -583,6 +622,8 @@ struct Inst {
     slot: InstanceSlot,
     world: Transform,
     visible: bool,
+    /// On `Layer::Ghost` (UI-31): drawn translucent and never picked, also by the CPU picks.
+    ghost: bool,
     /// The description last sent (None: not in the scene yet).
     sent: Option<InstanceDesc>,
 }
@@ -658,6 +699,8 @@ struct Core {
     fields: Option<Arc<BodyFields>>,
     /// Per-body shading of committed bodies (INS-05).
     shadings: Option<Arc<BodyShadings>>,
+    /// Opacity and ghost overrides of committed bodies (UI-31).
+    display: Option<Arc<DisplayOverrides>>,
     /// Fields in the backend, by upload id.
     live_fields: BTreeMap<u64, FieldSlot>,
     next_field: u64,
@@ -747,11 +790,18 @@ impl Core {
         self.stats.tessellations += 1;
     }
 
-    fn material(&self, set: Set, e: &Entry) -> Material {
+    fn material(&self, set: Set, id: BodyId, e: &Entry) -> Material {
         match set {
             Set::Model => {
                 let mut m = self.model_material;
-                m.base_color[3] = e.opacity.clamp(0.0, 1.0);
+                // UI-31: a body opacity being edited replaces the stored one; either multiplies
+                // the material's own opacity.
+                let opacity = self
+                    .display
+                    .as_ref()
+                    .and_then(|d| d.body_opacity.get(&id).copied())
+                    .unwrap_or(e.opacity);
+                m.base_color[3] *= opacity.clamp(0.0, 1.0);
                 m
             }
             Set::Preview => self.preview_material,
@@ -833,20 +883,21 @@ impl Core {
                     slot,
                     world,
                     visible,
+                    ghost: false,
                     sent: None,
                 });
             }
         }
         e.instances = kept;
-        self.send_instances(set, e);
+        self.send_instances(set, id, e);
     }
 
     /// Sends every instance whose description differs from what the backend has.
-    fn send_instances(&mut self, set: Set, e: &mut Entry) {
+    fn send_instances(&mut self, set: Set, id: BodyId, e: &mut Entry) {
         let Some(mesh) = e.mesh.as_ref().map(|m| m.slot) else {
             return;
         };
-        let mut material = self.material(set, e);
+        let mut material = self.material(set, id, e);
         if let Some([r, g, b]) = e.tint {
             material.base_color = [r, g, b, material.base_color[3]];
         }
@@ -882,13 +933,26 @@ impl Core {
             },
             Set::Preview => amg_render::Shading::Material,
         };
+        // UI-31: occurrence opacity and ghosting, per instance (its occurrence path). A workspace
+        // view (AM-11) shows the bodies as it says.
+        let display = match set {
+            Set::Model if e.view_tint.is_none() && self.views.is_none() => self.display.clone(),
+            _ => None,
+        };
         for inst in &mut e.instances {
+            let (factor, ghost) = match (&display, self.paths.get(inst.path as usize)) {
+                (Some(d), Some(path)) => d.path(path),
+                _ => (1.0, false),
+            };
+            inst.ghost = ghost;
+            let mut material = material;
+            material.base_color[3] *= factor;
             let desc = InstanceDesc {
                 key: inst.key,
                 mesh,
                 transform: inst.world,
                 visible: inst.visible,
-                layer,
+                layer: if ghost { Layer::Ghost } else { layer },
                 material,
                 sectioned,
                 shading: shading.clone(),
@@ -952,7 +1016,7 @@ impl Core {
         });
         e.uploads += 1;
         self.stats.inserted += 1;
-        self.send_instances(set, e);
+        self.send_instances(set, id, e);
         if let Some(old) = old {
             self.ops.push(SceneOp::RemoveMesh(old.slot));
         }
@@ -1066,6 +1130,7 @@ impl SceneAdapter {
                 tints: None,
                 fields: None,
                 shadings: None,
+                display: None,
                 live_fields: BTreeMap::new(),
                 next_field: 0,
                 live_images: BTreeMap::new(),
@@ -1432,7 +1497,7 @@ impl SceneAdapter {
         self.core.tints = tints;
         for (id, e) in &mut self.bodies {
             e.tint = self.core.tints.as_ref().and_then(|t| t.get(id).copied());
-            self.core.send_instances(Set::Model, e);
+            self.core.send_instances(Set::Model, *id, e);
         }
         self.flush();
     }
@@ -1448,7 +1513,7 @@ impl SceneAdapter {
         self.core.shadings = shadings;
         for (id, e) in &mut self.bodies {
             e.shading = self.core.shadings.as_ref().and_then(|s| s.get(id).cloned());
-            self.core.send_instances(Set::Model, e);
+            self.core.send_instances(Set::Model, *id, e);
         }
         self.flush();
     }
@@ -1456,6 +1521,30 @@ impl SceneAdapter {
     /// The per-body shading in force (INS-05).
     pub fn body_shadings(&self) -> Option<&Arc<BodyShadings>> {
         self.core.shadings.as_ref()
+    }
+
+    /// Sets or clears the opacity and ghost overrides of committed bodies (UI-31; see
+    /// [`DisplayOverrides`]). Only instances whose description changes are rewritten (no
+    /// upload); `None` (or an empty set) draws the stored body opacity only.
+    pub fn set_display_overrides(&mut self, display: Option<Arc<DisplayOverrides>>) {
+        self.core.display = display.filter(|d| !d.is_empty());
+        for (id, e) in &mut self.bodies {
+            self.core.send_instances(Set::Model, *id, e);
+        }
+        self.flush();
+    }
+
+    /// The opacity and ghost overrides in force (UI-31).
+    pub fn display_overrides(&self) -> Option<&Arc<DisplayOverrides>> {
+        self.core.display.as_ref()
+    }
+
+    /// Whether instance `instance` of `body` is on the ghost layer (UI-31).
+    pub fn is_ghost(&self, body: BodyId, instance: u32) -> bool {
+        self.bodies
+            .get(&body)
+            .and_then(|e| e.instances.iter().find(|i| i.path == instance))
+            .is_some_and(|i| i.ghost)
     }
 
     /// Sets or clears the per-body scalar-field overlays of committed bodies (additive,
@@ -1490,7 +1579,7 @@ impl SceneAdapter {
         self.core.fields = fields;
         for (id, e) in &mut self.bodies {
             e.field = self.core.field_of(*id);
-            self.core.send_instances(Set::Model, e);
+            self.core.send_instances(Set::Model, *id, e);
         }
         for id in stale {
             if let Some(slot) = self.core.live_fields.remove(&id) {
@@ -1613,8 +1702,8 @@ impl SceneAdapter {
         };
         if pm != self.core.preview_material {
             self.core.preview_material = pm;
-            for e in self.preview.values_mut() {
-                self.core.send_instances(Set::Preview, e);
+            for (id, e) in &mut self.preview {
+                self.core.send_instances(Set::Preview, *id, e);
             }
         }
         self.flush();
@@ -1630,7 +1719,7 @@ impl SceneAdapter {
             let want = style.of(*id);
             if e.section != want {
                 e.section = want;
-                self.core.send_instances(Set::Model, e);
+                self.core.send_instances(Set::Model, *id, e);
                 changed = true;
             }
         }
@@ -1887,7 +1976,7 @@ impl SceneAdapter {
 
     /// The whole-body targets of every displayed instance seen through occurrence `occ`
     /// (UI-04: the highlight of a selected component).
-    pub fn occurrence_bodies(&self, occ: amg_doc::OccurrenceId) -> Vec<PickTarget> {
+    pub fn occurrence_bodies(&self, occ: OccurrenceId) -> Vec<PickTarget> {
         let mut v: Vec<(BodyId, u32)> = self
             .core
             .pick
@@ -1995,7 +2084,11 @@ impl SceneAdapter {
         for e in self.bodies.values() {
             let Some(mesh) = &e.mesh else { continue };
             let o = mesh.cpu.data.origin;
-            for inst in e.instances.iter().filter(|i| i.visible && i.sent.is_some()) {
+            for inst in e
+                .instances
+                .iter()
+                .filter(|i| i.visible && !i.ghost && i.sent.is_some())
+            {
                 let mut inside = 0usize;
                 let mut total = 0usize;
                 for p in &mesh.cpu.data.positions {
@@ -2026,7 +2119,11 @@ impl SceneAdapter {
         let mut hits = Vec::new();
         for e in self.bodies.values() {
             let Some(mesh) = &e.mesh else { continue };
-            for inst in e.instances.iter().filter(|i| i.visible && i.sent.is_some()) {
+            for inst in e
+                .instances
+                .iter()
+                .filter(|i| i.visible && !i.ghost && i.sent.is_some())
+            {
                 let Some(local) = raycast::to_local(ray, &inst.world) else {
                     continue;
                 };

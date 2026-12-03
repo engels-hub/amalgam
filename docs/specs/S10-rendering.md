@@ -2349,3 +2349,12 @@ build_up, critical, plate_height, plate_tol })` per plate item through the `amg-
 - Request (with S16 AM-12): a per-face scalar buffer for `Shading::Field`, so 0/1 fields such as
   accessibility stay crisp on flat CAD meshes whose corner vertices are shared by several faces.
 
+### 2026-12-03: from UI-31 (lane D; `amg-render` `egui_glue`, additive)
+- `CameraAction::SetXRay(bool)` (new variant) and `egui_glue::XRAY_LABEL`.
+  `nav_bar_with_mode`'s Visual Style combo gains an "X-ray" entry after the six styles. It is
+  enabled in the shaded styles only, and while x-ray is on the closed combo reads
+  "<style>, X-ray". `apply_camera_action` returns `SetXRay` to the caller (the shell keeps the
+  flag per document and sets `ViewStyle::xray` through `RenderViewport`).
+- No shader, pipeline or existing signature changes. Test:
+  `egui_glue::tests::visual_style_menu_toggles_xray_in_shaded_styles_only`.
+

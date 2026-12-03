@@ -86,6 +86,12 @@ pub struct DocTab {
 }
 
 impl DocTab {
+    /// Whether view flag `flag` is on (additive, UI-31: tests and scripts read the x-ray flag
+    /// [`crate::display::XRAY_FLAG`]).
+    pub fn view_flag(&self, flag: &str) -> bool {
+        self.view_flags.contains(flag)
+    }
+
     /// The payload of an extension-record blob of this document (additive, S12 IO-10).
     pub fn blob(&self, blob: &amg_doc::BlobRef) -> Option<&Arc<[u8]>> {
         self.blobs.get(blob)

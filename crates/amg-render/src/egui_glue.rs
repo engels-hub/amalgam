@@ -236,6 +236,9 @@ pub enum CameraAction {
     SetVisualStyle(VisualStyle),
     /// Show (`true`) or hide the view's ground grid (RND-17).
     SetGroundGrid(bool),
+    /// Turn the view's x-ray style on (`true`) or off ([`ViewStyle::xray`], RND-05; the
+    /// Visual Style menu's "X-ray" entry, S11 UI-31).
+    SetXRay(bool),
     /// Make the next primary-button drag orbit, pan or zoom (nav-bar tool buttons).
     StartMode(nav::NavMode),
 }
@@ -373,8 +376,13 @@ const VISUAL_STYLES: [(VisualStyle, &str); 6] = [
     ),
 ];
 
+/// Label of the x-ray entry of the visual style menu (S11 UI-31).
+pub const XRAY_LABEL: &str = "X-ray";
+
 /// Fusion-style bottom nav bar: orbit, pan, zoom, fit, a projection toggle, the visual style
-/// menu and the ground grid toggle (RND-17, selected while [`ViewStyle::ground_grid`]). Returns the action of the button clicked this frame.
+/// menu (the six styles, then the [`XRAY_LABEL`] toggle, which needs a shaded style; UI-31) and
+/// the ground grid toggle (RND-17, selected while [`ViewStyle::ground_grid`]). Returns the
+/// action of the button clicked this frame.
 pub fn nav_bar(ui: &mut egui::Ui, style: &ViewStyle, cam: &Camera) -> Option<CameraAction> {
     nav_bar_with_mode(ui, style, cam, None)
 }
@@ -427,13 +435,32 @@ pub fn nav_bar_with_mode(
             .iter()
             .find(|(v, _)| *v == style.visual)
             .map_or("Visual style", |(_, l)| *l);
+        // X-ray applies to the shaded styles only (RND-05).
+        let xray_shown = style.xray && style.visual.shades_faces();
+        let selected = if xray_shown {
+            format!("{current}, {XRAY_LABEL}")
+        } else {
+            current.to_owned()
+        };
         egui::ComboBox::from_id_salt("amg_visual_style")
-            .selected_text(current)
+            .selected_text(selected)
             .show_ui(ui, |ui| {
                 for (v, l) in VISUAL_STYLES {
                     if ui.selectable_label(style.visual == v, l).clicked() && style.visual != v {
                         action = Some(CameraAction::SetVisualStyle(v));
                     }
+                }
+                ui.separator();
+                let shaded = style.visual.shades_faces();
+                let xray = ui
+                    .add_enabled(
+                        shaded,
+                        egui::Button::selectable(style.xray && shaded, XRAY_LABEL),
+                    )
+                    .on_hover_text("See through the bodies: they are drawn translucent with their hidden edges")
+                    .on_disabled_hover_text("X-ray needs a shaded visual style");
+                if xray.clicked() {
+                    action = Some(CameraAction::SetXRay(!style.xray));
                 }
             });
         if ui
@@ -460,7 +487,7 @@ fn nav_apparent_height(cam: &Camera) -> f64 {
 /// Applies a camera action with `nav` (animated where the action is a view change), with
 /// `bounds` the visible scene and `size_px` the view size. Returns the actions that are not
 /// camera changes ([`CameraAction::SetVisualStyle`], [`CameraAction::SetGroundGrid`],
-/// [`CameraAction::StartMode`]) for the shell.
+/// [`CameraAction::SetXRay`], [`CameraAction::StartMode`]) for the shell.
 pub fn apply_camera_action(
     nav: &mut nav::NavController,
     cam: &mut Camera,
@@ -492,6 +519,7 @@ pub fn apply_camera_action(
         CameraAction::SetProjection(p) => nav.set_projection(cam, p),
         CameraAction::SetVisualStyle(_)
         | CameraAction::SetGroundGrid(_)
+        | CameraAction::SetXRay(_)
         | CameraAction::StartMode(_) => return Some(action),
     }
     None
@@ -1217,6 +1245,77 @@ mod tests {
         // The apparent height at the target.
         let want = 2.0 * 80.0 * (0.4f64).tan();
         assert!((height - want).abs() < 1e-9);
+    }
+
+    /// The centre of the first text `text` among `shapes`.
+    fn text_at(shapes: &[egui::epaint::ClippedShape], text: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+    }
+
+    /// S11 UI-31: the visual style menu ends with an "X-ray" toggle. It emits `SetXRay` with
+    /// the opposite of the view's state, is shown on the closed menu while on, and is disabled
+    /// in the wireframe styles (RND-05 x-ray is for shaded styles only).
+    #[test]
+    fn visual_style_menu_toggles_xray_in_shaded_styles_only() {
+        let cam = standard_camera(nav::StandardView::Home);
+        let combo = |shapes: &[egui::epaint::ClippedShape], style: &ViewStyle| {
+            let label = VISUAL_STYLES
+                .iter()
+                .find(|(v, _)| *v == style.visual)
+                .map(|(_, l)| *l)
+                .unwrap();
+            let shown = if style.xray && style.visual.shades_faces() {
+                format!("{label}, {XRAY_LABEL}")
+            } else {
+                label.to_owned()
+            };
+            text_at(shapes, &shown).unwrap_or_else(|| panic!("no {shown:?} menu"))
+        };
+        for (visual, xray, enabled) in [
+            (VisualStyle::ShadedVisibleEdges, false, true),
+            (VisualStyle::ShadedVisibleEdges, true, true),
+            (VisualStyle::Shaded, true, true),
+            (VisualStyle::Wireframe, false, false),
+            (VisualStyle::WireframeHiddenEdges, true, false),
+        ] {
+            let mut h = Harness::new();
+            let style = ViewStyle {
+                visual,
+                xray,
+                ..ViewStyle::default()
+            };
+            let mut bar = |ui: &mut egui::Ui, _: &ViewportResponse| nav_bar(ui, &style, &cam);
+            let shapes = h.frame(Vec::new(), &mut |ui, r| {
+                bar(ui, r);
+            });
+            // Open the menu, then click its X-ray entry.
+            let opened = h.click(combo(&shapes, &style), &mut bar);
+            assert!(opened.is_empty(), "{opened:?}");
+            let shapes = h.frame(Vec::new(), &mut |ui, r| {
+                bar(ui, r);
+            });
+            let entry = text_at(&shapes, XRAY_LABEL).expect("the X-ray entry");
+            let actions = h.click(entry, &mut bar);
+            if enabled {
+                assert_eq!(actions, vec![CameraAction::SetXRay(!xray)], "{visual:?}");
+            } else {
+                assert!(actions.is_empty(), "{visual:?}: {actions:?}");
+            }
+        }
+        // The shell gets it back from `apply_camera_action`.
+        let mut nav = nav::NavController::new();
+        let mut cam = cam;
+        let bounds = Aabb3::new(amg_core::Point3::splat(-5.0), amg_core::Point3::splat(5.0));
+        let on = CameraAction::SetXRay(true);
+        assert_eq!(
+            apply_camera_action(&mut nav, &mut cam, on, bounds, VIEWPORT_PX),
+            Some(on)
+        );
     }
 
     /// RND-16: exactly the active mode's button has the theme's selection fill, in egui's

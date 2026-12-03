@@ -17,6 +17,8 @@ pub fn register(r: &mut Registrar<'_>) {
     crate::icons::register_set(r, crate::icons::cmd::APP_SET);
     r.tessellator(crate::scene::MeshTessellator);
     r.tessellator(crate::scene::SolidTessellator);
+    // UI-31: X-ray, Opacity Control and Ghost.
+    crate::display::register(r);
     r.command(
         CommandDef::new(
             "app.search",

@@ -629,6 +629,8 @@ impl Panel for PropertiesPanel {
         {
             cx.set_view_flag(COMPONENT_COLORS_FLAG, colors);
         }
+        // S11 UI-31: the opacity of the selected bodies and components.
+        crate::display::opacity_row(ui, cx);
         if self.job.is_some() {
             ui.horizontal(|ui| {
                 crate::busy::spinner(ui);

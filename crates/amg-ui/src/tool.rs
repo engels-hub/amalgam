@@ -727,6 +727,20 @@ impl AmalgamApp {
             if sections.style != ts.sections.style {
                 app.scene.set_section_style(&sections.style);
             }
+            // Opacity and ghost overrides (UI-31): the display layer's, compared like the
+            // tints (nothing overridden: `None`, so the scene sends what it sent before).
+            let display = app.docs[active]
+                .layers
+                .get::<crate::display::DisplayLayer>()
+                .and_then(|l| l.overrides().cloned());
+            let same_display = match (&display, app.scene.display_overrides()) {
+                (None, None) => true,
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b) || a == b,
+                _ => false,
+            };
+            if !same_display {
+                app.scene.set_display_overrides(display);
+            }
             // Body view overrides (AM-11): compared with what the scene shows, so a document
             // switch never keeps another document's overrides.
             let same = match (&body_views, app.scene.body_views()) {
@@ -915,7 +929,16 @@ impl AmalgamApp {
         let bounds = self.docs[active].bounds;
         for action in self.viewport.take_camera_actions() {
             let doc = &mut self.docs[active];
-            let _ = doc.nav.apply(action, &mut doc.camera, bounds, view.size_px);
+            // The Visual Style menu's X-ray entry turns the document's x-ray flag (UI-31).
+            if let Some(amg_render::egui_glue::CameraAction::SetXRay(on)) =
+                doc.nav.apply(action, &mut doc.camera, bounds, view.size_px)
+            {
+                if on {
+                    doc.view_flags.insert(crate::display::XRAY_FLAG);
+                } else {
+                    doc.view_flags.remove(crate::display::XRAY_FLAG);
+                }
+            }
             ctx.request_repaint();
         }
         let excluded = self.viewport.input_exclusions();

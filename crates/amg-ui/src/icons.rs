@@ -252,6 +252,9 @@ command_icons! {
         FILE_SAVE_COMPACT = "file-save-compact",
         SELECT_CLEAR = "select-clear",
         SELECT_SAVE_SET = "select-save-set",
+        VIEW_GHOST = "view-ghost",
+        VIEW_OPACITY = "view-opacity",
+        VIEW_XRAY = "view-xray",
     }
     /// `io`.
     IO_SET {

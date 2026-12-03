@@ -2377,3 +2377,10 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   (`scene::BodyShadings`, `SceneAdapter::{set_body_shadings, body_shadings}`,
   `LayerOut::body_shadings`), `AppCx::invalidate_browser` (and the browser keeps an
   invalidation made by a provider action), three `INSPECT_SET` pictograms.
+
+### 2026-12-03: from UI-31 (lane D; `amg-ui::inspect::props`, one line, additive)
+- The Properties panel calls `crate::display::opacity_row(ui, cx)` after "Display component
+  colours". The call adds an "Opacity" slider for the selected bodies and components (S11 UI-31):
+  one undo step per release, nothing shown without a body or occurrence selected. No other
+  change in `amg-ui::inspect`.
+

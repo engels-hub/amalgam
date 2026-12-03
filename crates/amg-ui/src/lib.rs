@@ -76,6 +76,7 @@ pub mod busy;
 pub mod command;
 pub mod design;
 pub mod dialog;
+pub mod display;
 pub mod dock;
 pub mod feature_dialog;
 pub mod file;

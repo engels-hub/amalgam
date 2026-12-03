@@ -1012,7 +1012,7 @@ All lane D. Phases are proposals (roadmap not edited here; see the Refinement lo
 | UI-28 | Demo mesh off by default (owner 2026-11-29): the RND-01 demo icosphere is shown only with a new `--demo` flag; without it an empty design shows the grid only. `--no-demo` stays accepted (no-op) | UI-20 | P0 | Done (empty design shows the grid once RND-17 lands) | 1. `amg-app` without flags shows no demo mesh; `--demo` shows it. 2. A test of the argument parser covers both flags. |
 | UI-29 | Busy feedback everywhere (owner 2026-12-01: operations that take time show a spinner or a loading bar so the user knows the program is not stuck): status-bar activity indicator (spinner while any job or recompute runs, determinate bar when progress is known, label of the newest job; click opens the job panel), spinner/progress in feature dialogs while a preview or OK commit is computing, progress ring on the timeline node being recomputed, busy cursor over the viewport while a blocking-for-the-user operation runs; audit of commands and dialogs that compute on the UI thread for > 100 ms, moving them to `amg-jobs` with progress | UI-10, UI-08 | P0 | Review | 1. Kittest: a fake job that runs 2 s shows the status-bar spinner within one frame of starting (after a 150 ms grace so instant work does not flicker) and hides it within one frame of finishing; with `progress` reported the bar shows the value (within 1 %). 2. A feature dialog whose preview takes 500 ms (test feature with a sleep) shows a spinner in the dialog and the OK button reads "Computing…" until it is done; the UI frame stays < 16 ms throughout. 3. The timeline node being recomputed shows the progress ring (S11 §3) while a slow test feature recomputes. 4. The audit is recorded in the Refinement log: every command/dialog measured on the corpus, any UI-thread work > 100 ms moved to a job (or listed as a follow-up WP); the M6×20 thread (BREP-11, ~0.5 s) is the reference case. |
 | UI-30 | Clean shutdown with running jobs (INS-05 finding): a test process or the app exiting while an OCCT job is still running crashes at teardown with 0xC0000005 (seen in `busy_audit` with the INS-03 mass-properties job). `JobSystem` drop (and `AppHarness` drop) cancels and joins outstanding jobs with a bounded wait; the app's quit path does the same and shows a short "Finishing…" spinner if a job needs time to cancel | UI-29, FND-04 | P1 | Done | 1. A kittest that quits while an OCCT job (mass properties, fillet preview) runs exits cleanly 50/50 times under `--features testing,occt`. 2. App quit with a running job ends within 2 s with no crash dump. 3. `busy_audit` passes without its drain workaround. 4. No new UI-thread blocking (frame p95 unchanged during quit until the window closes). |
-| UI-31 | Transparency controls (RND-05 leftover): Visual Style menu in the nav bar gains X-ray; body/component context menu and properties get an Opacity override (slider 0–100 %, stored per occurrence, undoable), and "Ghost" for components (Fusion's Opacity Control and ghosting); the Opacity override feeds RND-05 per-instance `base_color.a` and `Layer::Ghost` | RND-05, UI-01, UI-07 | P1 | Todo | 1. Kittests: set a body to 40 % opacity and back (one undo step each), ghost a component, switch to X-ray and back; the scene sent to amg-render carries the expected alpha/layer/style. 2. Opacity overrides save/load in `.amg` (byte-identical round trip) and old files load opaque. 3. Owner GUI check: translucent bodies, ghosted component and X-ray look right. 4. No frame-time regression with nothing translucent. |
+| UI-31 | Transparency controls (RND-05 leftover): Visual Style menu in the nav bar gains X-ray; body/component context menu and properties get an Opacity override (slider 0–100 %, stored per occurrence, undoable), and "Ghost" for components (Fusion's Opacity Control and ghosting); the Opacity override feeds RND-05 per-instance `base_color.a` and `Layer::Ghost` | RND-05, UI-01, UI-07 | P1 | Review | 1. Kittests: set a body to 40 % opacity and back (one undo step each), ghost a component, switch to X-ray and back; the scene sent to amg-render carries the expected alpha/layer/style. 2. Opacity overrides save/load in `.amg` (byte-identical round trip) and old files load opaque. 3. Owner GUI check: translucent bodies, ghosted component and X-ray look right. 4. No frame-time regression with nothing translucent. |
 
 **Dependency changes from the Draft:**
 - UI-03: + UI-02.
@@ -3328,6 +3328,91 @@ grace; everything else in the quit runs per frame without blocking (measured abo
 - `amg-cli` relies on the `JobSystem` drop (5 s) and has no fast-exit fallback; fine for
   batch runs, noted for lane E.
 
+### 2026-12-03 - UI-31 transparency controls (lane D; status Review)
+
+*What landed (`amg-ui::display`, new framework module, registered from `builtin`):*
+- **X-ray.** S10's nav-bar Visual Style menu gains an "X-ray" entry under the six styles. It is
+  enabled in the shaded styles only; the closed combo reads "<style>, X-ray". It returns
+  `CameraAction::SetXRay(bool)` (S10 Interface changes 2026-12-03), and the shell turns it into
+  the per-document view flag `view.xray`. The same flag is the `view.xray` command (S-key
+  search, check). `ViewportBackend::set_xray` (new, default no-op) hands the flag to
+  `RenderViewport`, which sets `ViewStyle::xray` each frame. X-ray is view state, like the
+  visual style: no undo step, not saved.
+- **Opacity Control** (`view.opacity`, "Opacity Control…"). A dialog with a 0–100 % slider
+  (step 1 %) acts on the selected bodies and components. The view previews while the slider
+  moves; OK is one undo step labelled "Opacity", and Cancel restores the view. It is offered in
+  the viewport context menu (on the selection) and on browser body and occurrence rows (on the
+  row, or on the selection if the row is in it). Properties gets an "Opacity" slider row
+  (`display::opacity_row`, one line in `inspect::props`, S05 Interface changes) that previews
+  while dragging and commits one undo step per release, click or typed value.
+- **Ghost** (`view.ghost`, check). It acts on the selected occurrences, and on the innermost
+  occurrence of a selected body instance. Ghost on or off is one undo step ("Ghost" /
+  "Unghost"). It is also a "Ghost" check in a browser occurrence row's menu. Ghosted rows get a
+  "Ghosted" mark; rows with an opacity override get an "Opacity N %" mark.
+- **Storage.**
+  - Body opacity is the existing `BodyProps::opacity`, written with `SetBodyProps`.
+  - Occurrence opacity and ghosting are one extension record, `ui.display` v1:
+    `{"opacity": {"<occ>": 0.4}, "ghost": [<occ>]}`. The record is created, updated and removed
+    through `AddExt` / `SetExt`. Values are rounded to whole percent, so the JSON is stable.
+    Entries back at 100 %, and entries of deleted occurrences, are dropped on the next write.
+    A record left empty is removed.
+  - No `amg-doc` change, so nothing goes under S01 Interface changes.
+  - Older files have no record and default `BodyProps`, so they load opaque. A record that does
+    not parse (damaged, or from a newer version) reads as empty, so it also loads opaque, with
+    no error.
+- **Scene.**
+  - `scene::DisplayOverrides`, `SceneAdapter::{set_display_overrides, display_overrides,
+    is_ghost}`. The `DisplayLayer` (DocLayer) builds the overrides from the record plus the
+    dialog's preview, and rebuilds them only when the record's data or the preview changes.
+    `route_logic` hands them to the scene like the tints.
+  - Per model instance: `base_color.a` = material alpha × body opacity × the product of the
+    opacities of the occurrences on its path. An instance under a ghosted occurrence goes to
+    `Layer::Ghost`.
+  - Ghost instances are skipped by the CPU raycast and the region pick; the GPU pick already
+    skips `Layer::Ghost`.
+  - Body-view and tint overrides (AM-11 and the like) keep precedence: no display override is
+    applied while they are in force.
+
+*Opacity semantics: the override **multiplies**.* A body's material opacity (RND-05
+`base_color.a`) × its body opacity × its occurrences' opacities. A 50 % component inside a 50 %
+component gives 25 %. With everything at 100 % the factor is exactly 1.0, so materials are
+unchanged bit for bit.
+
+*Evidence* (`crates/amg-ui/tests/transparency.rs`, 9 kittests, all pass):
+- Body to 40 % and back: one undo step each, the sent instance alpha is 0.4 / 1.0 on
+  `Layer::Model`, and undo/redo work.
+- Per-occurrence opacity and multiplication: a body 40 % × an occurrence 50 % gives 0.2; a
+  nested 50 % × 50 % gives 0.25. A mixed body and occurrence selection is one undo step.
+- Ghosting a component: `Layer::Ghost`, not picked; toggled back and undone.
+- The browser row menu (Ghost, Opacity Control… on an unselected row, marks).
+- The Properties slider: one undo step per click.
+- X-ray from the Visual Style menu and from the command: the viewport gets `set_xray`, and no
+  undo step is made.
+- Save As / Open / Save As gives a byte-identical `.amg`. An override-free file and a damaged
+  record load opaque.
+- Nothing translucent: no overrides, opaque `Layer::Model` instances, and no scene op on idle
+  frames. Kittest UI frame with 40 bodies: p50 0.37 ms / p99 0.55 ms, against 0.43 / 0.64 ms
+  with a 50 % body and a ghosted component.
+- GPU: on the adapter-built scene the renderer reports `translucent` 0 with nothing translucent
+  (WBOIT pass skipped), 1 for a 40 % occurrence, 1 for a ghost, and 2 with x-ray on. Back to no
+  overrides, the frame is bit-identical to the first opaque frame.
+- `amg-render`: `visual_style_menu_toggles_xray_in_shaded_styles_only`.
+
+*Deviations:*
+- Body opacity is per body (all of its instances), not per occurrence. It reuses the persisted
+  `BodyProps::opacity` that RND-05 already reads, as Fusion's body Opacity Control does.
+  Per-occurrence opacity lives on the occurrence (the component), so a body shown twice through
+  two occurrences can still differ.
+- The viewport context menu acts on the selection, because a right-click does not select the
+  item under the pointer. The browser row menus act on the row.
+- X-ray is not saved with the document (view state, like the visual style).
+
+*Leftovers:*
+- Done-when 3: the owner's GUI check (translucent bodies, a ghosted component and x-ray look
+  right) is still open.
+- Not added: per-instance body opacity (opacity of one body inside one occurrence), and a
+  keyboard shortcut for X-ray.
+
 
 ## Interface changes
 
@@ -4185,3 +4270,21 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
 - `AmalgamApp::shutdown` now also cancels every job (`JobSystem::begin_shutdown`).
 - `amg-jobs` additions are listed in S00 Interface changes (2026-12-03, UI-30). Resolves the
   INS-05 finding above.
+
+### 2026-12-03: UI-31 (lane D) - transparency controls, additive
+- New module `display`: `XRAY_CMD`, `XRAY_FLAG`, `OPACITY_CMD`, `GHOST_CMD`, `DISPLAY_KIND`
+  (`ui.display` extension record), `DisplayTarget`, `DisplayLayer` (DocLayer; `preview`,
+  `overrides`), `OpacityTool`, `OpacityPreview`, the command builders `opacity_commands` and
+  `ghost_command`, the record readers `stored_overrides`, `occurrence_opacity` and
+  `is_ghosted`, and the UI helpers `opacity_row` (Properties) and `browser_menu` / `decorate`
+  (browser rows).
+- `scene::DisplayOverrides`; `SceneAdapter::{set_display_overrides, display_overrides,
+  is_ghost}`. The model material multiplies `base_color.a` by the body's opacity.
+- `viewport::ViewportBackend::set_xray` (default no-op); `RenderViewport` sets
+  `ViewStyle::xray` from it.
+- `app::DocTab::view_flag`.
+- `icons::APP_SET` gains `VIEW_XRAY`, `VIEW_OPACITY` and `VIEW_GHOST` (new SVGs in
+  `assets/icons/cmd/`).
+- Other lanes: `amg-render` `CameraAction::SetXRay` and `egui_glue::XRAY_LABEL` (S10 Interface
+  changes 2026-12-03); one line in `amg-ui::inspect::props` (lane A, S05 Interface changes
+  2026-12-03). No `amg-doc` change.
