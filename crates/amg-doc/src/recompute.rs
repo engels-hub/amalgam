@@ -216,6 +216,11 @@ impl<'a> Pass<'a> {
         // Assembly stage (S06 note §7): the seeds (pending over captured over base; the running
         // table now holds the captured layer at the marker) solved by the joint solver.
         self.assembly_stage();
+        for (id, key) in &self.body_key {
+            if self.out.body(*id).is_some() {
+                self.out.set_body_key(*id, *key);
+            }
+        }
         self.job.progress(1.0);
         Ok(RecomputeResult {
             evaluated: self.out,

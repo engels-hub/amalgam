@@ -93,7 +93,10 @@ pub use recovery::{
     Recovered, RecoveryCandidate, RecoveryConfig, RecoverySession, find_recoverable, recover,
     recover_with_report,
 };
-pub use registry::{FeatureRegistration, FeatureRegistry, RegistryError, registry, try_registry};
+pub use registry::{
+    ExtRegistration, FeatureRegistration, FeatureRegistry, RegistryError, ext_registration,
+    ext_registrations, registry, try_registry,
+};
 pub use timeline::{FeatureNode, Group, Timeline};
 
 /// Not public API: paths used by `register_feature!`.

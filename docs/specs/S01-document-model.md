@@ -2294,3 +2294,22 @@ Small changes in `recompute.rs`; no change to `Dependency`, `design.json` or `EN
 - No other code in `amg-doc` changed. Test: `crates/amg-doc/tests/output_revision.rs` (an older
   build's saved cache is used by that build and recomputed by the newer one; revision 0 hashes
   nothing).
+
+### 2026-12-03 - FEM-01 (lane F, S13 study record) - additive, three of the S13 requests of 2026-11-08
+- `amg_doc::ExtRegistration { kind, version, migrate }` with `inventory::collect!` (in
+  `registry.rs`), plus `ext_registration(kind) -> Option<&'static ExtRegistration>` and
+  `ext_registrations()`. Registration only: `amg-doc` still stores `ExtRecord::data` verbatim and
+  does **not** migrate extension records on load (left for lane E; S01 §11 "migration for free"
+  is not done). Owners keep checking `version` in their `from_record` (`fem.study`,
+  `am.print_setup`).
+- `Design::exts_of_kind(&self, kind) -> impl Iterator<Item = (&ExtKey, &ExtRecord)>` (the S13/S16
+  request; a filter over `exts()`).
+- `Evaluated::body_key(&self, BodyId) -> Option<CacheKey>` and the builder
+  `Evaluated::set_body_key`: the cache key of the node that last created, modified or moved the
+  body (for direct-mode baked bodies, the baked-blob key `seed_direct` already computed). The
+  recompute pass already kept this map (`Pass::body_key`) for dependency keys; `Pass::run` now
+  copies the entries of bodies that exist at the end into the `Evaluated`, and `remove_body`
+  drops a body's key. No key, file format or event changes. Tested from
+  `crates/amg-features/tests/sim_study.rs` (`body_key_follows_the_last_writer_and_its_upstream_inputs`).
+- Still open from the S13 list: blob read/write for extension records outside a full save
+  (`BlobSource`, pending blobs on `SetExt`, FEM-17).

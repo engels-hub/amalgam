@@ -449,6 +449,14 @@ impl Design {
         self.extensions.iter().map(|(k, v)| (k, &**v))
     }
 
+    /// The extension records of one kind, in key order (S13/S16 request).
+    pub fn exts_of_kind<'a>(
+        &'a self,
+        kind: &'a str,
+    ) -> impl Iterator<Item = (&'a ExtKey, &'a ExtRecord)> + 'a {
+        self.exts().filter(move |(k, _)| k.kind == kind)
+    }
+
     /// Authored-change counter (runtime only).
     pub fn revision(&self) -> Revision {
         self.revision

@@ -13,6 +13,12 @@ amg-jobs.workspace = true
 amg-compute.workspace = true
 amg-mesh.workspace = true
 amg-materials.workspace = true
+# FEM-01: the study record stores these types as JSON (already workspace dependencies).
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

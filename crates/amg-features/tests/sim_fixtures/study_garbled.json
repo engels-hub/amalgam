@@ -1,0 +1,2145 @@
+[
+ null,
+ {},
+ {
+  "name": 5
+ },
+ [
+  1,
+  2
+ ],
+ "fem.study",
+ {
+  "bodies": [
+   {
+    "origin": 2,
+    "slot": 0
+   },
+   {
+    "origin": 3,
+    "slot": 0
+   }
+  ],
+  "cases": [
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 7,
+        "frame": "Global",
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       }
+      ]
+     },
+     {
+      "item": {
+       "Pin": {
+        "axial": true,
+        "radial": true,
+        "tangential": false,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pin 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Force": {
+        "dir": {
+         "Vector": [
+          0.0,
+          0.0,
+          -1.0
+         ]
+        },
+        "target": {
+         "Faces": []
+        },
+        "total": 100.0
+       }
+      },
+      "name": "Force 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 2,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 1"
+   },
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 5,
+        "frame": {
+         "Custom": [
+          0.6,
+          0.8,
+          0.0,
+          -0.8,
+          0.6,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+         ]
+        },
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 2",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       },
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Pressure": {
+        "p": 2.5,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pressure 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 2"
+   }
+  ],
+  "contacts": {
+   "auto": true,
+   "default_kind": "Bonded",
+   "excluded": [],
+   "manual": [],
+   "tolerance": null
+  },
+  "excluded": [],
+  "iso_policy": "Conservative",
+  "kind": "Quantum",
+  "local_sizes": [],
+  "materials": [
+   [
+    {
+     "origin": 3,
+     "slot": 0
+    },
+    "amg.builtin/petg.fff"
+   ]
+  ],
+  "mesh": {
+   "curvature": 0.5235987755982989,
+   "growth": 1.5,
+   "local": [],
+   "mesher": "Auto",
+   "min_size_ratio": 0.2,
+   "order": "Quadratic",
+   "size": {
+    "Absolute": {
+     "mm": 0.3333333333333333
+    }
+   }
+  },
+  "name": "Bracket static",
+  "results": null,
+  "safety": "VonMisesYield",
+  "solver": {
+   "max_freq_hz": null,
+   "min_freq_hz": null,
+   "modes": 8,
+   "shift_hz": -1.0,
+   "solver": "Auto"
+  },
+  "thermal": []
+ },
+ {
+  "bodies": [
+   {
+    "origin": 2,
+    "slot": 0
+   },
+   {
+    "origin": 3,
+    "slot": 0
+   }
+  ],
+  "cases": [
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 7,
+        "frame": "Global",
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       }
+      ]
+     },
+     {
+      "item": {
+       "Pin": {
+        "axial": true,
+        "radial": true,
+        "tangential": false,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pin 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Force": {
+        "dir": {
+         "Vector": [
+          0.0,
+          0.0,
+          -1.0
+         ]
+        },
+        "target": {
+         "Faces": []
+        },
+        "total": 100.0
+       }
+      },
+      "name": "Force 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 2,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 1"
+   },
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 5,
+        "frame": {
+         "Custom": [
+          0.6,
+          0.8,
+          0.0,
+          -0.8,
+          0.6,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+         ]
+        },
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 2",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       },
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Pressure": {
+        "p": 2.5,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pressure 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 2"
+   }
+  ],
+  "contacts": {
+   "auto": true,
+   "default_kind": "Bonded",
+   "excluded": [],
+   "manual": [],
+   "tolerance": null
+  },
+  "excluded": [],
+  "iso_policy": "Conservative",
+  "kind": "Static",
+  "local_sizes": [],
+  "materials": {
+   "3": "amg.builtin/petg.fff"
+  },
+  "mesh": {
+   "curvature": 0.5235987755982989,
+   "growth": 1.5,
+   "local": [],
+   "mesher": "Auto",
+   "min_size_ratio": 0.2,
+   "order": "Quadratic",
+   "size": {
+    "Absolute": {
+     "mm": 0.3333333333333333
+    }
+   }
+  },
+  "name": "Bracket static",
+  "results": null,
+  "safety": "VonMisesYield",
+  "solver": {
+   "max_freq_hz": null,
+   "min_freq_hz": null,
+   "modes": 8,
+   "shift_hz": -1.0,
+   "solver": "Auto"
+  },
+  "thermal": []
+ },
+ {
+  "bodies": [
+   {
+    "origin": 2,
+    "slot": 0
+   },
+   {
+    "origin": 3,
+    "slot": 0
+   }
+  ],
+  "cases": [
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 7,
+        "frame": "Global",
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       }
+      ]
+     },
+     {
+      "item": {
+       "Pin": {
+        "axial": true,
+        "radial": true,
+        "tangential": false,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pin 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Force": {
+        "dir": {
+         "Vector": [
+          0.0,
+          0.0,
+          -1.0
+         ]
+        },
+        "target": {
+         "Faces": []
+        },
+        "total": 100.0
+       }
+      },
+      "name": "Force 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 2,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 1"
+   },
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 5,
+        "frame": {
+         "Custom": [
+          0.6,
+          0.8,
+          0.0,
+          -0.8,
+          0.6,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+         ]
+        },
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 2",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       },
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Pressure": {
+        "p": 2.5,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pressure 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 2"
+   }
+  ],
+  "contacts": {
+   "auto": true,
+   "default_kind": "Bonded",
+   "excluded": [],
+   "manual": [],
+   "tolerance": null
+  },
+  "excluded": [],
+  "iso_policy": "Conservative",
+  "kind": "Static",
+  "local_sizes": [],
+  "materials": [
+   [
+    {
+     "origin": 3,
+     "slot": 0
+    },
+    "amg.builtin/petg.fff"
+   ],
+   [
+    {
+     "origin": 3,
+     "slot": 0
+    },
+    "amg.builtin/pla.fff"
+   ]
+  ],
+  "mesh": {
+   "curvature": 0.5235987755982989,
+   "growth": 1.5,
+   "local": [],
+   "mesher": "Auto",
+   "min_size_ratio": 0.2,
+   "order": "Quadratic",
+   "size": {
+    "Absolute": {
+     "mm": 0.3333333333333333
+    }
+   }
+  },
+  "name": "Bracket static",
+  "results": null,
+  "safety": "VonMisesYield",
+  "solver": {
+   "max_freq_hz": null,
+   "min_freq_hz": null,
+   "modes": 8,
+   "shift_hz": -1.0,
+   "solver": "Auto"
+  },
+  "thermal": []
+ },
+ {
+  "bodies": [
+   {
+    "origin": 2,
+    "slot": 0
+   },
+   {
+    "origin": 3,
+    "slot": 0
+   }
+  ],
+  "cases": [
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 7,
+        "frame": "Global",
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       }
+      ]
+     },
+     {
+      "item": {
+       "Pin": {
+        "axial": true,
+        "radial": true,
+        "tangential": false,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pin 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Force": {
+        "dir": {
+         "Vector": [
+          0.0,
+          0.0,
+          -1.0
+         ]
+        },
+        "target": {
+         "Faces": []
+        },
+        "total": 100.0
+       }
+      },
+      "name": "Force 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 2,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 1"
+   },
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 5,
+        "frame": {
+         "Custom": [
+          0.6,
+          0.8,
+          0.0,
+          -0.8,
+          0.6,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+         ]
+        },
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 2",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       },
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Pressure": {
+        "p": 2.5,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pressure 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 2"
+   }
+  ],
+  "contacts": {
+   "auto": true,
+   "default_kind": "Bonded",
+   "excluded": [],
+   "manual": [],
+   "tolerance": null
+  },
+  "excluded": [],
+  "iso_policy": "Conservative",
+  "kind": "Static",
+  "local_sizes": [],
+  "materials": [
+   [
+    {
+     "origin": 3,
+     "slot": 0
+    },
+    "not a material id"
+   ]
+  ],
+  "mesh": {
+   "curvature": 0.5235987755982989,
+   "growth": 1.5,
+   "local": [],
+   "mesher": "Auto",
+   "min_size_ratio": 0.2,
+   "order": "Quadratic",
+   "size": {
+    "Absolute": {
+     "mm": 0.3333333333333333
+    }
+   }
+  },
+  "name": "Bracket static",
+  "results": null,
+  "safety": "VonMisesYield",
+  "solver": {
+   "max_freq_hz": null,
+   "min_freq_hz": null,
+   "modes": 8,
+   "shift_hz": -1.0,
+   "solver": "Auto"
+  },
+  "thermal": []
+ },
+ {
+  "bodies": [
+   {
+    "origin": 2,
+    "slot": 0
+   },
+   {
+    "origin": 2,
+    "slot": 0
+   }
+  ],
+  "cases": [
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 7,
+        "frame": "Global",
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       }
+      ]
+     },
+     {
+      "item": {
+       "Pin": {
+        "axial": true,
+        "radial": true,
+        "tangential": false,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pin 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Force": {
+        "dir": {
+         "Vector": [
+          0.0,
+          0.0,
+          -1.0
+         ]
+        },
+        "target": {
+         "Faces": []
+        },
+        "total": 100.0
+       }
+      },
+      "name": "Force 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 2,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 1"
+   },
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 5,
+        "frame": {
+         "Custom": [
+          0.6,
+          0.8,
+          0.0,
+          -0.8,
+          0.6,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+         ]
+        },
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 2",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       },
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Pressure": {
+        "p": 2.5,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pressure 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 2"
+   }
+  ],
+  "contacts": {
+   "auto": true,
+   "default_kind": "Bonded",
+   "excluded": [],
+   "manual": [],
+   "tolerance": null
+  },
+  "excluded": [],
+  "iso_policy": "Conservative",
+  "kind": "Static",
+  "local_sizes": [],
+  "materials": [
+   [
+    {
+     "origin": 3,
+     "slot": 0
+    },
+    "amg.builtin/petg.fff"
+   ]
+  ],
+  "mesh": {
+   "curvature": 0.5235987755982989,
+   "growth": 1.5,
+   "local": [],
+   "mesher": "Auto",
+   "min_size_ratio": 0.2,
+   "order": "Quadratic",
+   "size": {
+    "Absolute": {
+     "mm": 0.3333333333333333
+    }
+   }
+  },
+  "name": "Bracket static",
+  "results": null,
+  "safety": "VonMisesYield",
+  "solver": {
+   "max_freq_hz": null,
+   "min_freq_hz": null,
+   "modes": 8,
+   "shift_hz": -1.0,
+   "solver": "Auto"
+  },
+  "thermal": []
+ },
+ {
+  "bodies": [
+   {
+    "origin": 2,
+    "slot": 0
+   },
+   {
+    "origin": 3,
+    "slot": 0
+   }
+  ],
+  "cases": [
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 7,
+        "frame": "Global",
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       }
+      ]
+     },
+     {
+      "item": {
+       "Pin": {
+        "axial": true,
+        "radial": true,
+        "tangential": false,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pin 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Force": {
+        "dir": {
+         "Vector": [
+          0.0,
+          0.0,
+          -1.0
+         ]
+        },
+        "target": {
+         "Faces": []
+        },
+        "total": 100.0
+       }
+      },
+      "name": "Force 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 2,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 1"
+   },
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 5,
+        "frame": {
+         "Custom": [
+          0.6,
+          0.8,
+          0.0,
+          -0.8,
+          0.6,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+         ]
+        },
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 2",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       },
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Pressure": {
+        "p": 2.5,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pressure 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 2"
+   }
+  ],
+  "contacts": {
+   "auto": true,
+   "default_kind": "Bonded",
+   "excluded": [],
+   "manual": [],
+   "tolerance": null
+  },
+  "excluded": [],
+  "iso_policy": "Conservative",
+  "kind": "Static",
+  "local_sizes": [],
+  "materials": [
+   [
+    {
+     "origin": 3,
+     "slot": 0
+    },
+    "amg.builtin/petg.fff"
+   ]
+  ],
+  "mesh": {
+   "curvature": 0.5235987755982989,
+   "growth": null,
+   "local": [],
+   "mesher": "Auto",
+   "min_size_ratio": 0.2,
+   "order": "Quadratic",
+   "size": {
+    "Absolute": {
+     "mm": 0.3333333333333333
+    }
+   }
+  },
+  "name": "Bracket static",
+  "results": null,
+  "safety": "VonMisesYield",
+  "solver": {
+   "max_freq_hz": null,
+   "min_freq_hz": null,
+   "modes": 8,
+   "shift_hz": -1.0,
+   "solver": "Auto"
+  },
+  "thermal": []
+ },
+ {
+  "bodies": [
+   {
+    "origin": 2,
+    "slot": 0
+   },
+   {
+    "origin": 3,
+    "slot": 0
+   }
+  ],
+  "cases": "Load Case 1",
+  "contacts": {
+   "auto": true,
+   "default_kind": "Bonded",
+   "excluded": [],
+   "manual": [],
+   "tolerance": null
+  },
+  "excluded": [],
+  "iso_policy": "Conservative",
+  "kind": "Static",
+  "local_sizes": [],
+  "materials": [
+   [
+    {
+     "origin": 3,
+     "slot": 0
+    },
+    "amg.builtin/petg.fff"
+   ]
+  ],
+  "mesh": {
+   "curvature": 0.5235987755982989,
+   "growth": 1.5,
+   "local": [],
+   "mesher": "Auto",
+   "min_size_ratio": 0.2,
+   "order": "Quadratic",
+   "size": {
+    "Absolute": {
+     "mm": 0.3333333333333333
+    }
+   }
+  },
+  "name": "Bracket static",
+  "results": null,
+  "safety": "VonMisesYield",
+  "solver": {
+   "max_freq_hz": null,
+   "min_freq_hz": null,
+   "modes": 8,
+   "shift_hz": -1.0,
+   "solver": "Auto"
+  },
+  "thermal": []
+ },
+ {
+  "bodies": [
+   {
+    "origin": 2,
+    "slot": 0
+   },
+   {
+    "origin": 3,
+    "slot": 0
+   }
+  ],
+  "cases": [
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 7,
+        "frame": "Global",
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       }
+      ]
+     },
+     {
+      "item": {
+       "Pin": {
+        "axial": true,
+        "radial": true,
+        "tangential": false,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pin 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Force": {
+        "dir": {
+         "Vector": [
+          0.0,
+          0.0,
+          -1.0
+         ]
+        },
+        "target": {
+         "Faces": []
+        },
+        "total": 100.0
+       }
+      },
+      "name": "Force 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 2,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 1"
+   },
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 5,
+        "frame": {
+         "Custom": [
+          0.6,
+          0.8,
+          0.0,
+          -0.8,
+          0.6,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+         ]
+        },
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 2",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       },
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Pressure": {
+        "p": 2.5,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pressure 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 2"
+   }
+  ],
+  "contacts": {
+   "auto": true,
+   "default_kind": "Bonded",
+   "excluded": [],
+   "manual": [],
+   "tolerance": null
+  },
+  "excluded": [],
+  "iso_policy": "Conservative",
+  "kind": "Static",
+  "local_sizes": [],
+  "materials": [
+   [
+    {
+     "origin": 3,
+     "slot": 0
+    },
+    "amg.builtin/petg.fff"
+   ]
+  ],
+  "mesh": {
+   "curvature": 0.5235987755982989,
+   "growth": 1.5,
+   "local": [],
+   "mesher": "Auto",
+   "min_size_ratio": 0.2,
+   "order": "Quadratic",
+   "size": {
+    "Absolute": {
+     "mm": 0.3333333333333333
+    }
+   }
+  },
+  "name": "Bracket static",
+  "results": null,
+  "safety": "VonMisesYield",
+  "thermal": []
+ },
+ {
+  "bodies": [
+   {
+    "origin": 2,
+    "slot": 0
+   },
+   {
+    "origin": 3,
+    "slot": 0
+   }
+  ],
+  "cases": [
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 7,
+        "frame": "Global",
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       }
+      ]
+     },
+     {
+      "item": {
+       "Pin": {
+        "axial": true,
+        "radial": true,
+        "tangential": false,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pin 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Force": {
+        "total": 1.0
+       }
+      },
+      "name": "Force 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 2,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 1"
+   },
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 5,
+        "frame": {
+         "Custom": [
+          0.6,
+          0.8,
+          0.0,
+          -0.8,
+          0.6,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+         ]
+        },
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 2",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       },
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Pressure": {
+        "p": 2.5,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pressure 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 2"
+   }
+  ],
+  "contacts": {
+   "auto": true,
+   "default_kind": "Bonded",
+   "excluded": [],
+   "manual": [],
+   "tolerance": null
+  },
+  "excluded": [],
+  "iso_policy": "Conservative",
+  "kind": "Static",
+  "local_sizes": [],
+  "materials": [
+   [
+    {
+     "origin": 3,
+     "slot": 0
+    },
+    "amg.builtin/petg.fff"
+   ]
+  ],
+  "mesh": {
+   "curvature": 0.5235987755982989,
+   "growth": 1.5,
+   "local": [],
+   "mesher": "Auto",
+   "min_size_ratio": 0.2,
+   "order": "Quadratic",
+   "size": {
+    "Absolute": {
+     "mm": 0.3333333333333333
+    }
+   }
+  },
+  "name": "Bracket static",
+  "results": null,
+  "safety": "VonMisesYield",
+  "solver": {
+   "max_freq_hz": null,
+   "min_freq_hz": null,
+   "modes": 8,
+   "shift_hz": -1.0,
+   "solver": "Auto"
+  },
+  "thermal": []
+ },
+ {
+  "bodies": [
+   {
+    "origin": 2,
+    "slot": 0
+   },
+   {
+    "origin": 3,
+    "slot": 0
+   }
+  ],
+  "cases": [
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 7,
+        "frame": "Global",
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       }
+      ]
+     },
+     {
+      "item": {
+       "Pin": {
+        "axial": true,
+        "radial": true,
+        "tangential": false,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pin 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Force": {
+        "dir": {
+         "Vector": [
+          0.0,
+          0.0,
+          -1.0
+         ]
+        },
+        "target": {
+         "Faces": []
+        },
+        "total": 100.0
+       }
+      },
+      "name": "Force 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 2,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 1"
+   },
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 5,
+        "frame": {
+         "Custom": [
+          0.6,
+          0.8,
+          0.0,
+          -0.8,
+          0.6,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+         ]
+        },
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 2",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       },
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Pressure": {
+        "p": 2.5,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pressure 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 2"
+   }
+  ],
+  "contacts": {
+   "auto": true,
+   "default_kind": "Bonded",
+   "excluded": [],
+   "manual": [],
+   "tolerance": null
+  },
+  "excluded": [],
+  "iso_policy": "Conservative",
+  "kind": "Static",
+  "local_sizes": [],
+  "materials": [
+   [
+    {
+     "origin": 3,
+     "slot": 0
+    },
+    "amg.builtin/petg.fff"
+   ]
+  ],
+  "mesh": {
+   "curvature": 0.5235987755982989,
+   "growth": 1.5,
+   "local": [],
+   "mesher": "Auto",
+   "min_size_ratio": 0.2,
+   "order": "Quadratic",
+   "size": {
+    "Absolute": {
+     "mm": 0.3333333333333333
+    }
+   }
+  },
+  "name": "Bracket static",
+  "results": {
+   "inputs_hash": "not-hex",
+   "blob": "ext/x",
+   "summary": {
+    "cases": [],
+    "modes_hz": [],
+    "buckling_factors": []
+   },
+   "stats": {
+    "dofs": 0,
+    "nnz": 0,
+    "solver": "",
+    "iterations": 0,
+    "t_assemble_s": 0.0,
+    "t_factor_s": 0.0,
+    "t_solve_s": 0.0,
+    "t_recover_s": 0.0,
+    "peak_bytes": 0
+   },
+   "quality": {
+    "elements": 0,
+    "nodes": 0,
+    "dofs": 0,
+    "radius_ratio_min": 0.0,
+    "radius_ratio_median": 0.0,
+    "dihedral_min": 0.0,
+    "aspect_max": 0.0,
+    "jacobian_ratio_hist": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "poor": 0,
+    "inverted": 0,
+    "curved": 0,
+    "straightened": 0,
+    "ambiguous_tags": 0
+   },
+   "diagnostics": []
+  },
+  "safety": "VonMisesYield",
+  "solver": {
+   "max_freq_hz": null,
+   "min_freq_hz": null,
+   "modes": 8,
+   "shift_hz": -1.0,
+   "solver": "Auto"
+  },
+  "thermal": []
+ },
+ {
+  "bodies": [
+   {
+    "origin": -1,
+    "slot": 0
+   }
+  ],
+  "cases": [
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 7,
+        "frame": "Global",
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       }
+      ]
+     },
+     {
+      "item": {
+       "Pin": {
+        "axial": true,
+        "radial": true,
+        "tangential": false,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pin 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Force": {
+        "dir": {
+         "Vector": [
+          0.0,
+          0.0,
+          -1.0
+         ]
+        },
+        "target": {
+         "Faces": []
+        },
+        "total": 100.0
+       }
+      },
+      "name": "Force 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 2,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 1"
+   },
+   {
+    "constraints": [
+     {
+      "item": {
+       "Fixed": {
+        "axes": 5,
+        "frame": {
+         "Custom": [
+          0.6,
+          0.8,
+          0.0,
+          -0.8,
+          0.6,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+         ]
+        },
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Fixed 2",
+      "suppressed": false,
+      "targets": [
+       {
+        "Solid": {
+         "Body": {
+          "origin": 2,
+          "slot": 0
+         }
+        }
+       },
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "loads": [
+     {
+      "item": {
+       "Pressure": {
+        "p": 2.5,
+        "target": {
+         "Faces": []
+        }
+       }
+      },
+      "name": "Pressure 1",
+      "suppressed": false,
+      "targets": [
+       {
+        "Body": {
+         "origin": 3,
+         "slot": 0
+        }
+       }
+      ]
+     }
+    ],
+    "name": "Load Case 2"
+   }
+  ],
+  "contacts": {
+   "auto": true,
+   "default_kind": "Bonded",
+   "excluded": [],
+   "manual": [],
+   "tolerance": null
+  },
+  "excluded": [],
+  "iso_policy": "Conservative",
+  "kind": "Static",
+  "local_sizes": [],
+  "materials": [
+   [
+    {
+     "origin": 3,
+     "slot": 0
+    },
+    "amg.builtin/petg.fff"
+   ]
+  ],
+  "mesh": {
+   "curvature": 0.5235987755982989,
+   "growth": 1.5,
+   "local": [],
+   "mesher": "Auto",
+   "min_size_ratio": 0.2,
+   "order": "Quadratic",
+   "size": {
+    "Absolute": {
+     "mm": 0.3333333333333333
+    }
+   }
+  },
+  "name": "Bracket static",
+  "results": null,
+  "safety": "VonMisesYield",
+  "solver": {
+   "max_freq_hz": null,
+   "min_freq_hz": null,
+   "modes": 8,
+   "shift_hz": -1.0,
+   "solver": "Auto"
+  },
+  "thermal": []
+ }
+]

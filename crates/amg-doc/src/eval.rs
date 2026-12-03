@@ -40,6 +40,9 @@ pub struct Evaluated {
     successors: BTreeMap<BodyId, Vec<BodyId>>,
     /// Split piece → the body it was split off from.
     derived: BTreeMap<BodyId, BodyId>,
+    /// Cache key of the node that last wrote each body (S13 request: study out-of-date
+    /// tracking and the FEM mesh cache).
+    body_keys: BTreeMap<BodyId, CacheKey>,
 }
 
 impl Evaluated {
@@ -54,6 +57,14 @@ impl Evaluated {
     /// A body as it exists at the end of the rolled-forward timeline.
     pub fn body(&self, id: BodyId) -> Option<&Arc<EvalBody>> {
         self.bodies.get(&id)
+    }
+
+    /// Cache key of the timeline node that last produced `id`'s geometry (created, modified
+    /// or moved it; for direct-mode baked bodies a key of the baked blob). Changes whenever the
+    /// body's geometry inputs change, and is stable across recomputes otherwise. `None` if the
+    /// body does not exist or this state was not built by a recompute.
+    pub fn body_key(&self, id: BodyId) -> Option<CacheKey> {
+        self.body_keys.get(&id).copied()
     }
 
     /// All existing bodies in id order.
@@ -172,8 +183,14 @@ impl Evaluated {
         self.bodies.insert(id, body);
     }
 
+    /// Records the producer key of a body (see [`body_key`](Self::body_key)).
+    pub fn set_body_key(&mut self, id: BodyId, key: CacheKey) {
+        self.body_keys.insert(id, key);
+    }
+
     /// Removes a body (deleted by a feature).
     pub fn remove_body(&mut self, id: BodyId) -> Option<Arc<EvalBody>> {
+        self.body_keys.remove(&id);
         self.bodies.remove(&id)
     }
 
