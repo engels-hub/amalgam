@@ -10,6 +10,7 @@ pub mod implicit;
 pub mod inspect;
 pub mod io;
 pub mod mesh;
+pub mod sim;
 pub mod sketch;
 pub mod solid;
 

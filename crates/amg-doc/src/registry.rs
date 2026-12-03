@@ -39,6 +39,36 @@ pub struct FeatureRegistration {
 
 inventory::collect!(FeatureRegistration);
 
+/// Registration of an extension-record kind (S01 §11; added for S13 FEM-01, additive).
+///
+/// The owning crate submits one per kind with `inventory::submit!`. `amg-doc` does not apply
+/// `migrate` on load yet (records are stored verbatim); until it does, owners call their own
+/// migration from their `from_record` and use [`ext_registration`] to look the record up.
+#[derive(Debug)]
+pub struct ExtRegistration {
+    /// Kind string, stable forever (e.g. `"fem.study"`).
+    pub kind: &'static str,
+    /// Current schema version of the kind's `data` (≥ 1).
+    pub version: u32,
+    /// Migrates `data` from `from_version` (< `version`) to `version`.
+    pub migrate:
+        fn(from_version: u32, raw: serde_json::Value) -> Result<serde_json::Value, MigrationError>,
+}
+
+inventory::collect!(ExtRegistration);
+
+/// The registration of extension kind `kind`, if a linked crate submitted one.
+pub fn ext_registration(kind: &str) -> Option<&'static ExtRegistration> {
+    inventory::iter::<ExtRegistration>
+        .into_iter()
+        .find(|r| r.kind == kind)
+}
+
+/// Every linked extension registration, in no particular order.
+pub fn ext_registrations() -> impl Iterator<Item = &'static ExtRegistration> {
+    inventory::iter::<ExtRegistration>.into_iter()
+}
+
 /// Default `migrate` for kinds that have never changed their schema.
 #[doc(hidden)]
 pub fn no_migration(

@@ -249,8 +249,10 @@ pub mod model {                                  // FEM-13 (types), FEM-15 (disc
         Vertex { body: BodyIx, at: Point3 },
         Bodies(Vec<BodyIx>),                     // body loads
     }
-    #[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    impl Target { pub fn unresolved() -> Target; /* Faces(vec![]): stored in records until FEM-13 resolves */ }
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
     pub struct Axes(pub u8);                     // bit mask: 1 = x/radial, 2 = y/tangential, 4 = z/axial
+    impl Axes { pub const ALL: Axes = Axes(0b111); }
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub enum Frame { Global, Custom(glam::DMat3) /* columns = axes */ }
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -263,6 +265,7 @@ pub mod model {                                  // FEM-13 (types), FEM-15 (disc
         Symmetry { target: Target },
         Prescribed { target: Target, frame: Frame, value: [Option<f64>; 3] /* mm */ },
     }
+    impl Constraint { pub fn target(&self) -> &Target; pub fn target_mut(&mut self) -> &mut Target; }   // FEM-01
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub enum Direction { Vector(Vec3), Normal /* outward; force only */ }
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -276,6 +279,13 @@ pub mod model {                                  // FEM-13 (types), FEM-15 (disc
         LinearAccel { accel: Vec3 },
         Rotation { origin: Point3, axis: Vec3, omega: f64 /* rad/s */, alpha: f64 /* rad/s² */ },
         Temperature { bodies: Vec<BodyIx>, delta: f64 /* K, uniform; FEM-20 */ },
+    }
+    impl Load {                                  // FEM-01
+        pub const STANDARD_GRAVITY: f64 = 9806.65;
+        /// `None` for body loads (gravity, acceleration, rotation, temperature).
+        pub fn target(&self) -> Option<&Target>;
+        pub fn target_mut(&mut self) -> Option<&mut Target>;
+        pub fn needs_target(&self) -> bool;
     }
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct LoadCase { pub name: String, pub constraints: Vec<Constraint>, pub loads: Vec<Load> }
@@ -389,8 +399,8 @@ pub mod results {                                // FEM-04, FEM-06, FEM-07
         Temperature, HeatFluxMag,                // thermal
         ContactPressure,                         // P2
     }
-    #[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-    pub enum SafetyCriterion { VonMisesYield, MaxPrincipalUltimate, TsaiWu /* FEM-22 */ }
+    #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+    pub enum SafetyCriterion { #[default] VonMisesYield, MaxPrincipalUltimate, TsaiWu /* FEM-22 */ }
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct Reaction { pub constraint: usize, pub force: Vec3, pub moment: Vec3 /* about region centroid */ }
     /// One solved state (a load case, a mode or a buckling shape).
@@ -453,9 +463,16 @@ pub mod export {                                 // FEM-25
     pub fn calculix_inp<W: std::io::Write>(model: &super::model::FeModel, case: usize, w: W) -> std::io::Result<()>;
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct FemDiagnostic { pub severity: Severity, pub message: String, pub target: Option<String> }
-#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// FEM-01: `code` is a stable machine-readable name ("no-bodies", "unassigned-material", ...;
+/// `amg_features::sim::codes` for the pre-check) so UI, CLI and tests never match on messages.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FemDiagnostic { pub severity: Severity, pub code: String, pub message: String, pub target: Option<String> }
+impl FemDiagnostic {
+    pub fn new(severity: Severity, code: &str, message: impl Into<String>) -> FemDiagnostic;
+    pub fn with_target(self, target: impl Into<String>) -> FemDiagnostic;
+    pub fn is_error(&self) -> bool;
+}
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Severity { Info, Warning, Error }
 
 #[derive(Debug, thiserror::Error)]
@@ -481,48 +498,64 @@ impl amg_core::Diagnostic for FemError { /* hints: "add a fixed constraint to Bo
 
 ```rust
 // ───────────────────────── amg_features::sim (FEM-01, FEM-03, FEM-13, FEM-17) ─────────────────────────
-use amg_doc::{BodyId, Command, Design, Evaluated, EntityRef, ExtKey, ExtRecord, ExtRegistration, MigrationError};
+// As landed in FEM-01 (crates/amg-features/src/sim/mod.rs). Call `sim::link()` from binaries.
+use amg_doc::{BlobRef, BodyId, Command, Design, EntityRef, Evaluated, ExtKey, ExtRecord, ExtRegistration, MigrationError};
 use amg_features::mesh::MeshEntityRef;
-use amg_materials::MaterialId;
+use amg_materials::{IsoPolicy, Material, MaterialId};
 
 pub const STUDY_KIND: &str = "fem.study";
 pub const STUDY_VERSION: u32 = 1;
+pub fn link();
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum StudyType { Static, Modal, Thermal, ThermalStress, Buckling, NonlinearStatic, Event }
+impl StudyType {
+    pub fn needs_constraints(self) -> bool;      // Static, ThermalStress, Buckling, NonlinearStatic
+    pub fn needs_loads(self) -> bool;            // Static, Buckling, NonlinearStatic
+    pub fn is_structural(self) -> bool;          // all but Thermal
+    pub fn is_thermal(self) -> bool;             // Thermal, ThermalStress
+}
+/// Serializable `amg_materials::IsoPolicy` (`From` both ways).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum IsoPolicyDef { #[default] Conservative, InPlane }
 
 /// A face, edge or vertex of a study body, as the user picked it.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SimRef {
-    Solid(EntityRef),                            // EntityRef::Topo on a solid body (DOC-06)
+    Solid(EntityRef),                            // EntityRef::Topo on a solid body, or EntityRef::Body (DOC-06)
     MeshGroup { body: BodyId, group: MeshEntityRef },
     Body(BodyId),
     Point(amg_core::Point3),                     // remote-force point, vertex fallback
 }
-/// FEM-13: the load-case model in document terms (shared with S14 GEN-05).
+impl SimRef { pub fn body(&self) -> Option<BodyId>; /* None for points and sketch refs */ }
+/// The load-case model in document terms (shared with S14 GEN-05; FEM-13 adds the resolver).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LoadCaseDef {
     pub name: String,
     pub constraints: Vec<BcDef<amg_fem::model::Constraint>>,
     pub loads: Vec<BcDef<amg_fem::model::Load>>,
 }
+impl LoadCaseDef { pub fn new(name: &str) -> LoadCaseDef; }
 /// The `amg-fem` item with its document targets; the item's own `Target` is filled by
-/// `resolve_load_case` (stored as `Target::Faces(vec![])` in the record).
+/// `resolve_load_case` (stored as `Target::unresolved()` in the record).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct BcDef<T> { pub name: String, pub targets: Vec<SimRef>, pub item: T, pub suppressed: bool }
+pub struct BcDef<T> { pub name: String /* UI-only */, pub targets: Vec<SimRef>, pub item: T, pub suppressed: bool }
+impl<T> BcDef<T> { pub fn new(name: &str, targets: Vec<SimRef>, item: T) -> BcDef<T>; /* active */ }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ContactSettings { pub auto: bool, pub tolerance: Option<f64>, pub default_kind: amg_fem::model::ContactKind,
                              pub manual: Vec<(SimRef, SimRef, amg_fem::model::ContactKind)>, pub excluded: Vec<(SimRef, SimRef)> }
+impl Default for ContactSettings { /* auto: true, tolerance: None, Bonded, no manual/excluded pairs */ }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Study {
-    pub name: String,
+    pub name: String,                            // UI-only (not in the inputs hash)
     pub kind: StudyType,
     pub bodies: Vec<BodyId>,                     // empty = all visible solid and mesh bodies
     pub excluded: Vec<BodyId>,
+    #[serde(with = "pairs")]                     // JSON: [[{"origin":3,"slot":0},"lib/mat"], ...] (BodyId keys aren't strings)
     pub materials: std::collections::BTreeMap<BodyId, MaterialId>,   // overrides; else Design::body_material
-    pub iso_policy: IsoPolicyDef,                // Conservative (default) | InPlane
+    pub iso_policy: IsoPolicyDef,
     pub cases: Vec<LoadCaseDef>,
     pub thermal: Vec<amg_fem::thermal::ThermalCase>,   // targets as in BcDef (FEM-09)
     pub contacts: ContactSettings,
@@ -534,14 +567,14 @@ pub struct Study {
 }
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ResultsHeader {
-    pub inputs_hash: String,                     // hex blake3, note §9.6
-    pub blob: amg_doc::BlobRef,
+    pub inputs_hash: String,                     // hex blake3 (64 chars, checked by from_record), note §9.6
+    pub blob: BlobRef,                           // also listed in ExtRecord::blobs by to_record
     pub summary: ResultSummary,
     pub stats: amg_fem::solve::SolveStats,
     pub quality: amg_fem::mesh::QualityReport,
     pub diagnostics: Vec<amg_fem::FemDiagnostic>,
 }
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ResultSummary {
     pub cases: Vec<CaseSummary>,                 // static
     pub modes_hz: Vec<f64>,                      // modal
@@ -552,23 +585,48 @@ pub struct CaseSummary { pub name: String, pub max_displacement: f64, pub max_vo
                          pub min_safety_factor: f64, pub reactions: Vec<amg_fem::results::Reaction> }
 
 impl Study {
-    pub fn new(name: &str, kind: StudyType) -> Study;            // Fusion defaults, one empty load case
+    pub fn new(name: &str, kind: StudyType) -> Study;            // Fusion defaults, one empty "Load Case 1"
     pub fn to_record(&self) -> ExtRecord;                         // deterministic JSON
+    /// kind ≠ fem.study, version 0 or bad data → Decode; version > STUDY_VERSION → TooNew;
+    /// older versions → migrate_study first.
     pub fn from_record(r: &ExtRecord) -> Result<Study, SimError>;
     /// The one mutation path: whole-record replace (undoable).
     pub fn command(&self, key: ExtKey) -> Command;                // Command::SetExt
-    /// Bodies actually in the study (resolves "empty = all", drops excluded and missing).
+    /// Bodies actually in the study, ascending: listed (or all visible), minus excluded, minus
+    /// bodies missing from `e` or not solid/mesh. Listed hidden bodies stay.
     pub fn study_bodies(&self, d: &Design, e: &Evaluated) -> Vec<BodyId>;
+    /// Study override (from the design's material table) else `Design::body_material`.
+    pub fn body_material<'d>(&self, d: &'d Design, body: BodyId) -> Option<&'d Arc<Material>>;
+    /// NotSolved without results; Solved if results.inputs_hash == inputs_hash(d, e); else OutOfDate.
     pub fn status(&self, d: &Design, e: &Evaluated) -> StudyStatus;
-    /// Fusion's pre-check: what is missing before Solve (shared by UI and CLI).
+    /// Fusion's pre-check (shared by UI and CLI); each finding carries a `codes::*` code.
     pub fn precheck(&self, d: &Design, e: &Evaluated) -> Vec<amg_fem::FemDiagnostic>;
+    /// Hex blake3 over: canonical study JSON without name, BC names and results; per study body
+    /// its id, `Evaluated::body_key`, instance world transforms and material `content_hash`.
     pub fn inputs_hash(&self, d: &Design, e: &Evaluated) -> String;
+}
+/// Stable pre-check codes (`FemDiagnostic::code`).
+pub mod codes {
+    pub const NO_BODIES: &str = "no-bodies";                       // Error
+    pub const MISSING_BODY: &str = "missing-body";                 // Warning: listed body gone
+    pub const UNSUPPORTED_BODY: &str = "unsupported-body";         // Warning: implicit/form body left out
+    pub const UNASSIGNED_MATERIAL: &str = "unassigned-material";   // Error
+    pub const UNKNOWN_MATERIAL: &str = "unknown-material";         // Error: override not in the design table
+    pub const MATERIAL_NO_ELASTIC: &str = "material-no-elastic";   // Error (structural studies)
+    pub const NO_LOAD_CASE: &str = "no-load-case";                 // Error (structural)
+    pub const NO_THERMAL_CASE: &str = "no-thermal-case";           // Error (thermal)
+    pub const NO_LOADS: &str = "no-loads";                         // Error (static, buckling, nonlinear)
+    pub const UNCONSTRAINED_BODY: &str = "unconstrained-body";     // Error; Warning if auto contacts may tie it
+    pub const EMPTY_TARGET: &str = "empty-target";                 // Error
+    pub const TARGET_OUTSIDE_STUDY: &str = "target-outside-study"; // Error
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StudyStatus { NotSolved, Solved, OutOfDate, Invalid(String) }
-pub fn new_study_command(d: &Design, s: &Study) -> (ExtKey, Command);   // AddExt
+pub fn status_of(s: &Result<Study, SimError>, d: &Design, e: &Evaluated) -> StudyStatus;   // Err → Invalid
+pub fn new_study_command(d: &Design, s: &Study) -> (ExtKey, Command);   // (next_study_key(d), AddExt)
+pub fn next_study_key(d: &Design) -> ExtKey;                           // ids never reused
 pub fn delete_study_command(key: ExtKey) -> Command;                   // SetExt { record: None }
-pub fn studies(d: &Design) -> Vec<(ExtKey, Result<Study, SimError>)>;  // needs S01 Design::exts_of_kind
+pub fn studies(d: &Design) -> Vec<(ExtKey, Result<Study, SimError>)>;  // Design::exts_of_kind, key order
 
 /// FEM-13: document targets → geometric patches (also used by S14 for voxel BCs).
 pub struct StudyGeometry {
@@ -612,8 +670,10 @@ pub enum SimError {
     #[error(transparent)] Fem(#[from] amg_fem::FemError),
     #[error("operation cancelled")] Cancelled,
 }
+impl amg_core::Diagnostic for SimError {}
 inventory::submit! { ExtRegistration { kind: STUDY_KIND, version: STUDY_VERSION, migrate: migrate_study } }
-fn migrate_study(from: u32, v: serde_json::Value) -> Result<serde_json::Value, MigrationError>;
+/// v1 is current: from == 1 → unchanged, anything else → MigrationError.
+pub fn migrate_study(from: u32, v: serde_json::Value) -> Result<serde_json::Value, MigrationError>;
 ```
 
 `amg-ui::sim` exposes no API to other crates. It registers (UI-02) the Simulation workspace and
@@ -627,17 +687,19 @@ mesh, results) and an `OverlayProvider` (BC/load glyphs, RND-07).
 **Needed from other specs** (requests, not edits; listed in the refinement log):
 - **S01:**
   - `ExtRegistration` collection and migration on load (S01 §11; noted as not done in the
-    DOC-07 log). Until it lands, `Study::from_record` checks `version` itself (`TooNew`).
+    DOC-07 log). **Registration landed with FEM-01 (2026-12-03); migration on load is still
+    open**, so `Study::from_record` checks `version` itself (`TooNew`).
   - `Design::exts_of_kind(&self, kind) -> impl Iterator<Item = (&ExtKey, &ExtRecord)>` (same
-    request as S16).
+    request as S16). **Landed with FEM-01.**
   - `Evaluated::body_key(&self, BodyId) -> Option<CacheKey>`: the cache key of the node that
     last produced the body's geometry (out-of-date tracking and the mesh cache, note §9.6).
+    **Landed with FEM-01.**
   - Blob read/write for extension records outside a full save: a `BlobSource` trait to read
     a `BlobRef` from the open document's container, and a way for a job result to attach a new
     blob (`Command::SetExt` plus pending blob bytes kept until the next save). Large blobs
     (tens of MB) must not be copied into undo snapshots.
   - A resolver entry point usable outside `RecomputeCtx`:
-    `Evaluated::resolve(&self, r: &TopoRef) -> Result<Resolved, ResolveError>` (DOC-06).
+    `Evaluated::resolve(&self, r: &TopoRef) -> Result<Resolved, ResolveError>` (DOC-06). **Landed with DOC-06.**
 - **S02:** `project_point_on_face` (BREP-09) and per-face `GeomClass` with cylinder axis and
   radius and plane origin/normal (for `PatchInfo`). Already in the S02 Interfaces; S13 only
   confirms the use. Min curvature radius per face is optional (sizing; else estimated from the
@@ -683,7 +745,7 @@ note §10. "Corpus" = `testdata/fem/corpus/` (note §11).
 
 | ID | Title | Deps | Pri | Status | Done when |
 |---|---|---|---|---|---|
-| FEM-01 | Study data model: `Study` record (`fem.study`, v1), `to_record`/`from_record`, `command`, `new_study_command`, `studies`, `study_bodies`, `inputs_hash`, `status` (out-of-date), `precheck`; `ExtRegistration` + migration stub | DOC-05, DOC-07, DOC-09, MAT-06 | P1 | Todo | 1. A study with 2 load cases, 5 BCs and a material override round-trips `to_record`/`from_record` and a `.amg` save→load→save with byte-identical `design.json`. 2. `SetExt` edits undo/redo to equal records. 3. Changing a body's upstream feature parameter, its material, or any BC flips `status` to `OutOfDate`; changing only a UI-only field (study name) does not. 4. `precheck` reports: no bodies, unassigned material, no constraint on a body, empty target — each as a named diagnostic (table test). 5. A v2 fixture record gives `TooNew`, a garbled one `Decode` (no panic). |
+| FEM-01 | Study data model: `Study` record (`fem.study`, v1), `to_record`/`from_record`, `command`, `new_study_command`, `studies`, `study_bodies`, `inputs_hash`, `status` (out-of-date), `precheck`; `ExtRegistration` + migration stub | DOC-05, DOC-07, DOC-09, MAT-06 | P1 | Review | 1. A study with 2 load cases, 5 BCs and a material override round-trips `to_record`/`from_record` and a `.amg` save→load→save with byte-identical `design.json`. 2. `SetExt` edits undo/redo to equal records. 3. Changing a body's upstream feature parameter, its material, or any BC flips `status` to `OutOfDate`; changing only a UI-only field (study name) does not. 4. `precheck` reports: no bodies, unassigned material, no constraint on a body, empty target — each as a named diagnostic (table test). 5. A v2 fixture record gives `TooNew`, a garbled one `Decode` (no panic). |
 | FEM-02 | `amg-tetwild-sys` (vcpkg overlay port, MPIR, shared vcpkg oneTBB) + `TetMesher` trait, fTetWild backend (in-process API or `.msh` subprocess fallback, note §12), `SurfaceInput`, global sizing, `transfer_patches`; optional TetGen backend behind `tetgen` | MESH-04, MESH-03, FND-05 | P1 | Todo | 1. CI builds `amg-tetwild-sys` on Windows; `cargo deny` passes; THIRD_PARTY rows added. 2. Corpus (≥ 40 bodies, note §11) at default settings: ≥ 95 % mesh with no error, 0 inverted TET4, volume within 1 % of input, `ambiguous_tags` < 1 % of boundary facets. 3. Per-body mesh times recorded in the note (median, p95, and the 120 k-tet case must be < 30 s, the meshing budget of QUESTIONS #70); with `tetgen`, the same table for TetGen on clean inputs, and a recommendation on Gmsh/HXT (QUESTIONS #72) if either mesher misses the budget or the 95 % success rate. `Auto` picks TetGen for clean closed input (QUESTIONS #71). 4. A cancelled meshing job returns `Cancelled` within 1 s. 5. Only one TBB library is loaded in a process using both Manifold and fTetWild (test lists loaded modules). |
 | FEM-03 | BC/load target mapping: `SimRef` → `PatchId` sets (DOC-06 resolver for solids, `resolve_group` for meshes), `study_geometry` (`SurfaceInput`, `PatchInfo`, `SurfaceProjector` impls), `map_target` (facets, edge regions, vertex snapping), `target_triangles` | FEM-02, FEM-13, DOC-06, BREP-08, BREP-09 | P1 | Todo | 1. Box, cylinder-with-hole and L-bracket fixtures: every face/edge/vertex `SimRef` maps to the expected patch and the mapped facet area equals the B-rep face area within 0.5 % (mesh deflection). 2. After an upstream edit that keeps the face (DOC-11 corpus case TNP-02-style), the BC still maps to the same face; a deleted face gives a diagnostic naming the BC, not a panic. 3. A mesh body with 3 face groups maps by group id and by fingerprint after a group renumbering. 4. `PatchInfo::Cylinder` axis within 1e-6 rad of the B-rep axis. |
 | FEM-04 | Linear static core: TET10 element (4-pt stiffness, B-matrix), quadrature tables, parallel assembly into reduced CSR (`TᵀKT`), direct solve via CMP-03 (multi-RHS per constraint key), Gauss-point stress, extrapolation and per-body nodal averaging, reactions, unconstrained-body detection, `solve_static` | FEM-15, CMP-03 | P1 | Todo | 1. Quadrature rules integrate all monomials up to their degree within 1e-14. 2. Golden: patch test (1e-10), cantilever (1 %), NAFEMS LE1 92.7 MPa and LE10 −5.38 MPa within 2 %, plate with hole Kt 3.02 within 3 %. 3. A free body gives `Unconstrained` naming it. 4. Two load cases with equal constraints factor once (counter). 5. Criterion bench `budget/fem-static-500k` (≈ 500 k DOF TET10 bracket, mesh from cache): assemble + factor + solve + recover < 30 s (vision), with the split recorded in note §8.1. 6. Result bit-identical across two runs (determinism). |
@@ -831,9 +893,73 @@ note §10. "Corpus" = `testdata/fem/corpus/` (note §11).
 - QUESTIONS #81 (precision policy): FEM-08 and the p-multigrid are generic over `R: GpuReal`; f64 kernels where the device has `SHADER_F64`, else f32 plus f64 CPU iterative refinement via `solve_gpu`; FEM-08 Done-when 5 covers both paths. Wording "f32 only / DX12 has no f64" removed.
 - QUESTIONS #70 (30 s = assembly + solve, cached mesh; meshing < 30 s own budget; vision budgets rewritten), #71 (`Auto` mesher: TetGen for clean closed input), #72 (no Gmsh/HXT now; FEM-02 Done-when 3 reports whether it is needed). Open questions 5-7 resolved.
 
+### 2026-12-03 - FEM-01 (study data model) landed, status Review
+- **What landed.** `amg_features::sim` (new module, lane F): `Study` (`fem.study`, v1) with
+  `to_record`/`from_record`/`command`, `new_study_command`, `next_study_key`,
+  `delete_study_command`, `studies`, `status_of`, `study_bodies`, `body_material`,
+  `inputs_hash`, `status`, `precheck` with stable `codes`, `SimRef`, `BcDef`, `LoadCaseDef`,
+  `ContactSettings`, `ResultsHeader`/`ResultSummary`/`CaseSummary`, `SimError`,
+  `IsoPolicyDef`, `ExtRegistration` submission and the `migrate_study` stub. Interfaces above
+  now show the real signatures.
+- **Pulled forward from FEM-13 (deviation).** The study record stores `amg-fem` types, so FEM-01
+  added them to `amg-fem` as plain serde data: `PatchId`, `BodyIx`, `FemDiagnostic`, `Severity`,
+  `FemError` (+ `Diagnostic` hints), `mesh::{MeshSettings (Fusion defaults), SizeMode, LocalSize,
+  ElementOrder, MesherChoice, QualityReport}`, `model::{Target, Axes, Frame, Constraint,
+  Direction, Load, LoadCase, ContactKind, ContactPair}` (with `target()`/`target_mut()`,
+  `Load::needs_target`, `Target::unresolved`), `solve::{SolverChoice, SolverSettings,
+  SolveStats}`, `results::{SafetyCriterion, Reaction}`, `thermal::{ThermalBc, ThermalCase}`.
+  FEM-13 keeps `LoadCase::constraint_key`, `resolve_load_case`, `target_triangles`, the
+  proptest round trips and everything behavioural; `MeshSettings::cache_key` stays FEM-14.
+  `amg-fem` gained `serde` and `thiserror` (workspace deps, no new third-party crate).
+- **Decisions.**
+  - `FemDiagnostic` gained `code: String` (stable name) so the pre-check table test, the UI
+    icons (FEM-18) and scripts match on codes, not messages.
+  - `Study::materials` is a `BTreeMap<BodyId, MaterialId>` serialized as an array of
+    `[body, material]` pairs (JSON object keys must be strings; duplicates → `Decode`).
+  - Inputs hash (note §9.6): canonical study JSON minus `name`, BC names and `results`, then per
+    study body (ascending) id, `Evaluated::body_key` (or a "missing" tag), every instance world
+    transform (`-0.0` normalised), material `content_hash` (or "none"). Load-case names stay in
+    the hash because they are copied into `CaseSummary`. Body props that are not analysis
+    inputs (name, opacity) don't count; visibility counts only for `bodies: []` studies,
+    through `study_bodies`.
+  - Pre-check rules: constraints needed for Static/ThermalStress/Buckling/NonlinearStatic
+    (Modal allows free-free); loads needed for Static/Buckling/NonlinearStatic; a body is
+    "held" if an active constraint targets it or a manual contact chains it to a held body; an
+    unheld body is an Error, or a Warning when automatic contacts are on, the study has more
+    than one body and some body is held (FEM-16 decides with geometry). Suppressed items are
+    ignored. Geometric checks (refs that no longer resolve, pins on non-cylinders) stay in
+    FEM-03/FEM-15 (`FeModel::validate`).
+  - `StudyStatus::Invalid` comes only from `status_of` on a record that fails to decode;
+    `Study::status` itself returns NotSolved/Solved/OutOfDate.
+- **S01 (lane E code, additive; recorded in S01 Interface changes 2026-12-03):**
+  `ExtRegistration` + `ext_registration`/`ext_registrations`, `Design::exts_of_kind`,
+  `Evaluated::body_key`/`set_body_key` (the recompute pass already tracked producer keys; it now
+  copies them into `Evaluated`). Migration of extension records on load is not done.
+- **Tests** (`crates/amg-features/tests/sim_study.rs`, fixtures in `tests/sim_fixtures/`):
+  Done-when 1 record round trip (2 load cases, 5 BCs, PETG override) + v1 wire-format fixture
+  (`AMG_BLESS=1` rewrites it) + `.amg` save→load→save with identical `design.json`; 2 `SetExt`
+  undo/redo/delete to equal records, keys never reused; 3 upstream parameter (a `test.param_box`
+  read by a `test.counter` that modifies its body), material reassignment, study override and
+  material value edit, 10 kinds of BC/setting edits → `OutOfDate`, study/BC rename, body
+  name/opacity and an unchanged recompute → still `Solved`, reverting the parameter → `Solved`;
+  4 pre-check table (20 rows incl. no bodies, unassigned material, unconstrained body with and
+  without auto contacts, empty target) plus named-target checks; 5 v2 fixture → `TooNew`, 16
+  garbled data fixtures, version 0 and wrong kind → `Decode`, undecodable records listed as
+  `Invalid`; registration lookup. Cost on a 1 500-BC study (dev build): `inputs_hash` 2.2 ms,
+  `precheck` 0.12 ms, record round trip 12.5 ms, so status and pre-check can run on the UI
+  thread (asserted < 100 ms).
+- **Leftovers.** S01: extension-record migration on load; `BlobSource`/pending blobs (FEM-17).
+  FEM-05/FEM-18 show `status`/`precheck`; FEM-13 resolves `SimRef`s.
+
 ## Interface changes
-None yet (spec not implemented). Requests this spec makes of other specs are listed under
-Interfaces → "Needed from other specs".
+Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs".
+### 2026-12-03: FEM-01 (lane F; additive)
+- `amg-fem` now holds the serialized data types of studies (see the FEM-01 log entry); later
+  WPs add behaviour without changing their serde shapes (a change needs a `fem.study` version
+  bump and a `migrate_study` step). `FemDiagnostic` has a `code` field.
+- Lane E code touched (additive, recorded in S01 Interface changes 2026-12-03):
+  `amg_doc::{ExtRegistration, ext_registration, ext_registrations}`,
+  `Design::exts_of_kind`, `Evaluated::{body_key, set_body_key}`.
 ### 2026-11-08: from the S14 refinement (same lane, additive)
 - The FEM-05 constraint and load dialogs take a `&mut LoadCaseDef` and a target filter, so
   `amg-ui::generative` (GEN-13) reuses them with "preserve bodies only".
