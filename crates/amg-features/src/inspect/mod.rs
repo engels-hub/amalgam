@@ -1,5 +1,5 @@
 //! Inspection math (S05 §2–§6, lane A): measurement, section caps, mass properties and
-//! interference; later analysis fields.
+//! interference; analysis fields.
 //!
 //! Plain functions over `amg-core` / `amg-mesh` types, with no `amg-doc` types except in
 //! [`doc`], so they are testable without a document (S05 §1). Conventions and tolerances are in
@@ -17,9 +17,12 @@
 //!   (INS-10) maps a selection to placed body instances and their component / occurrence totals.
 //! - [`interfere`] (INS-04): touching and interfering pairs of placed mesh and solid bodies,
 //!   with the shared volume.
+//! - [`fields`] (INS-05): per-vertex analysis fields for the RND-08 overlays: draft angle,
+//!   accessibility from a direction, discrete curvature (mean, Gaussian, principal).
 
 mod cache;
 pub mod doc;
+pub mod fields;
 pub mod interfere;
 pub mod measure;
 pub mod props;

@@ -1145,7 +1145,9 @@ pub fn rename(cx: &mut AppCx<'_>, key: ExtKey, name: &str) {
 
 // ---- browser ------------------------------------------------------------------------------------
 
-/// The "Analysis" folder at the browser root: one row per section analysis with its eye.
+/// The "Analysis" folder at the browser root: one row per section analysis with its eye, then
+/// one per surface analysis of the [`FieldLayer`](super::analysis::FieldLayer) (INS-05; view
+/// state, so its changes rebuild the tree through `AppCx::invalidate_browser`).
 #[derive(Debug)]
 struct AnalysisNodes;
 
@@ -1162,7 +1164,7 @@ impl BrowserProvider for AnalysisNodes {
         if *anchor != BrowserAnchor::Root {
             return;
         }
-        let rows: Vec<BrowserNode> = analyses(env.design)
+        let mut rows: Vec<BrowserNode> = analyses(env.design)
             .into_iter()
             .map(|(k, r)| match r {
                 Ok(a) => BrowserNode::new(row_key(&k), a.name)
@@ -1173,6 +1175,14 @@ impl BrowserProvider for AnalysisNodes {
                     .badge(Some(amg_core::Severity::Error)),
             })
             .collect();
+        if let Some(l) = env.doc_layer::<super::analysis::FieldLayer>() {
+            rows.extend(l.analyses().iter().map(|(id, a)| {
+                BrowserNode::new(super::analysis::row_key(*id), a.name.clone())
+                    .icon(a.kind.icon())
+                    .visible(a.visible)
+                    .renamable()
+            }));
+        }
         if rows.is_empty() {
             return;
         }
@@ -1186,22 +1196,48 @@ impl BrowserProvider for AnalysisNodes {
     fn set_visible(&self, node: &NodeKey, visible: bool, cx: &mut AppCx<'_>) {
         if let Some(k) = key_of_row(node) {
             set_visible(cx, k, visible);
+        } else if let Some(id) = super::analysis::id_of_row(node) {
+            super::analysis::set_visible(cx, id, visible);
         }
     }
 
     fn rename(&self, node: &NodeKey, name: &str, cx: &mut AppCx<'_>) {
         if let Some(k) = key_of_row(node) {
             rename(cx, k, name);
+        } else if let Some(id) = super::analysis::id_of_row(node) {
+            super::analysis::rename(cx, id, name);
         }
     }
 
     fn double_click(&self, node: &NodeKey, cx: &mut AppCx<'_>) {
         if let Some(k) = key_of_row(node) {
             edit(cx, k);
+        } else if let Some(id) = super::analysis::id_of_row(node) {
+            super::analysis::edit(cx, id);
         }
     }
 
     fn context_menu(&self, node: &NodeKey, ui: &mut egui::Ui, cx: &mut AppCx<'_>) {
+        if let Some(id) = super::analysis::id_of_row(node) {
+            let kind = cx
+                .doc_layer::<super::analysis::FieldLayer>()
+                .and_then(|l| l.get(id).map(|a| a.kind));
+            if let Some(kind) = kind
+                && ui.button(format!("Edit {}", kind.title())).clicked()
+            {
+                super::analysis::edit(cx, id);
+                ui.close();
+            }
+            if ui.button("Show legend").clicked() {
+                cx.open_panel(super::analysis::LEGEND_PANEL);
+                ui.close();
+            }
+            if ui.button("Delete").clicked() {
+                super::analysis::delete(cx, id);
+                ui.close();
+            }
+            return;
+        }
         let Some(k) = key_of_row(node) else {
             return;
         };

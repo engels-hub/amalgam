@@ -69,6 +69,11 @@ harness = false
 name = "inspect_props"
 harness = false
 
+# INS-05: draft / curvature fields of 1 M vertices < 200 ms, accessibility < 1 s.
+[[bench]]
+name = "inspect_fields"
+harness = false
+
 # INS-04: 50 bodies × 100 k triangles < 2 s (volumes need `--features manifold`).
 [[bench]]
 name = "inspect_interference"

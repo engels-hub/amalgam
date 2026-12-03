@@ -433,6 +433,7 @@ struct LayerResults {
     body_views: Option<std::sync::Arc<crate::scene::BodyViews>>,
     body_tints: Option<std::sync::Arc<crate::scene::BodyTints>>,
     body_fields: Option<std::sync::Arc<crate::scene::BodyFields>>,
+    body_shadings: Option<std::sync::Arc<crate::scene::BodyShadings>>,
     construction_picks: Vec<crate::scene::ConstructionPick>,
     origin_picks: Vec<crate::scene::OriginPick>,
     background: amg_render::OverlayList,
@@ -463,6 +464,7 @@ fn run_doc_layers(
                 active_tool,
                 body_tints: &mut r.body_tints,
                 body_fields: &mut r.body_fields,
+                body_shadings: &mut r.body_shadings,
                 scene,
                 construction_picks: &mut r.construction_picks,
                 origin_picks: &mut r.origin_picks,
@@ -684,6 +686,7 @@ impl AmalgamApp {
                 body_views,
                 body_tints,
                 body_fields,
+                body_shadings,
                 construction_picks,
                 origin_picks,
                 background,
@@ -711,6 +714,15 @@ impl AmalgamApp {
             };
             if !same_fields {
                 app.scene.set_body_fields(body_fields);
+            }
+            // Per-body shading (INS-05): compared the same way.
+            let same_shadings = match (&body_shadings, app.scene.body_shadings()) {
+                (None, None) => true,
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b) || a == b,
+                _ => false,
+            };
+            if !same_shadings {
+                app.scene.set_body_shadings(body_shadings);
             }
             if sections.style != ts.sections.style {
                 app.scene.set_section_style(&sections.style);

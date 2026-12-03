@@ -206,6 +206,12 @@ pub struct BodyField {
 /// [`BodyView::shading`] wins over it.
 pub type BodyFields = BTreeMap<BodyId, BodyField>;
 
+/// Per-body RND-08 shading of committed bodies (additive, INS-05: the live draft analysis).
+/// Listed bodies are drawn with their `Shading` on every instance; other bodies are untouched
+/// (unlike [`BodyViews`], nothing is hidden). A [`BodyView::shading`] wins over it, and it wins
+/// over a [`BodyFields`] overlay.
+pub type BodyShadings = BTreeMap<BodyId, amg_render::Shading>;
+
 /// Per-body base colours (linear RGB) that replace the material colour while set, keeping the
 /// body's opacity (additive, INS-10: "Display component colours"). Bodies not listed keep
 /// their material; a [`BodyView::tint`] wins over it.
@@ -600,6 +606,8 @@ struct Entry {
     tint: Option<[f32; 3]>,
     /// Scalar-field overlay from [`BodyFields`] (MESH-11): slot, binding, value count.
     field: Option<(FieldSlot, amg_render::FieldBinding, u32)>,
+    /// Shading from [`BodyShadings`] (INS-05).
+    shading: Option<amg_render::Shading>,
 }
 
 impl std::fmt::Debug for Entry {
@@ -648,6 +656,8 @@ struct Core {
     tints: Option<Arc<BodyTints>>,
     /// Per-body field overlays of committed bodies (MESH-11).
     fields: Option<Arc<BodyFields>>,
+    /// Per-body shading of committed bodies (INS-05).
+    shadings: Option<Arc<BodyShadings>>,
     /// Fields in the backend, by upload id.
     live_fields: BTreeMap<u64, FieldSlot>,
     next_field: u64,
@@ -766,6 +776,10 @@ impl Core {
             Set::Model => self.field_of(id),
             Set::Preview => None,
         };
+        e.shading = match set {
+            Set::Model => self.shadings.as_ref().and_then(|s| s.get(&id).cloned()),
+            Set::Preview => None,
+        };
         for path in src.placements.paths_of(e.component) {
             let Some(world) = src.placements.world(&path) else {
                 continue;
@@ -854,6 +868,7 @@ impl Core {
         let shading = match set {
             Set::Model => match (&e.view_shading, &e.field) {
                 (Some(s), _) => s.clone(),
+                (None, _) if e.shading.is_some() => e.shading.clone().unwrap_or_default(),
                 // The field shows only on the mesh it was computed for (same vertex count).
                 (None, Some((slot, binding, len)))
                     if e.mesh
@@ -1050,6 +1065,7 @@ impl SceneAdapter {
                 views: None,
                 tints: None,
                 fields: None,
+                shadings: None,
                 live_fields: BTreeMap::new(),
                 next_field: 0,
                 live_images: BTreeMap::new(),
@@ -1424,6 +1440,22 @@ impl SceneAdapter {
     /// The per-body base colours in force (INS-10).
     pub fn body_tints(&self) -> Option<&Arc<BodyTints>> {
         self.core.tints.as_ref()
+    }
+
+    /// Sets or clears the per-body shading of committed bodies (additive, INS-05; see
+    /// [`BodyShadings`]). Only instances whose description changes are rewritten (no upload).
+    pub fn set_body_shadings(&mut self, shadings: Option<Arc<BodyShadings>>) {
+        self.core.shadings = shadings;
+        for (id, e) in &mut self.bodies {
+            e.shading = self.core.shadings.as_ref().and_then(|s| s.get(id).cloned());
+            self.core.send_instances(Set::Model, e);
+        }
+        self.flush();
+    }
+
+    /// The per-body shading in force (INS-05).
+    pub fn body_shadings(&self) -> Option<&Arc<BodyShadings>> {
+        self.core.shadings.as_ref()
     }
 
     /// Sets or clears the per-body scalar-field overlays of committed bodies (additive,
@@ -2072,6 +2104,7 @@ fn reconcile(
                 view_shading: None,
                 tint: None,
                 field: None,
+                shading: None,
             };
             core.spawn(set, id, &mut e, jobs);
             core.sync_instances(set, id, &mut e, src);

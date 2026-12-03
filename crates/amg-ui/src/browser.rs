@@ -852,11 +852,19 @@ impl crate::app::AmalgamApp {
     pub fn browser_ui(&mut self, ui: &mut egui::Ui) {
         let _span = tracing::debug_span!("amg_ui.browser").entered();
         let active = self.active;
-        let mut state = std::mem::take(&mut self.docs[active].browser);
+        // The placeholder left in the document while the tree draws starts clean, so an
+        // `AppCx::invalidate_browser` from a provider action (view-state rows, INS-05) is
+        // carried over to the real state.
+        let placeholder = BrowserState {
+            dirty: false,
+            ..BrowserState::default()
+        };
+        let mut state = std::mem::replace(&mut self.docs[active].browser, placeholder);
         let actions = self.with_cx(|cx| state.show(ui, cx));
         for a in actions {
             self.apply_browser_action(&mut state, a);
         }
+        state.dirty |= self.docs[active].browser.dirty;
         self.docs[active].browser = state;
     }
 

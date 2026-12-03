@@ -298,6 +298,14 @@ impl AppCx<'_> {
         self.request_repaint();
     }
 
+    /// Marks the document's browser tree stale, so providers whose rows depend on view state
+    /// (not on document events) are rebuilt on the next draw (additive, INS-05: transient
+    /// analyses in the "Analysis" folder).
+    pub fn invalidate_browser(&mut self) {
+        self.doc.browser.invalidate();
+        self.request_repaint();
+    }
+
     /// The document's selection.
     pub fn selection(&self) -> &Selection {
         &self.doc.selection

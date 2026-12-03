@@ -4043,3 +4043,27 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
   for Inspect ▸ Interference (`inspect.interference`). No other framework change: the dialog
   uses `DialogFrame`, `SelectionField`, `widgets::toggle`, `busy::spinner`, the `Tool::overlay`
   hook and `AppCx::apply_document`.
+
+### 2026-12-03: from INS-05 (lane A; `amg-ui` framework, additive)
+- **Per-body shading:** `scene::BodyShadings` (`BTreeMap<BodyId, amg_render::Shading>`),
+  `SceneAdapter::set_body_shadings(Option<Arc<BodyShadings>>)` / `body_shadings()`, and
+  `LayerOut::body_shadings` (document layers; the last layer that sets it wins, layers merge
+  by hand). Listed bodies are drawn with that shading (e.g. RND-08 `Analysis::Draft` per body);
+  nothing is hidden. Precedence on an instance: a `BodyView` shading, then `BodyShadings`, then
+  `BodyFields`, then the material. `tool.rs` hands it to the scene like `body_fields` (only when
+  it changed, by `Arc` identity or value).
+- **`AppCx::invalidate_browser()`**: rebuilds the browser tree on the next draw, for providers
+  whose rows come from view state rather than document events (the INS-05 surface analyses).
+  `browser_ui` now carries an invalidation made while a provider action runs (eye, rename,
+  double-click, context menu) over to the document's browser state; before, it was lost on the
+  placeholder left in place during the draw. No other behaviour change.
+- Three UI-24 pictograms in `icons::cmd::INSPECT_SET`: `INSPECT_DRAFT`, `INSPECT_CURVATURE`,
+  `INSPECT_ACCESSIBILITY` (`assets/icons/cmd/inspect-{draft,curvature,accessibility}.svg`,
+  generator lines in `gen_cmd_icons.py`; only these three files were written).
+- **Finding for lane D (not changed):** a test process that exits while an OCCT job is still
+  running (seen: INS-03 "Mass properties" at the end of `busy_audit.rs` with
+  `--features testing,occt`) crashes after the test passed (0xC0000005 at teardown; nextest
+  reports ABORT). Draining `app.jobs()` before the harness is dropped avoided it every time. A
+  `JobSystem`/`AppHarness` drop that cancels and joins running jobs (or a drain at the end of
+  `busy_audit`) would remove the hazard; the app's own quit path may have the same exposure.
+
