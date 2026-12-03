@@ -13,8 +13,12 @@
 //!   "Analysis" folder and the Section Statistics panel ([`SECTION_STATS_CMD`]).
 //! - [`overlay`]: the RND-07 overlay (witness line, Δ, angle arc, circles), drawn through the
 //!   additive `Tool::overlay` hook.
+//! - [`INTERFERENCE_CMD`] ("Interference") starts [`interference::InterferenceTool`] (INS-04):
+//!   interfering and touching pairs of the picked bodies and components, their shared volume,
+//!   highlighting and "Create bodies".
 
 pub mod colors;
+pub mod interference;
 pub mod measure;
 pub mod overlay;
 pub mod props;
@@ -28,6 +32,7 @@ use crate::module::{GroupId, Registrar, UiModule};
 use crate::tool::{Tool, ToolInit};
 
 pub use colors::{COMPONENT_COLORS_CMD, COMPONENT_COLORS_FLAG};
+pub use interference::{INTERFERENCE_CMD, INTERFERENCE_JOB, InterferenceTool};
 pub use measure::{MEASURE_JOB, MeasureSnapshot, MeasureTool, measure_snapshot};
 pub use props::{PROPERTIES_CMD, PROPERTIES_JOB, PROPERTIES_PANEL};
 pub use section::{
@@ -49,6 +54,10 @@ fn start_measure(init: &ToolInit<'_>) -> Box<dyn Tool> {
 
 fn start_section(init: &ToolInit<'_>) -> Box<dyn Tool> {
     Box::new(SectionTool::new(init))
+}
+
+fn start_interference(init: &ToolInit<'_>) -> Box<dyn Tool> {
+    Box::new(InterferenceTool::new(init))
 }
 
 /// Registers the module's commands.
@@ -169,6 +178,38 @@ pub fn register(r: &mut Registrar<'_>) {
             group: GroupId("design.inspect.inspect"),
             pinned: false,
             order: 6,
+        }),
+    );
+    r.command(
+        CommandDef::new(
+            INTERFERENCE_CMD.0,
+            "Interference",
+            CmdAction::StartTool(start_interference),
+        )
+        .with_icon(crate::icons::cmd::INSPECT_INTERFERENCE)
+        .with_tooltip(
+            "Find bodies and components that overlap or touch, with the shared volume;              highlight them and create bodies from the interference",
+        )
+        .with_keywords(&[
+            "inspect",
+            "interference",
+            "collision",
+            "clash",
+            "overlap",
+            "intersect",
+            "touching",
+            "coincident",
+        ])
+        .with_enabler(Enabler::When(interference::enabled))
+        .placed(Placement::Toolbar {
+            group: GroupId("design.inspect.inspect"),
+            pinned: true,
+            order: 7,
+        })
+        .placed(Placement::Toolbar {
+            group: GroupId("design.solid.inspect"),
+            pinned: false,
+            order: 7,
         }),
     );
     props::register(r);

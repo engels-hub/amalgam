@@ -517,14 +517,33 @@ pub mod interfere {
     use super::*;
     #[derive(Clone)]
     pub enum InterferenceBody { Mesh(MeshBody, Transform), Brep(amg_brep::Shape, Transform) }
+    impl InterferenceBody { pub fn world_bounds(&self) -> Aabb3; }                    // INS-04
     #[derive(Clone, Copy, Debug, PartialEq)]
-    pub struct InterferenceOpts { pub include_coincident: bool, pub touch_volume: f64 /* mm³, 1e-6 */, pub compute_volume: bool }
+    pub struct InterferenceOpts {
+        pub include_coincident: bool, pub touch_volume: f64 /* mm³, 1e-6 */, pub compute_volume: bool,
+        pub tolerance: f64 /* mm, 1e-6: contact distance */, pub keep_regions: bool /* true */, // INS-04
+    }
     #[derive(Clone, Debug, PartialEq)]
     pub enum Contact { Touching, Interfering { volume: Option<Volume>, exactness: measure::Exactness } }
+    impl Contact { pub fn is_interfering(&self) -> bool; pub fn volume(&self) -> Option<f64>; }
     #[derive(Clone, Debug, PartialEq)]
-    pub struct InterferencePair { pub a: usize, pub b: usize, pub contact: Contact }
-    /// Sorted by (a, b). Pairs with no contact are omitted.
+    pub struct InterferencePair {
+        pub a: usize, pub b: usize, pub contact: Contact,
+        // INS-04 additions:
+        pub at: Option<Point3>,                       // label / marker point, world
+        pub region: Option<Arc<IndexedMesh>>,         // shared volume (world) when computed
+        pub no_volume: Option<String>,                // why an interfering pair has no volume
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct FailedPair { pub a: usize, pub b: usize, pub error: String }          // INS-04
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct InterferenceReport { pub pairs: Vec<InterferencePair>, pub failed: Vec<FailedPair>, pub candidates: usize, pub total_pairs: usize }
+    /// Sorted by (a, b). Pairs with no contact are omitted. Fails on the first pair that fails.
     pub fn interference(bodies: &[InterferenceBody], opts: &InterferenceOpts, ctx: &JobCtx) -> Result<Vec<InterferencePair>, InspectError>;
+    /// INS-04: as `interference`, failed pairs listed instead of failing; Err only when cancelled.
+    pub fn interference_report(bodies: &[InterferenceBody], opts: &InterferenceOpts, ctx: &JobCtx) -> Result<InterferenceReport, InspectError>;
+    /// INS-04: sweep-and-prune over world boxes grown by `tol`; sorted (i < j).
+    pub fn broad_phase(boxes: &[Aabb3], tol: f64) -> Vec<(usize, usize)>;
 }
 
 // ─────────── document glue (INS-09) ───────────
@@ -794,7 +813,7 @@ pub mod display {
 | INS-07 | Measure on B-rep, construction, origin and sketch entities: `Operand::Ref`/`Operand::Brep`, exact B-rep distance/length/area via S02, analytic radius/angle via `RefGeom`, mixed mesh–B-rep via tessellation (`Exactness::Tessellated`), tool filters extended | INS-01, INS-08, CON-03, BREP-08, BREP-09 | P0 | Done | On analytic solids: box edge length, face area, distance between parallel faces within 1e-9; cylinder face radius exact; circular edge diameter exact; angle between two planar faces at 30° ± 1e-12 rad. Distance from a sphere (r = 10, centre 25 mm away) to a plane: 15 ± 1e-7. Distance between a construction plane and a vertex is exact. A mesh–solid distance is marked "≈" and lies within the tessellation deflection of the exact value. |
 | INS-10 | Properties on solids + assemblies: B-rep `mass_props` (S02), per-component/occurrence totals with transforms, mixed selections, "Display component colours" | INS-03, BREP-09, ASM-01, RND-03 | P0 | Done (solid colours visible after UI-22; GPU colour check pending owner) | Box, cylinder and sphere solids: volume, CoM and inertia within 1e-9 relative of analytic. The same part as a mesh (fine tessellation) agrees within the tessellation error bound. A two-occurrence assembly total equals the sum with the parallel-axis rule within 1e-9 relative. The component-colour toggle colours each component distinctly and restores the appearances. |
 | INS-11 | Section analysis on solids + reference bases: caps from B-rep tessellation, `SectionBase::Ref` (construction planes, planar B-rep faces) with fallback warning, plane drag manipulator (UI-06) | INS-09, CON-03, BREP-08, UI-06 | P0 | Done | The INS-02 watertight test passes on tessellations of 20 solid test parts. A section based on a construction plane follows a parameter edit of that plane. A deleted base face keeps the last plane and shows a warning. Dragging the manipulator updates the offset field both ways. |
-| INS-04 | Interference: `interfere::interference` (broad phase, mesh BVH pair test, Manifold intersection volume, B-rep common volume, mixed via tessellation), dialog with pair table, highlight, include-coincident option, "Create bodies" via Combine features | INS-01, INS-08, MESH-05, BREP-04, BREP-09, ASM-01 | P1 | Todo | Two cubes overlapping by 2 mm: volume 2·10·10 = 200 ± 1e-6 mm³ (mesh and solid paths). Face-touching cubes → `Touching` (or omitted unless include-coincident). Disjoint → omitted. A 20-body random scene matches the brute-force pair list. "Create bodies" is one undo step. 50 bodies × 100 k tris < 2 s. |
+| INS-04 | Interference: `interfere::interference` (broad phase, mesh BVH pair test, Manifold intersection volume, B-rep common volume, mixed via tessellation), dialog with pair table, highlight, include-coincident option, "Create bodies" via Combine features | INS-01, INS-08, MESH-05, BREP-04, BREP-09, ASM-01 | P1 | Review | Two cubes overlapping by 2 mm: volume 2·10·10 = 200 ± 1e-6 mm³ (mesh and solid paths). Face-touching cubes → `Touching` (or omitted unless include-coincident). Disjoint → omitted. A 20-body random scene matches the brute-force pair list. "Create bodies" is one undo step. 50 bodies × 100 k tris < 2 s. |
 | INS-05 | Mesh analysis fields + overlays: draft (pull direction, ±θ), accessibility (direction), discrete curvature (mean/Gaussian/min/max), legends, Analysis-folder entries | INS-08, MESH-03, RND-08 | P1 | Todo | Draft on a cylinder wall along its axis = 0 ± 1e-9 rad, and a 5° tapered frustum = 5° ± 0.01° away from edges. Accessibility from +Z of a box with a blind pocket: pocket floor accessible, undercut slot faces not, matching ray-cast ground truth exactly. Curvature on icosphere r = 10 (level 6): mean 0.1 ± 2 %, Gaussian 0.01 ± 3 %; plane 0 ± 1e-9. 1 M-vertex field < 200 ms (curvature), accessibility 1 M < 1 s. |
 | INS-06 | B-rep curvature: exact curvature map at tessellation vertices, curvature comb on edges and sketch curves (RND-07 polylines, auto scale), minimum radius analysis with threshold | INS-05, INS-07, BREP-09 | P1 | Todo | Torus R = 10, r = 2: min radius 2 ± 1e-6, curvature map k1 = 1/2 ± 1e-9. Fillet r = 1 on a box is flagged with threshold 1.5 mm. Comb on a circle r = 5 has constant tooth length within 1e-9 relative. Comb on a B-spline matches finite-difference curvature within 1e-6. |
 | INS-12 | Zebra stripes (RND-08) and B-rep isocurves (S02 `iso_curves`) as overlays, with stripe direction / density controls | INS-05, BREP-08, RND-08 | P1 | Todo | Zebra toggles per body with controls applied; a G1 vs G2 blend test pair shows the expected stripe kink (screenshot test via RND-09). Isocurves of a cylinder face give n_u straight lines and n_v circles within the tessellation deflection. |
@@ -2009,6 +2028,90 @@ clean; the shell snapshots are unchanged).
   points apart (CON-04 leftover): with a plane shown, a line input still gets the axis first only
   because of the CPU ordering.
 
+### 2026-12-03 - INS-04 interference (lane A)
+
+*Landed:*
+- `amg_features::inspect::interfere` (`mod.rs`, `mesh.rs`, `solid.rs`):
+  - **Broad phase:** sweep-and-prune on x over the world boxes grown by `tolerance`
+    (`broad_phase`, public, checked against all pairs).
+  - **Mesh narrow phase:** the INS-01 cached BVH (`inspect::cache::derived`) of each mesh, the
+    exact triangle–triangle distance (`measure::prims::tri_tri`) of candidate triangles in the
+    pair's overlap box, in parallel (`par_chunks`, ordered, bit-identical on 1 and 8 threads).
+    Contact within `tolerance` → contact; no contact → containment test (inner box inside the
+    outer one, then the exact winding number of a vertex), giving the inner body's volume.
+  - **Volume (mesh, and mesh with solid):** both meshes are first cropped to the pair's overlap
+    box grown by a margin (`amg_mesh::plane_cut`, capped, up to 6 planes in body space), then
+    intersected by Manifold (MESH-05); a crop that fails falls back to the whole meshes.
+    Volume > `touch_volume` → `Interfering { volume }` with the region mesh, else `Touching`.
+  - **Without a volume** (no Manifold in the build, open meshes, `compute_volume: false`, boolean
+    failure) the pair is still classified: a crossing edge, or an inner point of a touching face
+    strictly inside the other closed body (≤ 64 samples), makes it `Interfering { volume: None }`
+    with `no_volume` saying why.
+  - **Solid–solid:** S02 `interference` (Common) + `mass_props` → `Exact` volume, region from the
+    display tessellation; no common solid → `distance ≤ tolerance` → `Touching`. Kernel calls are
+    serialized (one OCCT kernel per process, a mutex).
+  - **Mixed:** the solid is tessellated once per run at `(1e-4 · diag).clamp(1e-7, 0.01)` mm and
+    the result is `Tessellated { deflection }`.
+  - `interference_report` lists failed pairs instead of failing (the dialog shows them);
+    progress 10 % for the preparation, then per pair; cancellable throughout.
+- `amg_ui::inspect::interference` — **Interference** (`inspect.interference`, INSPECT ▸ Inspect
+  and SOLID ▸ Inspect, own pictogram `cmd-inspect-interference`): objects field (bodies and
+  components; empty = the whole design, using `selected_instances`, so occurrence placements
+  apply), **Include coincident faces**, the check as the `Interference` job (re-run and
+  superseded on every input change; spinner, progress bar, "Cancel check"), a summary, failed
+  and skipped bodies, a striped table (#, Body A, Body B, Volume / "Touching", Create), volume
+  tooltips (tessellation deflection, or why there is no volume), row click highlights the pair
+  (red shared volume always on top, the other pairs dimmer, label with the volume, both bodies'
+  bounds; touching pairs as orange markers), "Create bodies" check per row plus an "all" check.
+  OK with checked rows: `AppCx::apply_document("Interference: create bodies", …)` — one
+  transaction, one undo entry — adding per pair `mesh.combine` (intersect, keep tools, new body;
+  the mesh is the target) or, for two solids, a `solid.move` copy (identity) of A and a
+  `solid.combine` intersect of the copy with B (keep tools).
+
+*Done-when evidence* (16-core dev box; `--features occt,manifold` unless noted):
+- Two cubes overlapping by 2 mm → 200 ± 1e-6 mm³: mesh path (identity and two skew placements)
+  max error 2.6e-13, solid path (identity, skew) 1.1e-13, mixed mesh + solid 200 ± 1e-6
+  (`Tessellated`); also the dialog shows "200 mm³" for meshes and solids (kittests).
+  `inspect_interference.rs::{mesh_cubes_overlapping_by_2_mm_share_200_mm3, solid::*}`.
+- Face-touching cubes → `Touching` with include-coincident, omitted without (meshes: face, edge
+  and corner contact, identity and rotated; solids and mesh + solid: face contact). Disjoint →
+  omitted (all paths).
+- 20-body random scene (16 random boxes / geodesic spheres + a face-touching and an
+  edge-touching neighbour + a sphere nested in a box) matches the brute-force pair list (all
+  triangle pairs, exact winding containment, convex-clipping volume oracle within 1e-6 relative)
+  for seeds 1, 2, 3, 20261203: 8 touching, 29 interfering, 723 disjoint pairs in total.
+- "Create bodies" is one undo step: kittest `the_dialog_lists_highlights_and_creates_bodies_in_one_undo_step`
+  (mesh: +1 timeline node, new body 200 mm³, originals unchanged, one undo restores) and
+  `solid::solid_pair_volume_and_create_bodies` (+2 nodes, new solid 200 mm³, one undo).
+- 50 bodies × 100 k tris < 2 s: `cargo bench -p amg-features --features manifold --bench
+  inspect_interference` (release): 50 geodesic spheres of 100 820 triangles, each its own mesh;
+  `assembly` (45 interfering pairs with volumes) **147 ms**, `dense` (157 candidates, 85
+  interfering with volumes) **195 ms**; cold first call including every BVH build 575 / 735 ms;
+  classification without volumes 84 / 139 ms. Before the crop, whole-mesh Manifold
+  intersections took 1.9 / 3.3 s (dev profile).
+- Goldens: `tests/golden/inspect/interference_{cubes_2mm,sphere_box_cap}.toml` (the region meshes).
+- Busy feedback: the whole check (> 100 ms on large scenes) is one `amg-jobs` job with progress,
+  cancel and a spinner + progress bar in the dialog; "Create bodies" runs through the normal
+  recompute.
+
+*Deviations:*
+- Additive API beyond the sketch (see Interfaces): `InterferenceOpts::{tolerance, keep_regions}`,
+  `InterferencePair::{at, region, no_volume}`, `InterferenceReport`, `FailedPair`,
+  `interference_report`, `broad_phase`, `InterferenceBody::world_bounds`.
+- Mesh–mesh volume needs closed meshes on both sides; with an open mesh the pair is reported
+  without a volume (reason in `no_volume`) rather than guessed.
+- "Create bodies" for two solids is a `solid.move` copy + `solid.combine` intersect (S04 Combine
+  has no "new body" output), i.e. two timeline nodes in the one undo step. Rows whose bodies are
+  in different components or occurrences can't be created (the row says why): a feature works
+  in one component's space.
+- A solid without B-rep geometry in the build (no OCCT) is listed as "not checked".
+
+*Leftovers:*
+- Mesh–solid "Create bodies" tessellates the solid in `mesh.combine` (the existing MESH-27
+  behaviour); no exact B-rep body from a mixed pair.
+- Bodies in different components can't become a body (would need an assembly-context feature).
+- No "isolate pair" view mode (Fusion dims everything else); the highlight is overlay-only.
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -2121,3 +2224,12 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
 - S06 joint origins (`amg_features::assembly::origin_frame`) call `resolve_input` for sketch,
   construction and origin references only; B-rep snaps read `amg_brep` directly (they need face
   centroids, axial extents and face parameters).
+
+### 2026-12-03 - INS-04 (lane A) - additive
+- `amg_features::inspect::interfere`: the additions listed in the Interfaces sketch (`tolerance`,
+  `keep_regions`, `at`, `region`, `no_volume`, `InterferenceReport`, `FailedPair`,
+  `interference_report`, `broad_phase`, `world_bounds`). Nothing else in `amg-features` changed.
+- Uses, unchanged: `mesh.combine` (MESH-27), `solid.move` copy and `solid.combine` (S04),
+  `amg_mesh::{boolean, plane_cut}`, S02 `interference` / `distance` / `mass_props`.
+- `amg-ui` framework: one row in `icons::cmd::INSPECT_SET` (`inspect-interference`, S11 UI-24
+  table) with its SVG and generator line; recorded under S11 Interface changes.

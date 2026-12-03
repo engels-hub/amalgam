@@ -204,6 +204,8 @@ icon("inspect-section", box(3, 9, 12, 12, 5),
      poly([(9, 9), (14, 4), (14, 16), (9, 21)], RES), line(9, 9, 9, 21), P("M20 2v15", DASH))
 icon("inspect-section-stats", poly([(3, 4), (11, 4), (11, 12), (3, 12)], RES),
      P("M13 21H3"), P("M5 21v-4M9 21v-6M13 21v-3M17 21V9M21 21v-7"))
+icon("inspect-interference", poly([(3, 8), (14, 8), (14, 19), (3, 19)]),
+     poly([(10, 4), (21, 4), (21, 15), (10, 15)]), poly([(10, 8), (14, 8), (14, 15), (10, 15)], RES))
 icon("inspect-component-colors", box(2, 12, 8, 8, 3, RES, RES, RES), box(11, 12, 8, 8, 3),
      box(7, 4, 6, 5, 2, SOLID))
 

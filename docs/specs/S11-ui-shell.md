@@ -4035,3 +4035,11 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
   before. The response, the change marking and the accessible labels are unchanged.
 - The cell-gallery pictograms are generated SVGs passed as `ChoiceOption::icon_svg` and
   registered by `register_generic` as `opt-implicit.lattice-<field>-<option>`; no change there.
+
+### 2026-12-03: from INS-04 (lane A; `amg-ui` framework, one line, additive)
+- One UI-24 pictogram in `icons::cmd::INSPECT_SET`: `INSPECT_INTERFERENCE`
+  (`assets/icons/cmd/inspect-interference.svg`, two overlapping squares with the shared part
+  filled at 0.35; generator line in `gen_cmd_icons.py`, every other generated icon unchanged)
+  for Inspect ▸ Interference (`inspect.interference`). No other framework change: the dialog
+  uses `DialogFrame`, `SelectionField`, `widgets::toggle`, `busy::spinner`, the `Tool::overlay`
+  hook and `AppCx::apply_document`.

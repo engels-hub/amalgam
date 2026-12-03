@@ -383,7 +383,11 @@ fn path_label(design: &Design, path: &[amg_doc::OccurrenceId]) -> String {
 }
 
 /// `"Body 3.0"`, with the occurrence path for a placed instance.
-fn instance_label(design: &Design, body: BodyId, path: &[amg_doc::OccurrenceId]) -> String {
+pub(crate) fn instance_label(
+    design: &Design,
+    body: BodyId,
+    path: &[amg_doc::OccurrenceId],
+) -> String {
     if path.is_empty() {
         format!("Body {}", body_label(body))
     } else {
