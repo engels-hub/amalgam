@@ -208,7 +208,12 @@ mod tests {
     #[test]
     fn a_job_that_ignores_cancel_is_abandoned_in_time() {
         let (token, canceller) = cancel_later(Duration::from_millis(30));
-        let out = run(&jobs(), "stubborn", &token, |_| {
+        // UI-30: dropping the last JobSystem handle joins its jobs, so keep it alive past the
+        // measurement and don't wait for the stubborn job at the end (the CLI itself leaves
+        // through `process::exit` after an abandon).
+        let js = jobs();
+        js.set_drop_timeout(Duration::ZERO);
+        let out = run(&js, "stubborn", &token, |_| {
             thread::sleep(Duration::from_secs(3));
             Ok(())
         });
