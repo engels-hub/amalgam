@@ -122,6 +122,17 @@ impl DiagConfig {
     }
 }
 
+/// Ends the process with `code` without running C/C++ `atexit` handlers, static destructors or
+/// Rust destructors (UI-30).
+///
+/// For a host whose [`JobSystem::shutdown`](crate::JobSystem::shutdown) timed out: a job still
+/// inside native code (an uncancellable OCCT call) would crash when the C runtime destroys
+/// the kernel's statics under it (0xC0000005 at exit). Flush everything first: drop the
+/// [`DiagGuard`] and any [`NativeCrashGuard`] before calling this.
+pub fn exit_without_teardown(code: u32) -> ! {
+    crate::os::exit_without_teardown(code)
+}
+
 /// The platform default log directory: `%LOCALAPPDATA%\Amalgam\logs` on Windows; elsewhere
 /// `$XDG_STATE_HOME/amalgam/logs`, `$HOME/.local/state/amalgam/logs` or the temp dir.
 pub fn default_log_dir() -> PathBuf {

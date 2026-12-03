@@ -25,6 +25,11 @@ use crate::viewport::{NullViewport, ViewportBackend};
 /// How long [`AppHarness::drive_until_idle`] waits before it panics.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long dropping an [`AppHarness`] waits for its cancelled jobs (UI-30). A test process
+/// that ends while a job is still inside OCCT crashes in the C++ static teardown, so the drop
+/// cancels every job and joins it; uncancellable kernel calls run to their end.
+pub const HARNESS_DROP_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub use crate::pick::CpuPickService;
 
 /// A [`FileDialogBackend`](crate::file::FileDialogBackend) for tests: answers dialogs from a
@@ -148,6 +153,7 @@ impl AppHarnessBuilder {
             notifier: Some(repaint_notifier(&slot)),
         })
         .expect("job system");
+        jobs.set_drop_timeout(HARNESS_DROP_TIMEOUT);
         let app = AmalgamApp::new(AppConfig {
             jobs: Arc::new(jobs),
             repaint: Arc::clone(&slot),
@@ -186,6 +192,26 @@ impl std::fmt::Debug for AppHarness {
 impl Default for AppHarness {
     fn default() -> Self {
         AppHarness::new()
+    }
+}
+
+impl Drop for AppHarness {
+    /// Cancels every job and waits for it (up to [`HARNESS_DROP_TIMEOUT`]) before the app and
+    /// its documents go (UI-30): the test process may end right after the drop.
+    fn drop(&mut self) {
+        let t0 = Instant::now();
+        let report = self.app().jobs().shutdown(HARNESS_DROP_TIMEOUT);
+        if !report.still_running.is_empty() {
+            let labels: Vec<&str> = report
+                .still_running
+                .iter()
+                .map(|j| j.label.as_ref())
+                .collect();
+            eprintln!(
+                "AppHarness drop: jobs still running after {:?}: {labels:?}",
+                t0.elapsed()
+            );
+        }
     }
 }
 

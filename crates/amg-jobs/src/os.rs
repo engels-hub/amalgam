@@ -1,8 +1,10 @@
-//! OS thread priority for the Background pool.
+//! OS thread priority for the Background pool, and ending the process without static
+//! teardown (UI-30).
 //!
 //! On Windows this is a minimal FFI to `kernel32` (`GetCurrentThread`, `SetThreadPriority`,
-//! `GetThreadPriority`), which std already links. Other platforms are a no-op for now
-//! (Amalgam targets Windows x64; see S00 §1).
+//! `GetThreadPriority`, `GetCurrentProcess`, `TerminateProcess`), which std already links.
+//! Other platforms are a no-op or the std fallback for now (Amalgam targets Windows x64; see
+//! S00 §1).
 
 /// Lowers the calling thread's OS priority to below-normal. Returns `false` if the OS refused
 /// or the platform is unsupported; the pool still works, just without the priority hint.
@@ -14,6 +16,12 @@ pub(crate) fn lower_current_thread_priority() -> bool {
 #[cfg(test)]
 pub(crate) fn current_thread_priority() -> Option<i32> {
     imp::current_thread_priority()
+}
+
+/// Ends the process with `code` at once: no C/C++ `atexit` handlers or static destructors and
+/// no Rust destructors run (`TerminateProcess` of the own process on Windows).
+pub(crate) fn exit_without_teardown(code: u32) -> ! {
+    imp::exit_without_teardown(code)
 }
 
 /// Windows `THREAD_PRIORITY_BELOW_NORMAL`.
@@ -40,6 +48,20 @@ mod imp {
         /// Returns `THREAD_PRIORITY_ERROR_RETURN` on failure.
         #[cfg(test)]
         fn GetThreadPriority(thread: *mut c_void) -> i32;
+        /// Returns a pseudo-handle for the calling process; never fails, needs no closing.
+        fn GetCurrentProcess() -> *mut c_void;
+        /// Returns non-zero on success; for the own process it does not return.
+        fn TerminateProcess(process: *mut c_void, exit_code: u32) -> i32;
+    }
+
+    pub(super) fn exit_without_teardown(code: u32) -> ! {
+        // SAFETY: `GetCurrentProcess` takes no arguments and returns an always-valid
+        // pseudo-handle. `TerminateProcess` on it ends every thread of this process; it has no
+        // memory-safety preconditions. It only returns on failure.
+        unsafe {
+            TerminateProcess(GetCurrentProcess(), code);
+        }
+        std::process::exit(i32::try_from(code).unwrap_or(1))
     }
 
     pub(super) fn lower_current_thread_priority() -> bool {
@@ -63,6 +85,10 @@ mod imp {
 mod imp {
     pub(super) fn lower_current_thread_priority() -> bool {
         false
+    }
+
+    pub(super) fn exit_without_teardown(code: u32) -> ! {
+        std::process::exit(i32::try_from(code).unwrap_or(1))
     }
 
     #[cfg(test)]

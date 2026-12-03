@@ -78,6 +78,10 @@ pub struct ShutdownReport {
     pub still_running: Vec<JobInfo>,
 }
 
+/// How long dropping the last [`JobSystem`] handle waits for cancelled jobs, unless
+/// [`JobSystem::set_drop_timeout`] says otherwise.
+pub const DEFAULT_DROP_TIMEOUT: Duration = Duration::from_secs(5);
+
 pub(crate) struct Inner {
     interactive: ThreadPool,
     background: ThreadPool,
@@ -87,6 +91,8 @@ pub(crate) struct Inner {
     registry_cv: Condvar,
     notifier: Option<Notifier>,
     shutting_down: AtomicBool,
+    /// [`JobSystem::set_drop_timeout`], in nanoseconds.
+    drop_timeout_ns: AtomicU64,
 }
 
 impl Inner {
@@ -108,13 +114,105 @@ impl Inner {
     fn unfinished(&self) -> Vec<Arc<JobCore>> {
         self.registry.lock().values().cloned().collect()
     }
+
+    /// Whether the calling thread is one of this system's pool threads.
+    fn on_pool_thread(&self) -> bool {
+        self.interactive.current_thread_index().is_some()
+            || self.background.current_thread_index().is_some()
+    }
+
+    /// Stops new work and cancels every unfinished job. Never blocks.
+    fn begin_shutdown(&self) -> usize {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        let unfinished = self.unfinished();
+        for c in &unfinished {
+            c.cancel();
+        }
+        unfinished.len()
+    }
+
+    /// [`JobSystem::shutdown`].
+    fn shutdown(&self, timeout: Duration) -> ShutdownReport {
+        let cancelled = self.begin_shutdown();
+        let deadline = Instant::now().checked_add(timeout);
+        let mut reg = self.registry.lock();
+        while !reg.is_empty() {
+            match deadline {
+                Some(d) => {
+                    if self.registry_cv.wait_until(&mut reg, d).timed_out() {
+                        break;
+                    }
+                }
+                None => self.registry_cv.wait(&mut reg),
+            }
+        }
+        let cores: Vec<Arc<JobCore>> = reg.values().cloned().collect();
+        drop(reg);
+        let mut still_running: Vec<JobInfo> = cores.iter().map(|c| c.info()).collect();
+        still_running.sort_by_key(|i| i.id);
+        ShutdownReport {
+            cancelled,
+            still_running,
+        }
+    }
+}
+
+/// Held by every [`JobSystem`] handle (not by running jobs): dropping the last handle cancels
+/// and joins the outstanding jobs (UI-30).
+struct Owner(Arc<Inner>);
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        let inner = &self.0;
+        if inner.registry.lock().is_empty() {
+            inner.shutting_down.store(true, Ordering::SeqCst);
+            return;
+        }
+        if inner.on_pool_thread() {
+            // A job dropped the last handle: waiting here would wait for that job itself.
+            let n = inner.begin_shutdown();
+            tracing::debug!(
+                cancelled = n,
+                "job system dropped on a pool thread; not waiting"
+            );
+            return;
+        }
+        let timeout = Duration::from_nanos(inner.drop_timeout_ns.load(Ordering::Relaxed));
+        let t0 = Instant::now();
+        let report = inner.shutdown(timeout);
+        if report.still_running.is_empty() {
+            tracing::debug!(
+                cancelled = report.cancelled,
+                waited_ms = t0.elapsed().as_secs_f64() * 1e3,
+                "job system dropped: jobs cancelled and joined"
+            );
+        } else {
+            let labels: Vec<&str> = report
+                .still_running
+                .iter()
+                .map(|i| i.label.as_ref())
+                .collect();
+            tracing::warn!(
+                ?labels,
+                ?timeout,
+                "job system dropped: jobs still running after the drop timeout"
+            );
+        }
+    }
 }
 
 /// The CPU job system: two rayon pools plus a registry of unfinished jobs.
 /// Cheap to clone (`Arc` inside); `Send + Sync`.
+///
+/// Dropping the last handle (clones count, running jobs' contexts don't) cancels every
+/// unfinished job and waits for them up to [`JobSystem::set_drop_timeout`] (default
+/// [`DEFAULT_DROP_TIMEOUT`]), like [`JobSystem::shutdown`], so no job is still running when
+/// the process tears down its statics (UI-30). If that last handle is dropped on one of the
+/// system's own pool threads, the jobs are cancelled without waiting.
 #[derive(Clone)]
 pub struct JobSystem {
     inner: Arc<Inner>,
+    _owner: Arc<Owner>,
 }
 
 impl fmt::Debug for JobSystem {
@@ -156,16 +254,19 @@ impl JobSystem {
             })
             .panic_handler(|_| {})
             .build()?;
+        let inner = Arc::new(Inner {
+            interactive,
+            background,
+            next_id: AtomicU64::new(1),
+            registry: Mutex::new(HashMap::new()),
+            registry_cv: Condvar::new(),
+            notifier: cfg.notifier,
+            shutting_down: AtomicBool::new(false),
+            drop_timeout_ns: AtomicU64::new(nanos(DEFAULT_DROP_TIMEOUT)),
+        });
         Ok(JobSystem {
-            inner: Arc::new(Inner {
-                interactive,
-                background,
-                next_id: AtomicU64::new(1),
-                registry: Mutex::new(HashMap::new()),
-                registry_cv: Condvar::new(),
-                notifier: cfg.notifier,
-                shutting_down: AtomicBool::new(false),
-            }),
+            _owner: Arc::new(Owner(Arc::clone(&inner))),
+            inner,
         })
     }
 
@@ -255,34 +356,38 @@ impl JobSystem {
     /// Cancels everything and waits up to `timeout` for workers to finish. Jobs spawned
     /// afterwards are cancelled immediately.
     pub fn shutdown(&self, timeout: Duration) -> ShutdownReport {
-        self.inner.shutting_down.store(true, Ordering::SeqCst);
-        let unfinished = self.inner.unfinished();
-        let cancelled = unfinished.len();
-        for c in &unfinished {
-            c.cancel();
-        }
-        drop(unfinished);
-        let deadline = Instant::now() + timeout;
-        let mut reg = self.inner.registry.lock();
-        while !reg.is_empty() {
-            if self
-                .inner
-                .registry_cv
-                .wait_until(&mut reg, deadline)
-                .timed_out()
-            {
-                break;
-            }
-        }
-        let cores: Vec<Arc<JobCore>> = reg.values().cloned().collect();
-        drop(reg);
-        let mut still_running: Vec<JobInfo> = cores.iter().map(|c| c.info()).collect();
-        still_running.sort_by_key(|i| i.id);
-        ShutdownReport {
-            cancelled,
-            still_running,
-        }
+        self.inner.shutdown(timeout)
     }
+
+    /// The non-blocking half of [`JobSystem::shutdown`] (UI-30, for a UI thread that must keep
+    /// drawing while jobs wind down): cancels every unfinished job, and jobs spawned afterwards
+    /// are cancelled immediately. Returns the number of jobs that were unfinished. Poll
+    /// [`JobSystem::unfinished_count`] until it is 0.
+    pub fn begin_shutdown(&self) -> usize {
+        self.inner.begin_shutdown()
+    }
+
+    /// Whether [`JobSystem::shutdown`] or [`JobSystem::begin_shutdown`] was called.
+    pub fn is_shutting_down(&self) -> bool {
+        self.inner.shutting_down.load(Ordering::SeqCst)
+    }
+
+    /// Number of unfinished jobs, hidden ones included. Non-blocking (short lock).
+    pub fn unfinished_count(&self) -> usize {
+        self.inner.registry.lock().len()
+    }
+
+    /// How long dropping the last handle waits for cancelled jobs (default
+    /// [`DEFAULT_DROP_TIMEOUT`]).
+    pub fn set_drop_timeout(&self, timeout: Duration) {
+        self.inner
+            .drop_timeout_ns
+            .store(nanos(timeout), Ordering::Relaxed);
+    }
+}
+
+fn nanos(d: Duration) -> u64 {
+    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
 }
 
 struct FnJob<F, T, E> {

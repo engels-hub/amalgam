@@ -798,6 +798,153 @@ fn shutdown_cancels_and_reports() {
     assert!(report.still_running.is_empty());
 }
 
+// ---- dropping the system (UI-30) ----------------------------------------------------------
+
+/// Waits until every handle reports `Running`.
+fn wait_running<T: Send + 'static, E: Send + 'static>(handles: &[&JobHandle<T, E>]) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !handles
+        .iter()
+        .all(|h| matches!(h.state(), JobState::Running(_)))
+    {
+        assert!(Instant::now() < deadline, "jobs did not start");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// A job that ignores cancel until `release` is set.
+fn stuck(js: &JobSystem, release: &Arc<AtomicBool>, hidden: bool) -> JobHandle<(), TestError> {
+    let r = release.clone();
+    js.spawn_fn(
+        "stuck",
+        SpawnOptions {
+            priority: Priority::Interactive,
+            hidden,
+        },
+        move |_| {
+            while !r.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Ok::<_, TestError>(())
+        },
+    )
+}
+
+#[test]
+fn dropping_the_last_handle_cancels_and_joins_jobs() {
+    let js = system(2, 1);
+    let ended = Arc::new(AtomicUsize::new(0));
+    let mut handles: Vec<_> = [
+        Priority::Interactive,
+        Priority::Interactive,
+        Priority::Background,
+    ]
+    .into_iter()
+    .map(|p| {
+        let e = ended.clone();
+        js.spawn_fn("loop", opts(p), move |ctx| -> R<()> {
+            let r = loop {
+                if let Err(c) = busy(ctx, Duration::from_millis(1)) {
+                    break Err(c.into());
+                }
+            };
+            e.fetch_add(1, Ordering::SeqCst);
+            r
+        })
+    })
+    .collect();
+    wait_running(&handles.iter().collect::<Vec<_>>());
+    // A clone keeps the system up: dropping the original changes nothing.
+    let clone = js.clone();
+    drop(js);
+    thread::sleep(Duration::from_millis(20));
+    assert!(!clone.is_shutting_down());
+    assert_eq!(ended.load(Ordering::SeqCst), 0);
+    // The last handle cancels and joins.
+    let t = Instant::now();
+    drop(clone);
+    let took = t.elapsed();
+    assert_eq!(
+        ended.load(Ordering::SeqCst),
+        3,
+        "joined before the drop returned"
+    );
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    for h in &mut handles {
+        assert!(matches!(h.try_take(), Some(Err(JobError::Cancelled))));
+    }
+}
+
+#[test]
+fn the_drop_wait_is_bounded_by_the_drop_timeout() {
+    let js = system(1, 1);
+    js.set_drop_timeout(Duration::from_millis(150));
+    let release = Arc::new(AtomicBool::new(false));
+    let h = stuck(&js, &release, false);
+    wait_running(&[&h]);
+    let t = Instant::now();
+    drop(js);
+    let took = t.elapsed();
+    assert!(
+        took >= Duration::from_millis(150) && took < Duration::from_secs(2),
+        "{took:?}"
+    );
+    assert!(!h.is_finished(), "the stuck job outlived the bounded wait");
+    release.store(true, Ordering::SeqCst);
+    h.wait_blocking().unwrap();
+}
+
+#[test]
+fn a_job_dropping_the_last_handle_does_not_wait_for_itself() {
+    let js = system(1, 1);
+    let own = js.clone();
+    let (go_tx, go_rx) = bounded::<()>(1);
+    let mut h = js.spawn_fn("holder", SpawnOptions::default(), move |_| -> R<Duration> {
+        go_rx.recv().unwrap();
+        let t = Instant::now();
+        drop(own); // the last handle, dropped on this pool thread
+        Ok(t.elapsed())
+    });
+    wait_running(&[&h]);
+    let t = Instant::now();
+    drop(js); // not the last handle: returns at once
+    assert!(t.elapsed() < Duration::from_millis(100));
+    go_tx.send(()).unwrap();
+    let took = take_within(&mut h, Duration::from_secs(10)).unwrap();
+    assert!(
+        took < Duration::from_millis(100),
+        "waited for itself: {took:?}"
+    );
+}
+
+#[test]
+fn begin_shutdown_cancels_without_waiting_and_counts_hidden_jobs() {
+    let js = system(2, 1);
+    let release = Arc::new(AtomicBool::new(false));
+    let visible = stuck(&js, &release, false);
+    let hidden = stuck(&js, &release, true);
+    wait_running(&[&visible, &hidden]);
+    assert_eq!(js.jobs().len(), 1);
+    assert_eq!(js.unfinished_count(), 2);
+    assert!(!js.is_shutting_down());
+    let t = Instant::now();
+    assert_eq!(js.begin_shutdown(), 2);
+    assert!(t.elapsed() < Duration::from_millis(20), "{:?}", t.elapsed());
+    assert!(js.is_shutting_down());
+    assert!(visible.cancel_token().is_cancelled() && hidden.cancel_token().is_cancelled());
+    assert_eq!(
+        js.unfinished_count(),
+        2,
+        "cancel requested, jobs still running"
+    );
+    let mut late = js.spawn_fn("late", SpawnOptions::default(), |_| Ok::<_, TestError>(()));
+    assert!(matches!(late.try_take(), Some(Err(JobError::Cancelled))));
+    release.store(true, Ordering::SeqCst);
+    visible.wait_blocking().unwrap();
+    hidden.wait_blocking().unwrap();
+    assert_eq!(js.unfinished_count(), 0);
+}
+
 // ---- pools ------------------------------------------------------------------------------
 
 #[test]

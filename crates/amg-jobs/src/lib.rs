@@ -50,7 +50,9 @@ use std::borrow::Cow;
 pub use cancel::CancelToken;
 pub use ctx::JobCtx;
 pub use handle::JobHandle;
-pub use system::{JobSystem, JobSystemConfig, JobSystemError, ShutdownReport, SpawnOptions};
+pub use system::{
+    DEFAULT_DROP_TIMEOUT, JobSystem, JobSystemConfig, JobSystemError, ShutdownReport, SpawnOptions,
+};
 pub use ui::{is_ui_thread, mark_ui_thread};
 
 pub use amg_core::Cancelled;

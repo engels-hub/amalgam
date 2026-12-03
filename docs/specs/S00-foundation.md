@@ -1747,3 +1747,30 @@ Leftovers / limits:
 - Dumps are `MiniDumpNormal` (stacks and modules, no heap) and are never pruned. Release
   builds need their PDBs kept to symbolise a user's dump.
 - No crash inside OCCT or Manifold was provoked; the native fault used is in the C runtime.
+
+### 2026-12-03 - UI-30 (lane D; `amg-jobs` is lane E: minimal, flagged S00 interface change)
+Files: `crates/amg-jobs/src/{system.rs,lib.rs,os.rs,diag/mod.rs}`, `crates/amg-jobs/tests/jobs.rs`.
+Reason: a process that ends while a job is still inside OCCT crashes in the C runtime's static
+teardown (0xC0000005; root cause in the S11 Refinement log, 2026-12-03 UI-30). Additive, plus one
+behaviour change:
+- **Dropping the last `JobSystem` handle cancels and joins** the unfinished jobs, like
+  `shutdown`, waiting at most the drop timeout (`set_drop_timeout(Duration)`, default
+  `DEFAULT_DROP_TIMEOUT` = 5 s; a warning names jobs still running after it). Clones count as
+  handles; running jobs' `JobCtx` do not. If the last handle is dropped on one of the system's own
+  pool threads (a job owned it), the jobs are cancelled without waiting, so a job never waits
+  for itself. Before, dropping the system let queued and running jobs finish detached; no
+  caller in the workspace relied on that (checked by grep).
+- `JobSystem::begin_shutdown() -> usize`: the non-blocking half of `shutdown` (cancel every
+  unfinished job, later spawns are cancelled at once) for a UI thread that keeps drawing.
+- `JobSystem::is_shutting_down() -> bool`, `JobSystem::unfinished_count() -> usize` (hidden jobs
+  included; `jobs()` still lists visible ones only).
+- `diag::exit_without_teardown(code: u32) -> !`: ends the process without `atexit` handlers,
+  C++ static destructors or Rust destructors (`TerminateProcess` of the own process on Windows,
+  `std::process::exit` elsewhere), for a host whose `shutdown` timed out with a job still in
+  native code. FFI in `os.rs` (`GetCurrentProcess`, `TerminateProcess` from `kernel32`).
+- `shutdown` itself is unchanged (a deadline overflow now waits without a deadline instead of
+  panicking).
+- Tests: `dropping_the_last_handle_cancels_and_joins_jobs`,
+  `the_drop_wait_is_bounded_by_the_drop_timeout`,
+  `a_job_dropping_the_last_handle_does_not_wait_for_itself`,
+  `begin_shutdown_cancels_without_waiting_and_counts_hidden_jobs`.

@@ -22,7 +22,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use amg_doc::io::{FormatError, SaveOptions, StubBodyCodec, load_in_job, save_in_job};
 use amg_doc::{
@@ -33,6 +33,7 @@ use amg_jobs::{JobHandle, SpawnOptions};
 use egui::{RichText, ViewportCommand};
 
 use crate::app::{AmalgamApp, DocTabId};
+use crate::busy::{BusyGate, PROGRESS_REFRESH};
 use crate::notify::Notification;
 
 /// File extension of Amalgam documents.
@@ -190,8 +191,30 @@ pub enum CloseState {
     Prompting(DocTabId),
     /// Waiting for this document's save (dialog or job) before closing.
     Saving(DocTabId),
+    /// Every document is resolved; the window close waits for cancelled jobs to stop (the
+    /// "Finishing…" spinner, UI-30).
+    Finishing,
     /// Every document is resolved; the window was asked to close.
     Closing,
+}
+
+/// UI-30: how long the quit path lets cancelled jobs wind down (the "Finishing…" spinner)
+/// before the window closes anyway. The UI keeps drawing frames meanwhile.
+pub const QUIT_GRACE: Duration = Duration::from_millis(1000);
+
+/// UI-30: how long the host waits for jobs after the window closed
+/// (`JobSystem::shutdown`), before it ends the process without static teardown. With
+/// [`QUIT_GRACE`], a quit with a running job ends within 2 s.
+pub const QUIT_HOST_WAIT: Duration = Duration::from_millis(200);
+
+/// The accessible label of the quit path's spinner.
+pub const FINISHING_LABEL: &str = "Finishing…";
+
+/// The quit path waits for cancelled jobs (UI-30).
+#[derive(Debug)]
+struct QuitFinish {
+    started: Instant,
+    gate: BusyGate,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -344,6 +367,8 @@ pub(crate) struct FileState {
     close: Option<CloseFlow>,
     /// The close flow finished: the next close request is let through.
     allow_close: bool,
+    /// The app close waits for cancelled jobs (UI-30).
+    quitting: Option<QuitFinish>,
     /// `finish` of closed documents' sessions (joined by [`AmalgamApp::shutdown`]).
     finishing: Vec<std::thread::JoinHandle<()>>,
     title: String,
@@ -364,6 +389,7 @@ impl Default for FileState {
             recovery_open: false,
             close: None,
             allow_close: false,
+            quitting: None,
             finishing: Vec::new(),
             title: String::new(),
         }
@@ -505,7 +531,7 @@ impl AmalgamApp {
 
     /// Sets the snapshot interval of documents opened from now on (UI-11 autosave
     /// preference); nothing happens while recovery is off.
-    pub(crate) fn set_recovery_interval(&mut self, interval: std::time::Duration) {
+    pub(crate) fn set_recovery_interval(&mut self, interval: Duration) {
         if let Some(cfg) = &mut self.files.recovery {
             cfg.snapshot_interval = interval;
         }
@@ -591,6 +617,7 @@ impl AmalgamApp {
         self.poll_recovery_entries();
         self.tick_recovery();
         self.handle_close_request(ctx);
+        self.poll_quit(ctx);
         self.update_title(ctx);
     }
 
@@ -938,6 +965,7 @@ impl AmalgamApp {
     /// Where the close flow stands.
     pub fn close_state(&self) -> CloseState {
         match &self.files.close {
+            _ if self.files.quitting.is_some() => CloseState::Finishing,
             _ if self.files.allow_close => CloseState::Closing,
             None => CloseState::Idle,
             Some(f) => match (f.prompt, f.saving) {
@@ -967,6 +995,11 @@ impl AmalgamApp {
         if !ctx.input(|i| i.viewport().close_requested()) || self.files.allow_close {
             return;
         }
+        if self.files.quitting.is_some() {
+            // Already finishing: the window closes when the jobs stopped (or the grace ends).
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            return;
+        }
         let dirty: Vec<DocTabId> = self
             .docs
             .iter()
@@ -974,7 +1007,10 @@ impl AmalgamApp {
             .map(|d| d.id)
             .collect();
         if dirty.is_empty() && self.files.close.is_none() {
-            self.files.allow_close = true;
+            if !self.begin_quit() {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                ctx.request_repaint();
+            }
             return;
         }
         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -1026,14 +1062,62 @@ impl AmalgamApp {
     fn complete_close(&mut self, scope: CloseScope) {
         match scope {
             CloseScope::App => {
-                self.files.allow_close = true;
+                let close_now = self.begin_quit();
                 if let Some(ctx) = &self.ctx {
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                    if close_now {
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
                     ctx.request_repaint();
                 }
             }
             CloseScope::Doc(id) => self.remove_document(id),
         }
+    }
+
+    /// The app is about to close (every document resolved). Without unfinished jobs the close
+    /// goes ahead (`true`). Otherwise every job is cancelled (and later ones are cancelled at
+    /// spawn), and the close waits in [`Self::poll_quit`]: a job still inside native code
+    /// (OCCT) when the process tears down its statics crashes it (UI-30). Never blocks.
+    fn begin_quit(&mut self) -> bool {
+        if self.jobs().unfinished_count() == 0 {
+            self.files.allow_close = true;
+            return true;
+        }
+        let cancelled = self.jobs().begin_shutdown();
+        tracing::info!(jobs = cancelled, "quit: cancelling running jobs");
+        self.files.quitting = Some(QuitFinish {
+            started: Instant::now(),
+            gate: BusyGate::default(),
+        });
+        false
+    }
+
+    /// While the quit waits: closes the window once no job is left or [`QUIT_GRACE`] is over
+    /// (the host then waits [`QUIT_HOST_WAIT`] more). Never blocks.
+    fn poll_quit(&mut self, ctx: &egui::Context) {
+        let Some(q) = &self.files.quitting else {
+            return;
+        };
+        let left = self.jobs().unfinished_count();
+        let waited = q.started.elapsed();
+        if left > 0 && waited < QUIT_GRACE {
+            // Finished jobs wake the UI through the job notifier; this covers the deadline.
+            ctx.request_repaint_after((QUIT_GRACE - waited).min(PROGRESS_REFRESH));
+            return;
+        }
+        if left > 0 {
+            tracing::warn!(
+                jobs = left,
+                ?waited,
+                "quit: jobs still running; closing anyway"
+            );
+        } else {
+            tracing::info!(waited_ms = waited.as_secs_f64() * 1e3, "quit: jobs stopped");
+        }
+        self.files.quitting = None;
+        self.files.allow_close = true;
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+        ctx.request_repaint();
     }
 
     fn prompt_answer(&mut self, action: PromptAction) {
@@ -1095,9 +1179,14 @@ impl AmalgamApp {
         self.repaint_now();
     }
 
-    /// Clean shutdown (the host's `on_exit`): finishes every recovery session, so nothing is
+    /// Clean shutdown (the host's `on_exit`): cancels every job (UI-30; the host then waits
+    /// for them with `JobSystem::shutdown`) and finishes every recovery session, so nothing is
     /// offered for recovery on the next start. Blocks briefly; the window is already gone.
     pub fn shutdown(&mut self) {
+        let cancelled = self.jobs().begin_shutdown();
+        if cancelled > 0 {
+            tracing::info!(jobs = cancelled, "shutdown: cancelling running jobs");
+        }
         for d in &mut self.docs {
             if let Some(s) = d.recovery.take()
                 && let Err(e) = s.finish()
@@ -1248,14 +1337,43 @@ impl AmalgamApp {
 
     // ---- drawing ----------------------------------------------------------------------------
 
-    /// The close prompt and the recovery dialog (both modal).
+    /// The close prompt, the quit's "Finishing…" spinner and the recovery dialog (all modal).
     pub(crate) fn draw_file_dialogs(&mut self, ctx: &egui::Context) {
+        self.finishing_ui(ctx);
         if let Some(action) = self.close_prompt_ui(ctx) {
             self.prompt_answer(action);
         }
         if let Some(action) = self.recovery_ui(ctx) {
             self.recovery_action(action);
         }
+    }
+
+    /// UI-30: a small modal with the shared spinner while the quit waits for jobs (after the
+    /// busy grace, so a quick cancel shows nothing).
+    fn finishing_ui(&mut self, ctx: &egui::Context) {
+        let Some(q) = &mut self.files.quitting else {
+            return;
+        };
+        if !q.gate.show(ctx, true) {
+            return;
+        }
+        let labels: Vec<String> = self
+            .jobs()
+            .jobs()
+            .iter()
+            .filter(|j| j.parent.is_none())
+            .map(|j| j.label.to_string())
+            .collect();
+        egui::Modal::new(egui::Id::new("amg_quit_finishing")).show(ctx, |ui| {
+            ui.set_max_width(360.0);
+            ui.horizontal(|ui| {
+                crate::busy::spinner_labeled(ui, FINISHING_LABEL);
+                ui.heading(FINISHING_LABEL);
+            });
+            if !labels.is_empty() {
+                ui.label(format!("Stopping: {}", labels.join(", ")));
+            }
+        });
     }
 
     fn close_prompt_ui(&self, ctx: &egui::Context) -> Option<PromptAction> {

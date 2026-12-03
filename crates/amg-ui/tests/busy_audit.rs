@@ -336,4 +336,18 @@ fn audit_every_command_frame_time_on_a_corpus_mesh() {
     );
     assert!(rows.len() > 50, "the registry's commands were audited");
     assert!(over.is_empty(), "UI-thread work over {BUDGET:?}: {over:?}");
+
+    // UI-30: end as INS-05's crashing variant did, with the INS-03 mass-properties job still
+    // running (every body; under `occt` the audit's solids are measured inside OCCT). No drain:
+    // dropping the harness cancels and joins it before the process tears down OCCT's statics.
+    h.app_mut().request_command(amg_ui::inspect::PROPERTIES_CMD);
+    h.kittest().step();
+    let running: Vec<String> = h
+        .app()
+        .jobs()
+        .jobs()
+        .iter()
+        .map(|j| format!("{} ({:?})", j.label, j.state))
+        .collect();
+    eprintln!("UI-30: jobs running when the audit ends: {running:?}");
 }

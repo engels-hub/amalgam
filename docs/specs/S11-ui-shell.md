@@ -1011,7 +1011,7 @@ All lane D. Phases are proposals (roadmap not edited here; see the Refinement lo
 | UI-27 | Browser visibility icons (owner 2026-11-29): the eye (show/hide) and other row icons in the browser are at least 16 px icons inside a 24 px target, with a hover state | UI-07, UI-25 | P1 | Done | 1. The browser's eye and lock icons render at ≥ 16 px with ≥ 24 px hit targets at 100 % scale. 2. Clicking them toggles visibility without selecting the row. |
 | UI-28 | Demo mesh off by default (owner 2026-11-29): the RND-01 demo icosphere is shown only with a new `--demo` flag; without it an empty design shows the grid only. `--no-demo` stays accepted (no-op) | UI-20 | P0 | Done (empty design shows the grid once RND-17 lands) | 1. `amg-app` without flags shows no demo mesh; `--demo` shows it. 2. A test of the argument parser covers both flags. |
 | UI-29 | Busy feedback everywhere (owner 2026-12-01: operations that take time show a spinner or a loading bar so the user knows the program is not stuck): status-bar activity indicator (spinner while any job or recompute runs, determinate bar when progress is known, label of the newest job; click opens the job panel), spinner/progress in feature dialogs while a preview or OK commit is computing, progress ring on the timeline node being recomputed, busy cursor over the viewport while a blocking-for-the-user operation runs; audit of commands and dialogs that compute on the UI thread for > 100 ms, moving them to `amg-jobs` with progress | UI-10, UI-08 | P0 | Review | 1. Kittest: a fake job that runs 2 s shows the status-bar spinner within one frame of starting (after a 150 ms grace so instant work does not flicker) and hides it within one frame of finishing; with `progress` reported the bar shows the value (within 1 %). 2. A feature dialog whose preview takes 500 ms (test feature with a sleep) shows a spinner in the dialog and the OK button reads "Computing…" until it is done; the UI frame stays < 16 ms throughout. 3. The timeline node being recomputed shows the progress ring (S11 §3) while a slow test feature recomputes. 4. The audit is recorded in the Refinement log: every command/dialog measured on the corpus, any UI-thread work > 100 ms moved to a job (or listed as a follow-up WP); the M6×20 thread (BREP-11, ~0.5 s) is the reference case. |
-| UI-30 | Clean shutdown with running jobs (INS-05 finding): a test process or the app exiting while an OCCT job is still running crashes at teardown with 0xC0000005 (seen in `busy_audit` with the INS-03 mass-properties job). `JobSystem` drop (and `AppHarness` drop) cancels and joins outstanding jobs with a bounded wait; the app's quit path does the same and shows a short "Finishing…" spinner if a job needs time to cancel | UI-29, FND-04 | P1 | Todo | 1. A kittest that quits while an OCCT job (mass properties, fillet preview) runs exits cleanly 50/50 times under `--features testing,occt`. 2. App quit with a running job ends within 2 s with no crash dump. 3. `busy_audit` passes without its drain workaround. 4. No new UI-thread blocking (frame p95 unchanged during quit until the window closes). |
+| UI-30 | Clean shutdown with running jobs (INS-05 finding): a test process or the app exiting while an OCCT job is still running crashes at teardown with 0xC0000005 (seen in `busy_audit` with the INS-03 mass-properties job). `JobSystem` drop (and `AppHarness` drop) cancels and joins outstanding jobs with a bounded wait; the app's quit path does the same and shows a short "Finishing…" spinner if a job needs time to cancel | UI-29, FND-04 | P1 | Review | 1. A kittest that quits while an OCCT job (mass properties, fillet preview) runs exits cleanly 50/50 times under `--features testing,occt`. 2. App quit with a running job ends within 2 s with no crash dump. 3. `busy_audit` passes without its drain workaround. 4. No new UI-thread blocking (frame p95 unchanged during quit until the window closes). |
 
 **Dependency changes from the Draft:**
 - UI-03: + UI-02.
@@ -3220,6 +3220,114 @@ loaded machine):*
   (`view-prefs.json`) can move into module pages (each owning lane, `Registrar::prefs_page`).
 - Snap / nudge steps and display precision as preferences (UI-06 / UI-15 leftovers).
 
+### 2026-12-03 - UI-30 clean shutdown with running jobs (lane D; status Review)
+
+*Root cause of the 0xC0000005 (INS-05 finding):* OCCT is linked statically, and OCCT 8.0.1's
+`STANDARD_TYPE(T)` (`T::get_type_descriptor()`) returns a function-local
+`static const occ::handle<Standard_Type>`. When the test's (or the app's) main thread returns,
+the CRT's `exit()` runs the `atexit` table, which destroys those handles (nulls them), while a
+rayon worker of the `JobSystem` is still inside OCCT. Captured in the baseline child (harness
+forgotten while the job runs, temporary vectored exception handler plus an `atexit` marker,
+symbolised with dbghelp against the test PDB): the fault is on thread `amg-interactive-0`,
+reading address `0x10`, after the `atexit` marker fired. Stack: `amg_brep::backend::occt::
+Occ::topology` → `index_topology` → `BRepTools_WireExplorer::Init` → `BRepAdaptor_Surface` →
+`GeomAdaptor_Surface::load` (GeomAdaptor_Surface.cxx:425, V8_0_1). There
+`S->DynamicType() == STANDARD_TYPE(Geom_RectangularTrimmedSurface)` compares two handles that
+teardown already nulled, so it is true for any surface; `down_cast` then gives null and
+`->BasisSurface()` reads null + 0x10. `BRepGProp` (INS-03 mass properties) hits the same
+statics less often. Without any join (baseline, `quit_with_jobs.rs::occt::
+baseline_without_join_crashes_at_exit`, ignored, run by hand) 50/50 fillet-preview children and
+2/50 mass-properties children crash with 0xC0000005. It is a teardown race, not a job bug:
+nothing may run inside OCCT once `exit()` starts.
+
+*Landed:*
+- **`amg-jobs` (lane E crate, additive plus one behaviour change, S00 Interface changes
+  2026-12-03):** dropping the last `JobSystem` handle cancels and joins its jobs (bounded by
+  `set_drop_timeout`, default 5 s; on one of its own pool threads it only cancels, so a job
+  never waits for itself); `begin_shutdown` (non-blocking cancel + refuse new work),
+  `is_shutting_down`, `unfinished_count` (hidden jobs included);
+  `diag::exit_without_teardown` (`TerminateProcess` of the own process).
+- **Quit path (`amg-ui::file`):** when the close flow is done (no dirty document, or every
+  prompt answered) and jobs are unfinished, the app calls `begin_shutdown`, sends `CancelClose`
+  and enters `CloseState::Finishing` (new variant). Each frame `poll_quit` checks
+  `unfinished_count` (never blocks; finished jobs wake the UI through the notifier, a
+  `request_repaint_after` covers the deadline) and lets the window close once no job is left
+  or `QUIT_GRACE` (1 s) is over. After the busy grace (150 ms) a modal shows the shared spinner
+  labelled "Finishing…" (`FINISHING_LABEL`) with "Stopping: <job labels>". A second close
+  request while finishing is cancelled. Without jobs the close goes through in the same frame,
+  as before. `AmalgamApp::shutdown` (the host's `on_exit`) also calls `begin_shutdown`.
+- **Host (`amg-app` `main`):** after the window closed, `jobs.shutdown(QUIT_HOST_WAIT)` (200 ms).
+  If a job is still running (an uncancellable OCCT call longer than the grace), it logs the
+  labels, drops the diag and crash guards (logs flushed, crash server ended) and calls
+  `diag::exit_without_teardown`, so OCCT's statics are never destroyed under the job. Exit code
+  0 (1 if the window failed). Test flags `--busy-job MS` / `--stuck-job MS` start a job that
+  honours / ignores cancel.
+- **`AppHarness`:** `Drop` calls `jobs.shutdown(HARNESS_DROP_TIMEOUT)` (30 s) before the app and
+  its documents drop, and the harness's system gets the same drop timeout; jobs still running
+  after it are printed. Explicit because jobs that hold a `JobSystem` clone keep the last-handle
+  drop from happening in time.
+- **`busy_audit.rs`:** no drain was ever merged (INS-05 avoided the crash by not opening its
+  legend panel). The audit now ends like INS-05's crashing variant: it requests the INS-03
+  Properties command and returns with the mass-properties job started, relying on the harness
+  drop.
+
+*Evidence (debug test profile; `tests/quit_with_jobs.rs`, `amg-app/tests/quit.rs`,
+`amg-jobs/tests/jobs.rs`):*
+1. `occt::quitting_during_occt_jobs_exits_cleanly`: the test binary re-runs itself 100 times
+   (4 at a time): INS-03 mass properties of a 100-turn coil (102 faces; `BRepGProp` 722 ms
+   direct) and a SOL-21 setback fillet preview of a 40 mm box corner, each quit while its job
+   is `Running`, half through the window close (dirty document → "Don't save" → Finishing →
+   close) and half by dropping the harness at the end of the test. **Mass properties 50/50 and
+   fillet preview 50/50 clean exits** in both full runs (100 children in 80–81 s each).
+   Window close: mass properties 722–771 ms (the uncancellable `BRepGProp` call runs to its
+   end, within `QUIT_GRACE`; max frame 1.6–2.1 ms), fillet preview 19–20 ms (the preview stops
+   at its next cancel check; max frame 2.3–3.5 ms). Harness drop: 736–785 ms (mass
+   properties), 1–3 ms (fillet).
+2. `amg-app/tests/quit.rs` on the real app (`--exit-after-first-frame`, temp `AMG_LOG_DIR`,
+   no recovery), three runs: with a cancellable job **331–365 ms** from the close request to
+   the process exit, exit 0, no `.dmp`; with a stuck job (ignores cancel, as an uncancellable
+   OCCT call) the window closes after the 1 s grace and the host ends the process without
+   static teardown: **1533–1549 ms**, exit 0, no `.dmp` (window teardown is ~0.3 s of it).
+   Logs checked for "quit: cancelling running jobs", "quit: jobs stopped" / "closing anyway"
+   and "ending the process without static teardown".
+3. `busy_audit` passes under `--features testing,occt` with no drain: 196 commands, 6 skipped,
+   0 over 100 ms; it ends with "Mass properties (Running)" when the harness drops, and the
+   process exits cleanly (nextest PASS, no ABORT).
+4. `quit_waits_for_a_cancelled_job_behind_a_finishing_spinner_without_blocking_frames`: a job
+   that notices cancel only every 400 ms; frame p95 idle 0.38–0.48 ms, with the job running
+   0.35–0.50 ms, while finishing 0.41–0.52 ms (111–117 frames, max 0.72–0.87 ms);
+   "Finishing…" shown; closed after 294–300 ms.
+   `quit_with_a_stuck_job_closes_after_the_grace_period`: closed after the grace (1002 ms),
+   381 frames, p95 0.58 ms, max 1.16 ms;
+   a job spawned afterwards is cancelled at spawn. Also `quit_without_jobs_closes_at_once`,
+   `dropping_the_harness_cancels_and_joins_jobs` (199 ms) and four amg-jobs tests (last-handle
+   join, bounded drop wait, a job dropping the last handle returns in < 100 ms, `begin_shutdown`
+   in < 20 ms).
+
+*Gates:* `cargo fmt -p amg-jobs|amg-ui|amg-app --check` clean (`--all` fails with os error
+206 here); `cargo clippy --workspace --all-targets -- -D warnings` and `cargo clippy -p amg-ui
+-p amg-jobs -p amg-app --all-targets --features amg-ui/testing,amg-ui/occt -- -D warnings`
+clean; nextest `-p amg-jobs` 74/74, `-p amg-ui --features testing` 658 passed / 2 skipped,
+`-p amg-ui --features testing,occt` 702 passed / 4 skipped, `-p amg-app` 6/6.
+
+*Busy feedback:* the only new wait is the quit's, shown as the "Finishing…" spinner after the
+grace; everything else in the quit runs per frame without blocking (measured above).
+
+*Deviations:*
+- "Within 2 s" holds because the app stops waiting at `QUIT_GRACE` + `QUIT_HOST_WAIT` (1.2 s)
+  and then ends the process without static teardown; a stuck OCCT call is not joined by then,
+  only kept away from the teardown. The harness waits up to 30 s instead (a test process has no
+  user waiting).
+- `JobSystem`'s drop now cancels: dropping the last handle no longer lets jobs finish detached.
+
+*Leftovers:*
+- `BRepGProp` and `BRepFilletAPI_MakeFillet` calls have no user break, so a quit waits for the
+  current call (0.7 s for the coil's mass properties). Passing a `Message_ProgressRange` with
+  `UserBreak` where OCCT accepts one (lane B, `amg-brep`) would shorten it.
+- `amg-cli` relies on the `JobSystem` drop (5 s) and has no fast-exit fallback; fine for
+  batch runs, noted for lane E.
+
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -4068,3 +4176,11 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
   `JobSystem`/`AppHarness` drop that cancels and joins running jobs (or a drain at the end of
   `busy_audit`) would remove the hazard; the app's own quit path may have the same exposure.
 
+### 2026-12-03: UI-30 (lane D) - clean shutdown with running jobs
+- `file::CloseState::Finishing` (new variant), `file::{QUIT_GRACE, QUIT_HOST_WAIT,
+  FINISHING_LABEL}`; the app close waits for cancelled jobs per frame (Refinement log
+  2026-12-03).
+- `testing::HARNESS_DROP_TIMEOUT` and `impl Drop for AppHarness` (cancels and joins jobs).
+- `AmalgamApp::shutdown` now also cancels every job (`JobSystem::begin_shutdown`).
+- `amg-jobs` additions are listed in S00 Interface changes (2026-12-03, UI-30). Resolves the
+  INS-05 finding above.
