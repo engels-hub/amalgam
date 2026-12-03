@@ -4,3 +4,6 @@
 /vcpkg_installed/
 # CI-only LFS object list (golden job)
 /.lfs-assets-id
+
+# TetGen writes these into the working directory when it gives up on an input (FEM-02).
+tetgen-tmpfile*
