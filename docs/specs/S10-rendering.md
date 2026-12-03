@@ -2234,3 +2234,12 @@ build_up, critical, plate_height, plate_tol })` per plate item through the `amg-
 - Re-exported at the crate root: `ExternalFrame`, `ExternalLayer`, `ExternalLayerSource`,
   `Instance`, `Layer`, `LayerMask`, `Material`, `RenderScene` (some were only reachable through
   `scene::`). No shader, pipeline or existing signature changes; no `amg-doc` types.
+
+### 2026-12-03: from INS-05 (lane A) - no S10 change
+- INS-05 draws Draft Analysis with `Shading::Analysis(Analysis::Draft { pull, max_angle,
+  required })` per body (through the new `amg-ui` per-body shading, S11) and curvature /
+  accessibility as `Shading::Field` scalar fields; legends use `legend`, `colormap_rgb`,
+  `NAN_COLOR` and `DRAFT_INSUFFICIENT_COLOR`. No renderer change.
+- Request (with S16 AM-12): a per-face scalar buffer for `Shading::Field`, so 0/1 fields such as
+  accessibility stay crisp on flat CAD meshes whose corner vertices are shared by several faces.
+

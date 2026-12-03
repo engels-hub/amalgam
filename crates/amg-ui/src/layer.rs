@@ -39,6 +39,9 @@ pub struct LayerOut<'a> {
     /// Per-body scalar-field overlays of the committed bodies (additive, MESH-11): `None`
     /// (the default each frame) shows none; the last layer that sets it wins.
     pub body_fields: &'a mut Option<std::sync::Arc<crate::scene::BodyFields>>,
+    /// Per-body RND-08 shading of the committed bodies (additive, INS-05: the draft analysis):
+    /// `None` (the default each frame) shows none; the last layer that sets it wins.
+    pub body_shadings: &'a mut Option<std::sync::Arc<crate::scene::BodyShadings>>,
     /// The scene as shown (additive, CON-04: pick keys and the visible bodies' bounds for
     /// pickable overlays).
     pub scene: &'a crate::scene::SceneAdapter,

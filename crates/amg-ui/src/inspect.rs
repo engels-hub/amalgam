@@ -16,7 +16,13 @@
 //! - [`INTERFERENCE_CMD`] ("Interference") starts [`interference::InterferenceTool`] (INS-04):
 //!   interfering and touching pairs of the picked bodies and components, their shared volume,
 //!   highlighting and "Create bodies".
+//! - [`DRAFT_CMD`], [`CURVATURE_CMD`] and [`ACCESSIBILITY_CMD`] (INS-05: "Draft Analysis",
+//!   "Curvature Map Analysis", "Accessibility Analysis") start [`analysis_tool::AnalysisTool`];
+//!   [`analysis`] holds the per-document [`FieldLayer`] (the analyses, their jobs and RND-08
+//!   overlays), the "Analysis Legend" panel and the browser actions of their rows.
 
+pub mod analysis;
+pub mod analysis_tool;
 pub mod colors;
 pub mod interference;
 pub mod measure;
@@ -31,6 +37,11 @@ use crate::command::{CmdAction, CmdId, CommandDef, Enabler, Placement};
 use crate::module::{GroupId, Registrar, UiModule};
 use crate::tool::{Tool, ToolInit};
 
+pub use analysis::{
+    ACCESSIBILITY_CMD, AnalysisKind, CURVATURE_CMD, DRAFT_CMD, FIELD_JOB, FieldAnalysis,
+    FieldLayer, LEGEND_PANEL,
+};
+pub use analysis_tool::AnalysisTool;
 pub use colors::{COMPONENT_COLORS_CMD, COMPONENT_COLORS_FLAG};
 pub use interference::{INTERFERENCE_CMD, INTERFERENCE_JOB, InterferenceTool};
 pub use measure::{MEASURE_JOB, MeasureSnapshot, MeasureTool, measure_snapshot};
@@ -58,6 +69,96 @@ fn start_section(init: &ToolInit<'_>) -> Box<dyn Tool> {
 
 fn start_interference(init: &ToolInit<'_>) -> Box<dyn Tool> {
     Box::new(InterferenceTool::new(init))
+}
+
+fn start_draft(init: &ToolInit<'_>) -> Box<dyn Tool> {
+    Box::new(AnalysisTool::new(AnalysisKind::Draft, init))
+}
+
+fn start_curvature(init: &ToolInit<'_>) -> Box<dyn Tool> {
+    Box::new(AnalysisTool::new(AnalysisKind::Curvature, init))
+}
+
+fn start_accessibility(init: &ToolInit<'_>) -> Box<dyn Tool> {
+    Box::new(AnalysisTool::new(AnalysisKind::Accessibility, init))
+}
+
+/// Registers the three surface analysis commands (INS-05).
+fn register_analyses(r: &mut Registrar<'_>) {
+    type Def = (
+        AnalysisKind,
+        fn(&ToolInit<'_>) -> Box<dyn Tool>,
+        &'static str,
+        &'static [&'static str],
+        i32,
+    );
+    let defs: [Def; 3] = [
+        (
+            AnalysisKind::Draft,
+            start_draft,
+            "Colour faces by their draft angle to a pull direction: enough draft, too little \
+             (walls) and undercuts, for moulding, casting and printing",
+            &[
+                "inspect",
+                "draft",
+                "taper",
+                "mold",
+                "mould",
+                "undercut",
+                "pull direction",
+            ],
+            20,
+        ),
+        (
+            AnalysisKind::Curvature,
+            start_curvature,
+            "Colour the surface by its curvature (mean, Gaussian, minimum or maximum) with a \
+             legend; works on meshes and solids",
+            &[
+                "inspect",
+                "curvature",
+                "gaussian",
+                "mean",
+                "smoothness",
+                "radius",
+            ],
+            21,
+        ),
+        (
+            AnalysisKind::Accessibility,
+            start_accessibility,
+            "Show which faces can be reached along a straight line from a direction (tool \
+             access, line of sight); blocked and back faces in red",
+            &[
+                "inspect",
+                "accessibility",
+                "reach",
+                "tool access",
+                "line of sight",
+                "occlusion",
+            ],
+            22,
+        ),
+    ];
+    for (kind, start, tip, keywords, order) in defs {
+        r.command(
+            CommandDef::new(kind.cmd().0, kind.title(), CmdAction::StartTool(start))
+                .with_icon(kind.icon())
+                .with_tooltip(tip)
+                .with_keywords(keywords)
+                .with_enabler(Enabler::When(analysis::enabled))
+                .placed(Placement::Toolbar {
+                    group: GroupId("design.inspect.inspect"),
+                    pinned: false,
+                    order,
+                })
+                .placed(Placement::Toolbar {
+                    group: GroupId("design.solid.inspect"),
+                    pinned: false,
+                    order,
+                }),
+        );
+    }
 }
 
 /// Registers the module's commands.
@@ -212,7 +313,9 @@ pub fn register(r: &mut Registrar<'_>) {
             order: 7,
         }),
     );
+    register_analyses(r);
     props::register(r);
     colors::register(r);
     section::register(r);
+    analysis::register(r);
 }

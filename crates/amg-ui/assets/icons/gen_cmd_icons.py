@@ -206,6 +206,12 @@ icon("inspect-section-stats", poly([(3, 4), (11, 4), (11, 12), (3, 12)], RES),
      P("M13 21H3"), P("M5 21v-4M9 21v-6M13 21v-3M17 21V9M21 21v-7"))
 icon("inspect-interference", poly([(3, 8), (14, 8), (14, 19), (3, 19)]),
      poly([(10, 4), (21, 4), (21, 15), (10, 15)]), poly([(10, 8), (14, 8), (14, 15), (10, 15)], RES))
+icon("inspect-draft", poly([(4, 21), (20, 21), (16.5, 9), (7.5, 9)], RES), arrow(12, 15, 12, 2.5, s=2.4),
+     P("M4 21L2.8 17M20 21l1.2-4", THIN))
+icon("inspect-curvature", P("M2 20C5 8 19 8 22 20"), P("M6.2 13.8C9.5 11.4 14.5 11.4 17.8 13.8", RES),
+     P("M2 20h20", THIN), line(12, 4, 12, 10.5, DASH))
+icon("inspect-accessibility", poly([(2, 10), (8, 10), (8, 16), (16, 16), (16, 10), (22, 10), (22, 22), (2, 22)]),
+     poly([(8, 16), (16, 16), (16, 19), (8, 19)], RES), arrow(12, 2, 12, 13, s=2.4))
 icon("inspect-component-colors", box(2, 12, 8, 8, 3, RES, RES, RES), box(11, 12, 8, 8, 3),
      box(7, 4, 6, 5, 2, SOLID))
 

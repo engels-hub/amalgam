@@ -506,10 +506,34 @@ pub mod fields {
     use super::*;
     pub fn draft_angle(m: &IndexedMesh, to_world: &Transform, pull: Dir3) -> Vec<f64>;              // rad per vertex
     pub fn accessibility(s: &amg_mesh::MeshSpatial, to_world: &Transform, from: Dir3, ctx: &JobCtx) -> Result<Vec<f64>, InspectError>; // 0/1
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum CurvatureKind { Mean, Gaussian, Min, Max }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+    pub enum CurvatureKind { #[default] Mean, Gaussian, Min, Max }
+    impl CurvatureKind { pub const ALL: [CurvatureKind; 4]; pub fn label(self) -> &'static str; pub fn unit(self) -> &'static str; } // INS-05
     /// NaN on boundary vertices.
     pub fn mesh_curvature(m: &IndexedMesh, kind: CurvatureKind, ctx: &JobCtx) -> Result<Vec<f64>, InspectError>;
+    // INS-05 additions:
+    pub const ACCESS_EPS: f64 = 1e-4;                                  // ray offset / bbox diagonal
+    pub const DEFAULT_DRAFT: f64;                                      // 1° in rad
+    pub struct VertexFaces;                                            // vertex → incident faces (CSR)
+    impl VertexFaces { pub fn new(m: &IndexedMesh) -> Self; pub fn of(&self, v: usize) -> &[u32]; pub fn len(&self) -> usize; pub fn is_empty(&self) -> bool; }
+    pub fn vertex_normals(m: &IndexedMesh, ctx: &JobCtx) -> Result<Vec<Vec3>, InspectError>; // angle-weighted
+    pub fn draft_field(m: &IndexedMesh, to_world: &Transform, pull: Dir3, ctx: &JobCtx) -> Result<Vec<f64>, InspectError>;
+    pub fn draft_from_normals(normals: &[Vec3], to_world: &Transform, pull: Dir3) -> Vec<f64>;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum DraftClass { Positive, Insufficient, Negative }
+    pub fn draft_class(beta: f64, theta: f64) -> Option<DraftClass>;  // |β| < θ insufficient; NaN → None
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct DraftStats { pub positive: usize, pub insufficient: usize, pub negative: usize, pub undefined: usize }
+    impl DraftStats { pub fn of(values: &[f64], theta: f64) -> Self; pub fn total(&self) -> usize; }
+    pub fn accessibility_with_normals(s: &amg_mesh::MeshSpatial, normals: Option<&[Vec3]>, to_world: &Transform, from: Dir3, ctx: &JobCtx) -> Result<Vec<f64>, InspectError>;
+    pub fn accessibility_ray(m: &IndexedMesh, normal: Vec3, v: usize, to_world: &Transform, from: Dir3) -> Option<Ray3>;
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct Curvatures { pub mean: Vec<f64>, pub gaussian: Vec<f64> }
+    impl Curvatures { pub fn value(&self, kind: CurvatureKind, v: usize) -> f64; pub fn values(&self, kind: CurvatureKind) -> Vec<f64>; pub fn len(&self) -> usize; pub fn is_empty(&self) -> bool; }
+    pub fn curvatures(m: &IndexedMesh, ctx: &JobCtx) -> Result<Curvatures, InspectError>;                       // Meyer et al. 2003
+    pub fn curvatures_from_normals(m: &IndexedMesh, normals: &[Vec3], ctx: &JobCtx) -> Result<Curvatures, InspectError>; // Rusinkiewicz 2004
+    pub fn finite_range(values: &[f64]) -> Option<(f64, f64)>;
+    pub fn quantile_range(values: &[f64], lo: f64, hi: f64) -> Option<(f64, f64)>;
 }
 
 // ─────────── interference (INS-04) ───────────
@@ -814,7 +838,7 @@ pub mod display {
 | INS-10 | Properties on solids + assemblies: B-rep `mass_props` (S02), per-component/occurrence totals with transforms, mixed selections, "Display component colours" | INS-03, BREP-09, ASM-01, RND-03 | P0 | Done (solid colours visible after UI-22; GPU colour check pending owner) | Box, cylinder and sphere solids: volume, CoM and inertia within 1e-9 relative of analytic. The same part as a mesh (fine tessellation) agrees within the tessellation error bound. A two-occurrence assembly total equals the sum with the parallel-axis rule within 1e-9 relative. The component-colour toggle colours each component distinctly and restores the appearances. |
 | INS-11 | Section analysis on solids + reference bases: caps from B-rep tessellation, `SectionBase::Ref` (construction planes, planar B-rep faces) with fallback warning, plane drag manipulator (UI-06) | INS-09, CON-03, BREP-08, UI-06 | P0 | Done | The INS-02 watertight test passes on tessellations of 20 solid test parts. A section based on a construction plane follows a parameter edit of that plane. A deleted base face keeps the last plane and shows a warning. Dragging the manipulator updates the offset field both ways. |
 | INS-04 | Interference: `interfere::interference` (broad phase, mesh BVH pair test, Manifold intersection volume, B-rep common volume, mixed via tessellation), dialog with pair table, highlight, include-coincident option, "Create bodies" via Combine features | INS-01, INS-08, MESH-05, BREP-04, BREP-09, ASM-01 | P1 | Review | Two cubes overlapping by 2 mm: volume 2·10·10 = 200 ± 1e-6 mm³ (mesh and solid paths). Face-touching cubes → `Touching` (or omitted unless include-coincident). Disjoint → omitted. A 20-body random scene matches the brute-force pair list. "Create bodies" is one undo step. 50 bodies × 100 k tris < 2 s. |
-| INS-05 | Mesh analysis fields + overlays: draft (pull direction, ±θ), accessibility (direction), discrete curvature (mean/Gaussian/min/max), legends, Analysis-folder entries | INS-08, MESH-03, RND-08 | P1 | Todo | Draft on a cylinder wall along its axis = 0 ± 1e-9 rad, and a 5° tapered frustum = 5° ± 0.01° away from edges. Accessibility from +Z of a box with a blind pocket: pocket floor accessible, undercut slot faces not, matching ray-cast ground truth exactly. Curvature on icosphere r = 10 (level 6): mean 0.1 ± 2 %, Gaussian 0.01 ± 3 %; plane 0 ± 1e-9. 1 M-vertex field < 200 ms (curvature), accessibility 1 M < 1 s. |
+| INS-05 | Mesh analysis fields + overlays: draft (pull direction, ±θ), accessibility (direction), discrete curvature (mean/Gaussian/min/max), legends, Analysis-folder entries | INS-08, MESH-03, RND-08 | P1 | Review | Draft on a cylinder wall along its axis = 0 ± 1e-9 rad, and a 5° tapered frustum = 5° ± 0.01° away from edges. Accessibility from +Z of a box with a blind pocket: pocket floor accessible, undercut slot faces not, matching ray-cast ground truth exactly. Curvature on icosphere r = 10 (level 6): mean 0.1 ± 2 %, Gaussian 0.01 ± 3 %; plane 0 ± 1e-9. 1 M-vertex field < 200 ms (curvature), accessibility 1 M < 1 s. |
 | INS-06 | B-rep curvature: exact curvature map at tessellation vertices, curvature comb on edges and sketch curves (RND-07 polylines, auto scale), minimum radius analysis with threshold | INS-05, INS-07, BREP-09 | P1 | Todo | Torus R = 10, r = 2: min radius 2 ± 1e-6, curvature map k1 = 1/2 ± 1e-9. Fillet r = 1 on a box is flagged with threshold 1.5 mm. Comb on a circle r = 5 has constant tooth length within 1e-9 relative. Comb on a B-spline matches finite-difference curvature within 1e-6. |
 | INS-12 | Zebra stripes (RND-08) and B-rep isocurves (S02 `iso_curves`) as overlays, with stripe direction / density controls | INS-05, BREP-08, RND-08 | P1 | Todo | Zebra toggles per body with controls applied; a G1 vs G2 blend test pair shows the expected stripe kink (screenshot test via RND-09). Isocurves of a cylinder face give n_u straight lines and n_v circles within the tessellation deflection. |
 | INS-13 | Section capping leftovers from INS-02: pinch vertices (shared by several boundary loops), crossing loops after snapping capped with splits instead of the fallback, the 1 extra non-manifold edge at snap 0 (thingi10k-130974), and the 10-model `SectionStats` goldens; the same fixes go into MESH-09's capped `plane_cut` | INS-02 | P1 | Todo | 1. All 620 INS-02 corpus cuts are closed and manifold (Done-when 1 of INS-02 at 100 %), and MESH-09's capped cut passes the same set. 2. The `SectionStats` goldens for 10 corpus models are in `tests/golden/`. |
@@ -2112,6 +2136,112 @@ clean; the shell snapshots are unchanged).
 - Bodies in different components can't become a body (would need an assembly-context feature).
 - No "isolate pair" view mode (Fusion dims everything else); the highlight is overlay-only.
 
+### 2026-12-03 - INS-05 analysis fields (lane A)
+
+*Landed:*
+- `amg_features::inspect::fields` (new, `fields.rs`); all loops per vertex over a vertex →
+  incident-face table (`VertexFaces`, faces in id order), chunked through rayon, so every value
+  is bit-identical for any thread count; cancellable with progress.
+  - **Draft:** `draft_angle` / `draft_field` / `draft_from_normals`: β = π/2 − ∠(n, pull) with
+    angle-weighted vertex normals taken to world by the inverse transpose; `DraftClass`,
+    `draft_class` (|β| < θ insufficient, the RND-08 shader rule), `DraftStats`,
+    `DEFAULT_DRAFT` (1°).
+  - **Accessibility:** `accessibility` / `accessibility_with_normals`: 0/1 per vertex; 1 when
+    n·d > 0 and the ray p + ε·n + t·d (ε = `ACCESS_EPS` · bbox diagonal, in body space) hits no
+    triangle of the body (`MeshSpatial::ray_cast`); `accessibility_ray` exposes the ray for
+    ground-truth tests.
+  - **Curvature:** `curvatures` (Meyer et al. 2003: cotangent mean-curvature normal and angle
+    deficit over the mixed Voronoi area; NaN on boundary and non-manifold vertices; deficits
+    below 1e-12 rad are 0) and `curvatures_from_normals` (Rusinkiewicz 2004 per-face second
+    fundamental form fitted to exact vertex normals, rotated into the vertex frame, area
+    weighted; for solid tessellations whose faces are separate patches); `CurvatureKind`,
+    `Curvatures` (min/max from H ± √(H² − K)), `mesh_curvature`; `finite_range`,
+    `quantile_range` for colour ranges.
+- `amg_ui::inspect::analysis` + `analysis_tool` - **Draft Analysis**, **Curvature Map
+  Analysis**, **Accessibility Analysis** (`inspect.{draft,curvature,accessibility}_analysis`,
+  INSPECT ▸ Inspect and SOLID ▸ Inspect, own pictograms, S-key search). One dialog tool for the
+  three: bodies (picked or preselected; none = every mesh and solid body), direction X / Y / Z /
+  View with Flip (draft, accessibility), draft angle θ and gradient range, curvature type,
+  automatic (2–98 % quantiles) or typed range and bands; the legend with class / accessible
+  percentages, vertex count and time; spinner, progress bar and "Cancel analysis" while a job
+  runs. The analysis previews live while the dialog is open (replacing the one being edited);
+  OK lists it in the browser "Analysis" folder (shared with Section Analysis: eye, rename,
+  double-click edit, context menu Edit / Show legend / Delete); "Show legend" opens the new
+  **Analysis Legend** panel (legends of every visible analysis, with Cancel while busy); Cancel
+  drops the preview.
+  - `FieldLayer` (document layer, view state, not saved): computations are `amg-jobs` jobs keyed
+    by body, geometry identity and quantity (direction and placement for draft / accessibility),
+    superseded when nothing shows them; a cancelled one is not restarted until a setting
+    changes; uploads are a second job per (computation, curvature kind), so switching the
+    curvature type re-uploads without recomputing.
+  - **Draft** is drawn by the RND-08 draft shader (`Analysis::Draft { pull, max_angle,
+    required }`) through new per-body shading of the scene (S11 Interface changes): exact per
+    pixel and per occurrence, flat faces stay flat on CAD meshes whose corner vertices are
+    shared. The CPU draft field feeds the legend statistics.
+  - **Curvature** (Rainbow, NaN grey) and **accessibility** (0/1, green above / red below a
+    0.5 boundary) are RND-08 scalar fields (`LayerOut::body_fields`), merged with other layers'
+    fields.
+  - **Solids:** analysed on the scene's display tessellation (the field must match its split
+    per-face vertices): its positions are rebased to f64, its exact OCCT normals drive draft
+    statistics, accessibility and `curvatures_from_normals`.
+
+*Done-when evidence* (16-core dev box, test profile = optimized + debuginfo unless noted):
+- Draft on a cylinder wall along its axis: max |β| 0 rad (identity), 2.2e-16 rad (rigid
+  placement); 5° frustum (24 and 256 segments, identity / rigid / reversed pull) 5° within
+  3.1e-14° away from the caps (`inspect_fields.rs::draft_on_a_cylinder_wall_along_its_axis_is_zero`,
+  `draft_on_a_5_degree_frustum_is_5_degrees`).
+- Accessibility from +Z of a voxel block with a blind pocket and an undercut slot (1858
+  vertices): pocket floor accessible, slot faces not, 302 accessible, 0 differences from a brute
+  Möller–Trumbore ray cast over all triangles; also from other directions
+  (`accessibility_of_a_pocket_and_an_undercut_matches_ray_cast_ground_truth`).
+- Icosphere r = 10, level 6 (40 962 vertices): mean H 0.100000 (worst vertex 0.000 %), Gaussian
+  0.0100007 (worst 0.009 %), min / max 0.1 (0.000 %); jittered plane: max |curvature| 6.8e-15,
+  boundary NaN (`curvature_on_an_icosphere_r10_level6`,
+  `curvature_of_a_plane_is_zero_and_boundaries_are_nan`).
+- 1 M vertices (998 562 vertices, 1 997 120 faces): see the bench line below; the test
+  `one_million_vertex_timings` measured curvature 68.4 ms, draft 50.3 ms,
+  accessibility (BVH included) 86.6 ms.
+- `cargo bench -p amg-features --bench inspect_fields` (release, geodesic sphere 998 562
+  vertices): curvature (mean + Gaussian) **48.5 ms**, min / max 50.0 ms, curvature from normals
+  75.5 ms (budget 200 ms); draft 35.7 ms; accessibility **78.7 ms** of rays plus a one-off BVH
+  build of 228 ms, 307 ms together (budget 1 s).
+- UI: `crates/amg-ui/tests/field_analysis.rs` (kittests, `--features testing`): registration,
+  icons and search; draft shading on the instance, flip, OK → browser row, eye hide / show,
+  double-click edit with live preview and Cancel restoring, Delete; curvature field upload
+  (rainbow, automatic range around 0.1, Gaussian re-upload without recompute, bands and typed
+  range); accessibility 0/1 field with its colours and flip; cancelling a 1 M-vertex
+  computation from the dialog.
+- Busy feedback: every computation (> 100 ms on large meshes) and upload is a job; the dialog
+  and the legend panel show spinner, progress and Cancel; the layer's per-frame work is
+  bookkeeping only (no field math on the UI thread).
+
+*Deviations:*
+- Draft display uses the RND-08 draft shader per body instead of a per-vertex scalar field
+  (crisper and exact; the S05 §6 note "per-vertex fields" still holds for curvature and
+  accessibility). Its colours are RND-08's (blue–white–red over ±range, yellow below θ).
+- `accessibility` self-occlusion is per body (other bodies don't block); the field of an
+  occurrence is computed at the body's first occurrence placement (the draft shader is exact
+  for all occurrences).
+- Additive API beyond the sketch: `draft_field`, `draft_from_normals`, `DraftClass`,
+  `draft_class`, `DraftStats`, `accessibility_with_normals`, `accessibility_ray`, `ACCESS_EPS`,
+  `DEFAULT_DRAFT`, `Curvatures`, `curvatures`, `curvatures_from_normals`, `vertex_normals`,
+  `VertexFaces`, `finite_range`, `quantile_range`; `CurvatureKind` derives `Hash`, `Ord`,
+  `Default` and has `ALL`, `label`, `unit`. `draft_angle` keeps its sketch signature.
+
+*Leftovers:*
+- Accessibility (and curvature) on flat CAD meshes are per-vertex, so a shared corner vertex
+  blends its faces; crisp per-face colouring needs a per-face scalar buffer in RND-08 (already
+  requested by S16 AM-12).
+- No pull direction from a picked face / edge (only axes and the view direction).
+- Solids without a display mesh yet (tessellating) are counted as computing until it arrives.
+- INS-06 exact B-rep curvature replaces `curvatures_from_normals` for solids when it lands.
+- OK does not open the legend panel by itself (Fusion shows the legend with the analysis): when
+  it did, the timing of the UI-29 busy audit changed so that the INS-03 Properties panel's OCCT
+  "Mass properties" job was still running when the test process exited, and the process died
+  with 0xC0000005 after the test passed (`--features testing,occt`; draining the jobs before
+  exit, or not opening the panel, made it pass every time). That is a latent hazard of its own
+  (any OCCT job in flight at process exit); recorded for lane D under S11 Interface changes.
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -2233,3 +2363,17 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   `amg_mesh::{boolean, plane_cut}`, S02 `interference` / `distance` / `mass_props`.
 - `amg-ui` framework: one row in `icons::cmd::INSPECT_SET` (`inspect-interference`, S11 UI-24
   table) with its SVG and generator line; recorded under S11 Interface changes.
+
+### 2026-12-03 - INS-05 (lane A) - additive
+- `amg_features::inspect::fields`: the additions listed under the Refinement log entry
+  (2026-12-03 INS-05); `draft_angle`, `accessibility`, `CurvatureKind` and `mesh_curvature`
+  keep their sketch signatures (`CurvatureKind` gains derives and helpers).
+- `amg-ui::inspect` (lane A): `analysis` (`FieldLayer`, `FieldAnalysis`, `AnalysisKind`,
+  `LEGEND_PANEL`, legends) and `analysis_tool::AnalysisTool`; the section browser provider's
+  "Analysis" folder also lists the surface analyses (`inspect.field/<id>` rows).
+- Uses, unchanged: RND-08 `Shading::{Field, Analysis(Analysis::Draft)}`, `FieldBinding`,
+  `legend`, `colormap_rgb`; `MeshSpatial::ray_cast` (MESH-03).
+- `amg-ui` framework (S11 Interface changes 2026-12-03, INS-05): per-body shading
+  (`scene::BodyShadings`, `SceneAdapter::{set_body_shadings, body_shadings}`,
+  `LayerOut::body_shadings`), `AppCx::invalidate_browser` (and the browser keeps an
+  invalidation made by a provider action), three `INSPECT_SET` pictograms.
