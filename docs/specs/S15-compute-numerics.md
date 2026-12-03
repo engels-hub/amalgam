@@ -461,7 +461,7 @@ pub fn q1_poisson(nodes: u32, coeff: Option<&DenseGrid<f32>> /* per cell */) -> 
 pub fn q1_elasticity(nodes: u32, support: Support, nu: f64) -> (SymCsr, SymCsr /* mass */, Vec<f64> /* load */);
 pub fn simp_field(cells: u32, contrast: f32, seed: u64) -> DenseGrid<f32>;
 
-// ───────────── amg_compute::iter (CMP-08) ─────────────
+// ───────────── amg_compute::iter (CMP-08; `LinearOperator` + `impl for SymCsr` landed with CMP-04) ─────────────
 /// CPU operator in f64.
 pub trait LinearOperator: Send + Sync {
     fn dim(&self) -> usize;
@@ -602,45 +602,73 @@ impl<R: GpuReal> GridLevelOperator<R> for Q1Poisson<R> {}
 pub trait ShiftInvert {
     fn shift(&self) -> f64;
     fn solve(&mut self, rhs: &mut [f64]) -> ComputeResult<()>;
+    /// `rhs` is n × nrhs, column-major. Default: `solve` per column; the CMP-03 shifts override it.
+    fn solve_many(&mut self, rhs: &mut [f64], nrhs: usize) -> ComputeResult<()> { /* per column */ }
     /// Sturm count (negative pivots); `None` when the factorisation cannot report it.
     fn inertia(&self) -> Option<Inertia>;
 }
-/// Factors K − σB with CMP-03 (Cholesky for σ < 0 in vibration mode, else LBLᵀ).
-pub struct CholeskyShift { /* ... */ }
-pub struct LdltShift { /* ... */ }
-impl CholeskyShift { pub fn new(k: &SymCsr, b: &SymCsr, sigma: f64, opts: &FactorOpts, ctx: &JobCtx) -> ComputeResult<Self>; }
-impl LdltShift { pub fn new(k: &SymCsr, b: &SymCsr, sigma: f64, opts: &FactorOpts, ctx: &JobCtx) -> ComputeResult<Self>; }
+/// K − σB = L·Lᵀ (CMP-03): vibration σ below λ₁ (σ < 0 for free-free), buckling σ = 0.
+/// `NotPositiveDefinite` otherwise. Its inertia is all positive.
+pub struct CholeskyShift { /* σ, Cholesky */ }
+impl CholeskyShift {
+    pub fn new(k: &SymCsr, b: &SymCsr, sigma: f64, opts: &FactorOpts, ctx: &JobCtx) -> ComputeResult<Self>;
+    pub fn cholesky(&self) -> &Cholesky;
+    pub fn pivots(&self) -> PivotReport;
+}
+/// K − σB = L·B·Lᵀ (CMP-03 Bunch–Kaufman), any σ, with inertia. `Singular` (row 0, unknown)
+/// when σ is numerically an eigenvalue (a zero pivot).
+pub struct LdltShift { /* σ, Ldlt */ }
+impl LdltShift {
+    pub fn new(k: &SymCsr, b: &SymCsr, sigma: f64, opts: &FactorOpts, ctx: &JobCtx) -> ComputeResult<Self>;
+    pub fn ldlt(&self) -> &Ldlt;
+}
 impl ShiftInvert for CholeskyShift {} impl ShiftInvert for LdltShift {}
+/// One symbolic analysis of the union pattern of K and B, factored at any σ (band re-shifts).
+pub struct ShiftFactory<'a> { /* k, b, Arc<SymbolicFactor> */ }
+impl<'a> ShiftFactory<'a> {
+    pub fn new(k: &'a SymCsr, b: &'a SymCsr, opts: &FactorOpts) -> ComputeResult<Self>;
+    pub fn symbolic(&self) -> &std::sync::Arc<SymbolicFactor>;
+    pub fn cholesky(&self, sigma: f64, ctx: &JobCtx) -> ComputeResult<CholeskyShift>;
+    pub fn ldlt(&self, sigma: f64, ctx: &JobCtx) -> ComputeResult<LdltShift>;
+    /// The `reshift` argument of `lanczos`: an `LdltShift` at each σ asked for.
+    pub fn reshift(&self, ctx: &JobCtx) -> impl FnMut(f64) -> ComputeResult<Box<dyn ShiftInvert>> + '_;
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EigenMode {
-    /// K φ = λ M φ, M SPD; vectors M-orthonormal.
+    /// K φ = λ M φ, M SPD (or semidefinite); operator (K − σM)⁻¹M; vectors M-orthonormal.
     Vibration,
-    /// K φ = λ K_G φ, K SPD, K_G indefinite; vectors K-orthonormal.
+    /// K φ = λ K_G φ, K SPD, K_G indefinite; operator (K − σK_G)⁻¹K (σ ≠ 0) or K⁻¹K_G (σ = 0);
+    /// vectors K-orthonormal.
     Buckling,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Which { Nearest { count: u32 } /* nearest σ */, Band { lo: f64, hi: f64, max: u32 } }
+pub enum Which { Nearest { count: u32 } /* nearest σ of `op` */, Band { lo: f64, hi: f64, max: u32 } }
 #[derive(Clone, Copy, Debug)]
 pub struct LanczosOpts {
     pub mode: EigenMode, pub which: Which,
-    pub tol: f64,                                     // 1e-10 relative residual
+    pub tol: f64,                                     // 1e-10: ‖C·x − θ·x‖ ≤ tol·|θ| on the shift-inverted operator C
     pub subspace: Option<u32>,                        // default max(2·count + 10, 30)
-    pub max_restarts: u32,                            // 50
+    pub max_restarts: u32,                            // 50 per run
     pub seed: u64,                                    // start vector (deterministic)
+    pub block: Option<u32>,                           // vectors per step (blocked solve); default 1
 }
+impl LanczosOpts { pub fn new(mode: EigenMode, which: Which) -> Self; }
 #[derive(Clone, Debug)]
 pub struct EigenResult {
-    pub values: Vec<f64>,                             // ascending
+    pub values: Vec<f64>,                             // ascending (Rayleigh quotients)
     pub vectors: Vec<f64>,                            // n × values.len(), column-major
     pub residuals: Vec<f64>,                          // ‖Kφ − λBφ‖ / (|λ|·‖Bφ‖ + ‖Kφ‖)
     pub restarts: u32, pub solves: u32,
     /// Band mode: Sturm count in [lo, hi] matched the number found.
     pub sturm_checked: bool,
+    pub band_count: Option<u32>,                      // Band with Sturm counts: eigenvalues in [lo, hi]
+    pub truncated: bool,                              // Band: more than `max`; the `max` lowest returned
 }
-impl EigenResult { pub fn vector(&self, i: usize) -> &[f64]; }
-/// `b` is M (vibration) or K_G (buckling). Band mode needs `inertia()` and may call
-/// `reshift` to factor at a new σ inside the band.
+impl EigenResult { pub fn vector(&self, i: usize) -> &[f64]; pub fn len(&self) -> usize; pub fn is_empty(&self) -> bool; }
+/// `b` is M (vibration) or K_G (buckling). Band mode needs `inertia()` and `reshift` (to factor
+/// at the band ends and at new σ inside the band; one such factorisation alive at a time);
+/// without them it searches from `op` alone and `sturm_checked` is false.
 pub fn lanczos(k: &dyn LinearOperator, b: &dyn LinearOperator, op: &mut dyn ShiftInvert,
                reshift: Option<&mut dyn FnMut(f64) -> ComputeResult<Box<dyn ShiftInvert>>>,
                opts: &LanczosOpts, ctx: &JobCtx) -> ComputeResult<EigenResult>;
@@ -685,7 +713,7 @@ harness; measured numbers go into the Refinement log.
 | CMP-01 | GPU primitives: reduce (sum/min/max on f32/f64/u32/i32), dot and segmented reduce (f32/f64), exclusive/inclusive scan, compaction, stable radix sort (keys + optional values, `key_bits`), `AtomicCounter`, `cpu` references; benchmarks vs CPU | CMP-07 | P1 | Done | 1. Every primitive equals its `cpu` reference on sizes {0, 1, 255, 256, 257, 65 537, 2²⁰ + 7, 2²⁴} with random data, on WARP and the reference GPU: integers exactly, f32 sums bit-equal to the tree-order reference on the reference GPU and within n·ε₃₂·Σ\|x\| on WARP. The f64 variants (reduce, dot, segmented reduce) pass the same sizes on the f64 gate, bit-equal to the f64 tree-order reference; on WARP they are skipped by the CMP-07 rule, and an f64 call there returns `Unsupported`. 2. Same input → bit-identical output over 3 runs (both precisions). 3. Sort is stable (equal keys keep value order; property test vs `slice::sort_by_key`). 4. Benches (reference GPU, 2²⁶ elements): reduce f32 ≥ 60 % of the measured device-to-device copy bandwidth; scan u32 ≥ 30 %; sort of 2²⁴ key-value pairs ≥ 1 G pairs/s and ≥ 3× rayon `par_sort_by_key` on the CPU; f64 reduce and dot on Vulkan recorded (no bar); numbers recorded. |
 | CMP-02 | Grids: `DenseGrid<T>`, `BrickGrid<T>` (two-level tree, `BrickLayout::{CELLS, CORNERS}`, fills, aprons, Morton `canonicalize`, `content_hash`), `GpuBrickGrid` (upload/download, deterministic scan-based `allocate`), `brick_grid_wgsl` | CMP-01 | P1 | Done | 1. Sphere r = 50 at cell 0.5 baked as `d / cell` into `BrickGrid<f16>` (`CORNERS`, band ±4 cells, inside tiles Fill1): CPU `trilinear` error vs the analytic distance ≤ 0.01 cell inside the band; sign correct everywhere in the box (fills). 2. A GPU kernel using `bg_trilinear` at 1 M random points equals CPU `trilinear` within 1e-3 cell (WARP and reference GPU). 3. GPU `allocate` from a mask gives buffers bit-identical over 3 runs and the same brick order as CPU `canonicalize`; upload → download round-trips bit-exactly for f16, f32, u8. 4. Grids built in two insertion orders have equal `content_hash` after `canonicalize`. 5. Sphere r = 100 at cell 0.1: index (root + tiles) ≤ 10 % of brick bytes; bytes recorded. 6. Bench: ≥ 0.5 G `bg_trilinear` samples/s at random in-band points on the reference GPU. 7. A box needing > 2²⁴ root tiles returns `Shape`. |
 | CMP-03 | Sparse direct: `SymCsr` (upper CSR, validation, deterministic `spmv`, `add_scaled`), `TripletBuilder`, `SymbolicFactor` (reusable, `estimate`), `Cholesky` and `Ldlt` (faer, LBLᵀ) with multi-RHS, `PivotReport`, `Inertia`; `testprob` generators | FND-03, FND-04 | P1 | Done | (1–3 narrowed by the owner, 2026-11-11: measurements recorded, no bar; the 20 s / 1 M targets move to CMP-10 + FEM-08, see Refinement log.) 1. `q1_elasticity(55, Clamped)` (499 125 DOF): analyse + factor + solve time recorded for AMD and for a geometric nested-dissection ordering, relative residual ≤ 1e-10. 2. `q1_elasticity(70, Clamped)` (1 029 000 DOF): `SymbolicFactor::estimate()` recorded from the analysis alone (AMD and ND); factored only where the estimate fits in RAM. 3. `solve_many` with 6 RHS vs one `solve_in_place`: ratio recorded. 4. `q1_elasticity(_, Free)` gives `NotPositiveDefinite` with a row, or a `PivotReport` with `below_threshold`; never a panic. 5. `Ldlt::inertia` on random diagonal-plus-low-rank matrices equals the dense eigenvalue sign count (proptest). 6. Re-factoring with new values on the same pattern skips analysis (counter). 7. Factor and solve are bit-identical over 2 runs; `spmv` bit-identical across 1, 4, 16 threads. 8. `from_raw` rejects unsorted, lower or out-of-range input with `InvalidMatrix`. |
-| CMP-04 | Eigen: thick-restart shift-invert Lanczos (`lanczos`) with full B-reorthogonalisation, `EigenMode::{Vibration, Buckling}`, `Which::{Nearest, Band}` with Sturm check and re-shift, `ShiftInvert` callback, `CholeskyShift`, `LdltShift` | CMP-03 | P1 | Todo | 1. 50 random sparse SPD pencils (n ≤ 3 000): the 10 eigenvalues nearest σ match faer's dense generalised solver within 1e-10 relative; ‖ΦᵀBΦ − I‖∞ ≤ 1e-10. 2. Free-free `q1_elasticity(20, Free)` with σ < 0: exactly 6 values with \|λ\| ≤ 1e-8·λ₇, then the next 4 within 1e-9 of dense. 3. Band mode finds every eigenvalue in [lo, hi] on 20 pencils (vs dense), `sturm_checked` true; a band with more than `max` values returns the `max` lowest and says so. 4. Buckling mode on a pencil with known eigenvalues (indefinite K_G) within 1e-9. 5. Bench: `q1_elasticity(55, Clamped)`, 8 modes, including the factorisation, ≤ 40 s (FEM-07 budget 60 s). 6. Cancel during iterations returns `Cancelled` within 1 s after the factorisation ends. |
+| CMP-04 | Eigen: thick-restart shift-invert Lanczos (`lanczos`) with full B-reorthogonalisation, `EigenMode::{Vibration, Buckling}`, `Which::{Nearest, Band}` with Sturm check and re-shift, `ShiftInvert` callback, `CholeskyShift`, `LdltShift` | CMP-03 | P1 | Review | 1. 50 random sparse SPD pencils (n ≤ 3 000): the 10 eigenvalues nearest σ match faer's dense generalised solver within 1e-10 relative; ‖ΦᵀBΦ − I‖∞ ≤ 1e-10. 2. Free-free `q1_elasticity(20, Free)` with σ < 0: exactly 6 values with \|λ\| ≤ 1e-8·λ₇, then the next 4 within 1e-9 of dense. 3. Band mode finds every eigenvalue in [lo, hi] on 20 pencils (vs dense), `sturm_checked` true; a band with more than `max` values returns the `max` lowest and says so. 4. Buckling mode on a pencil with known eigenvalues (indefinite K_G) within 1e-9. 5. (Narrowed 2026-12-03 by the coordinator, owner precedent CMP-03 2026-11-11; see Refinement log.) Guard bench: `q1_elasticity(45, Clamped)` (273 375 DOF), 8 modes, including the factorisation, ≤ 40 s. `q1_elasticity(55, Clamped)` (499 125 DOF) is a recorded measurement (84.6 s); larger modal problems go to GPU LOBPCG (CMP-09) / the FEM-08 iterative route (FEM-07 budget 60 s). 6. Cancel during iterations returns `Cancelled` within 1 s after the factorisation ends. |
 | CMP-08 | Iterative core: `LinearOperator`, `CpuPreconditioner`, `GpuOperator<R>`, `GpuPreconditioner<R>`; `GpuCsr<R>` (full storage, `update_values`); `Jacobi`, `BlockJacobi3`, `Chebyshev` (Lanczos bounds, `smooth`), all generic over f32/f64; `pcg_cpu`, `pcg_gpu<R>` (async convergence checks) on a crate-private `VectorBackend`; `refine`; `GpuSystem` + `solve_gpu` (precision-path selection) | CMP-01, CMP-03 | P1 | Todo | 1. `pcg_gpu` and `pcg_cpu` on `q1_poisson(65)` and `q1_elasticity(40)` reach 1e-5 relative residual with iteration counts within 2 % of each other: f32 on WARP and the reference GPU (DX12), f64 on the f64 gate. 2. `solve_gpu` with `BlockJacobi3` on `q1_elasticity(70)` reaches ‖r‖/‖b‖ ≤ 1e-8 (f64 CPU residual) on both paths, and both solutions match CMP-03 Cholesky within 1e-7 in relative energy norm: the F32 path on the reference GPU (DX12) and the F64 path on the f64 gate, where it needs exactly one outer step; on the same Vulkan device with `ForceF32` the F32 path meets the same bounds (both paths on one device). 3. Bench: `q1_elasticity(70)` with `BlockJacobi3` ≥ 250 PCG iterations/s on the F32 path on the default (DX12) reference device (the budget bar); GPU idle between submissions ≤ 10 % (timestamps). F64-path iterations/s and total `solve_gpu` time on Vulkan recorded next to the F32 numbers (no bar; input to open question 8). 4. Iteration counts and results bit-identical over 3 runs, on each path. 5. `Chebyshev` λmax estimate within 5 % of the dense value on a 3 000-DOF problem (both precisions). 6. Cancel returns `Cancelled` within 100 ms; device loss returns an error. 7. A `GpuSystem` built from `PrecisionPolicy::Auto` takes the F32 path on WARP and the F64 path on the f64 gate (`GpuSolveStats::precision`); building an f64 `GpuCsr` on WARP returns `Unsupported`. |
 | CMP-05 | Geometric multigrid for structured grids: `GridLevelOperator<R>`, `Gmg<R>` (Chebyshev–Jacobi smoothing, trilinear transfer, re-discretised coarse levels, padding to `2^k·m + 1`, fixed masks, coarse CPU Cholesky, `update`), `Q1Poisson<R>` reference operator, all generic over f32/f64; MGPCG | CMP-08, CMP-02 | P1 | Todo | 1. `Q1Poisson` with a `simp_field` coefficient (contrast 1e3), clamped on one face: MGPCG reaches 1e-6 relative residual in ≤ 25 iterations at 129³ nodes, and the 257³ count is ≤ 1.2× the 129³ count (h-independence); on the F32 path (reference GPU, DX12) and the F64 path (f64 gate). 2. Bench: 257³ nodes (16 974 593 DOF) solve < 2 s on the reference GPU on the F32 path (default DX12 device; headroom for GEN-03's 1 M-voxel elasticity < 2 s). F64-path time on Vulkan recorded (no bar; input to open question 8). 3. Contrast 1e6: iteration counts recorded for both paths (no limit). 4. Non-`2^k·m + 1` dims (e.g. 100³) converge within 1.3× the padded power-of-two case. 5. `update` after a coefficient change reuses all buffers (allocation counter) and gives the same iterations as a fresh `build`. 6. Matches `pcg_cpu` + Cholesky reference within 1e-5 relative on 33³, on both paths (f32 also on WARP). |
 | CMP-06 | Optional CUDA backend (`cudarc`, NVRTC at runtime) behind feature `cuda`: `VectorBackend` impl, CSR SpMV, Chebyshev, `SolverDevice::Cuda`, f32 and f64 (precision chosen by `SolverDevice::precision`); Phase 5, started only if the wgpu solver benchmarks miss their budgets (QUESTIONS #80 (b), ADR-004) | CMP-05, CMP-08 | P2 | Todo | Gate: scheduled only if CMP-08 bench 3 or CMP-05 bench 2, or the FEM-08 / GEN-03 budget benches built on them, miss their budgets on wgpu; otherwise it stays Todo. 1. Builds and tests pass with and without `cuda`; without a CUDA driver `SolverDevice::Cuda` creation returns an error, not a crash. 2. CMP-08 test 1 and CMP-05 test 1 pass on CUDA in f32 and f64. 3. Bench table CUDA vs wgpu for CMP-08 bench 3 and CMP-05 bench 2, per precision path, recorded; CUDA becomes the default only if ≥ 1.5× faster than wgpu on the same path (owner decides). |
@@ -726,7 +754,7 @@ Status values: `Todo`, `Refining`, `Ready`, `In progress (agent/branch)`, `Revie
 | Target | Value | Tied to |
 |---|---|---|
 | Direct solve, 499 k DOF 3-D elasticity (CMP-03 measured; target moved to CMP-10 + FEM-08, owner 2026-11-11) | ≤ 20 s analyse + factor + solve (CMP-03: AMD 413 s under load, ND 42.6 s idle; CMP-10 `NestedDissection`: grid 33.5 s, TET10 bracket 18.4 s) | vision FEA 500 k DOF < 30 s (S13 note §8.1 split) |
-| Modal, 499 k DOF, 8 modes (CMP-04) | ≤ 40 s | FEM-07 < 60 s |
+| Modal, 8 modes incl. factorisation (CMP-04; narrowed 2026-12-03) | ≤ 40 s at 273 k DOF (guard); 499 k DOF recorded: 84.6 s (factor 37.4 s + Lanczos 45.3 s), larger models to CMP-09 / FEM-08 | FEM-07 < 60 s |
 | GPU PCG throughput, 1.03 M DOF elasticity (CMP-08) | ≥ 250 iterations/s | FEM-08 2 M DOF < 60 s |
 | MGPCG, 17 M DOF scalar Q1 (CMP-05) | < 2 s, ≤ 25 iterations at 129³ | GEN-03 1 M voxels < 2 s; vision topopt 1 M voxels × 100 iterations < 5 min |
 | Primitives (CMP-01) | reduce ≥ 60 %, scan ≥ 30 % of copy bandwidth; sort ≥ 1 G pairs/s | AM-13, IMP-02 |
@@ -1260,7 +1288,109 @@ for the golden file. `half` was already in use (CMP-07).
   2 skipped (the existing `#[ignore]` cases); the grid tests also pass on WARP and Vulkan.
   Workspace clippy left to the coordinator.
 
+### 2026-12-03 - CMP-04 shift-invert Lanczos (lane F implementation)
+- **Landed** (`crates/amg-compute`, no new dependency): `eigen` (`lanczos`, `EigenMode`, `Which`,
+  `LanczosOpts`, `EigenResult`, `ShiftInvert`, `CholeskyShift`, `LdltShift`, `ShiftFactory`) and
+  `iter::LinearOperator` with `impl LinearOperator for SymCsr` (the CMP-08 definition, created
+  here because `lanczos` takes it; CMP-08 adds the rest of `iter`). Tests: `tests/eigen.rs` (17)
+  and unit tests in `eigen::{dense, krylov, band}` and `iter` (7). Bench: `benches/eigen.rs`.
+- **Algorithm** (note §6): block Krylov–Schur form of thick-restart Lanczos (Wu–Simon; Stewart):
+  `P`-orthonormal basis (P = M in vibration, K in buckling), projection `T` and coupling `E` with
+  `C·V = V·T + Q·E`; residual estimates `‖E·y‖`; restarts keep `count + (m − count)/2` Ritz
+  vectors. Full re-orthogonalisation against locked vectors and the basis by classical
+  Gram–Schmidt twice (DGKS third pass when needed), then modified Gram–Schmidt inside a block in
+  the `P` inner product. A numerically rank-deficient new block is refilled with random vectors.
+  Vibration starts from `C·random` (range of C; purges infinite eigenvalues of a singular M).
+  Buckling uses `(K − σK_G)⁻¹K` (σ ≠ 0, θ = λ/(λ − σ)) or `K⁻¹K_G` (σ = 0, θ = 1/λ), both
+  K-self-adjoint. Values are Rayleigh quotients; `residuals` are in the original pencil.
+  Tall-skinny kernels reduce over fixed 4096-row chunks summed in order, so results are
+  bit-identical for any thread count (unit test) and over runs (test).
+- **Block size (deviation from a block default):** `LanczosOpts::block` (default 1) was added.
+  Measured solves for 8–10 modes: `q1_elasticity(20)` free/clamped and `(30)` clamped: block 1
+  36, block 2 54–58, block 3 72–87, block 4 76–96, block 6 102–228 (subspace 30–60); random
+  interior pencils block 1 35–39 vs block 6 96–168. Blocked solves gave no per-column gain at
+  499 k DOF on this machine (`solve_many(1/2/4/6)` 0.87 / 2.35 / 2.43 / 4.00 s; CMP-10 had
+  1.94 s for 6 under other load), so single-vector steps are the default.
+- **Multiplicities:** single-vector Lanczos missed one copy of a double eigenvalue (5.728) of the
+  free-free cube. `Which::Nearest` therefore ends with a probe: the converged pairs are locked
+  and a fresh random run converges the nearest remaining eigenvalue, first to 1e-2 (a probe Ritz
+  value nearer σ than the farthest pair proves a miss: Ritz values interlace), then, only if it
+  is nearer (or within 2 % of the boundary), to `tol` from the probe vector; it replaces the
+  farthest pair and the probe repeats. Cost: +7 to +13 solves per 8-mode run (+20 with a 1e-4
+  look). `Which::Band` relies on its Sturm counts instead.
+- **Band search:** spectrum slicing. Sturm counts κ(τ) from `inertia()` (vibration: negative
+  pivots; buckling: ±negative pivots by the sign of τ, since they count eigenvalues between 0
+  and τ). The lowest interval with fewer values found than κ says gets a run from an end that is
+  already factored (above its lower end or below its upper end), deflated against all values
+  found; an incomplete interval is split at a new shift halfway between the last value found and
+  the next Ritz value. Only one factorisation made by `reshift` is alive at a time (500 k DOF
+  factors are ~8 GiB). A shift that hits an eigenvalue (zero pivot) is nudged by 1e-10 of the
+  band scale. With more than `max` values the lowest `max` are returned once the intervals below
+  them are verified (`truncated`, `band_count`). Without `reshift` or inertia it falls back to
+  nearest-σ runs with growing count (`sturm_checked` false).
+- **`tol`** applies to the shift-inverted operator (ARPACK's test). The original-pencil residual
+  is larger by up to ≈ λmax/λ for stiff models (499 k DOF: up to 1.5e-8 at tol 1e-10); the
+  eigenvalues are unaffected (tol 1e-6 changes them by 3.6e-11 relative).
+- **Done-when results:**
+  1. Met. 50 random sparse SPD pencils, n 60–3000 (5 at n = 3000), half with σ below the
+     spectrum (`CholeskyShift`), half inside it (`LdltShift`): the 10 values nearest σ match the
+     dense reduction (faer Cholesky of M, `L⁻¹KL⁻ᵀ`, self-adjoint eigenvalues) within 1e-10
+     relative; ‖ΦᵀMΦ − I‖∞ ≤ 1.7e-14; residuals ≤ 2.2e-10; 46–118 solves.
+  2. Met. `q1_elasticity(20, Free)` (24 000 DOF), σ = −0.05·λ₇: exactly 6 values with
+     |λ| ≤ 6e-14 (≤ 2e-14·λ₇), then 3.1550539790 (×2) and 5.7284790863 (×2) within 2.3e-12 of
+     dense. The dense reference block-diagonalises the cube by its three mirror planes (8 parity
+     sectors of 3 000 DOF, mirror symmetry of K and M asserted), each solved densely. 84 solves
+     (including a probe that found the second 5.728).
+  3. Met. 20 random pencils, bands of 1–30 values at the bottom and inside the spectrum:
+     every value found within 1e-10 of dense, `sturm_checked`, `band_count` exact. A band of 60
+     values with `max` 12 returns the 12 lowest with `truncated`. A doubled pencil (every
+     eigenvalue twice) returns all 32 values of a 16-value band. Buckling bands on random pencils
+     also match.
+  4. Met. Pencils `K = Pᵀdiag(k)P`, `K_G = Pᵀdiag(g)P` (sparse unit lower-triangular P, g of both
+     signs and some zeros, so the eigenvalues k/g are known), n = 400 / 1 500 / 3 000, σ = 0
+     (Cholesky) and σ inside the positive spectrum (LBLᵀ): the 8 nearest within 1e-9 relative,
+     ‖ΦᵀKΦ − I‖∞ ≤ 1e-10. Random buckling pencils match dense (nearest and band).
+  5. Narrowed (coordinator 2026-12-03, owner precedent CMP-03 2026-11-11; owner to confirm the
+     budget). Release bench, 16 rayon threads, ND ordering, σ = 0, default options. Recorded at
+     499 125 DOF (`AMG_BENCH_NODES=55`; taken while a full gate and another worker were running,
+     CPU load 12–28 %): analyse 1.91 s + factor 37.42 s + Lanczos 45.27 s (49 solves:
+     36 main + 13 probe; 0.92 s per solve with orthogonalisation; one solve 0.87 s) =
+     **84.6 s**; factor 8.62e8 non-zeros, 7.68 GiB. An earlier run under heavier load: factor
+     79.4 s, total 127.4 s. Same factorisation: tol 1e-8 / 1e-6 → 47 / 45 solves (43.1 / 41.2 s),
+     block 2 / 4 → 70 / 106 solves (64.7 / 95.6 s). The factorisation alone (31–40 s here) nearly
+     uses the 40 s bar, so it is out of reach for this size with the direct path. Guard sizes:
+     `q1_elasticity(40)` 192 000 DOF 22.1 s, `q1_elasticity(45)` 273 375 DOF **31.1 s** (analyse
+     0.95 + factor 10.57 + Lanczos 19.53 s, 49 solves; CPU load 15 %). The same guard while
+     another worker's gate ran (load 33–57 %): 40.6 s and 39.7 s (factor 17–18 s), and 87.4 s at
+     72 % load, so the bar is for an idle machine. The bench now defaults to the 273 k guard (bar
+     asserted with `AMG_STRICT_TIMING=1`); larger modal problems go to GPU LOBPCG (CMP-09) / the
+     FEM-08 iterative route.
+  6. Met. Cancellation is checked before and after every blocked solve call and inside
+     factorisations. Test (`q1_elasticity(24)`, cancel as the 3rd solve starts): returns
+     `Cancelled` after that solve; a cancel arriving during a band re-shift factorisation returns
+     4 ms after it ends. Bench at 499 k DOF, cancel as the 5th solve starts (worst case, a whole
+     solve still runs): **0.85 s**; 273 k DOF: 0.36 s. A blocked solve call is halved for later
+     calls once one call takes over 0.9 s (only matters for `block > 1`).
+- **Busy feedback:** `lanczos` reports progress (`converged of count`) and a message through its
+  `JobCtx`; no UI here (FEM-07 runs it in a job).
+- **Gates:** `cargo fmt -p amg-compute --check`, `cargo clippy -p amg-compute --all-targets
+  --all-features -- -D warnings`, `cargo clippy --workspace --all-targets -- -D warnings` (with
+  `AMG_VCPKG_INSTALLED`), `cargo nextest run -p amg-compute` (148 passed, 2 skipped: the existing
+  `#[ignore]` cases; GPU tests on WARP) pass. No GPU code touched.
+- **Leftovers:** CMP-09 (LOBPCG) should compare against `lanczos` (its Done-when 1). FEM-07:
+  use `FactorOpts::for_mesh` and `CholeskyShift` at σ < 0 for free-free models; S13 constraint
+  handling plugs in through `ShiftInvert`. A blocked-solve speed-up needs faer changes (CMP-03
+  leftover). Possible follow-ups: an option to skip the multiplicity probe (saves ~25 % of the
+  solves on models without symmetry).
+
 ## Interface changes
+### 2026-12-03: from CMP-04 (lane F; applied, additive)
+- **`amg-compute` (CMP-08 module, same lane):** `amg_compute::iter` created with only
+  `LinearOperator` and `impl LinearOperator for SymCsr`, as in the CMP-08 Interfaces; CMP-08 adds
+  the rest of the module. Additions beyond the CMP-04 Interfaces block: `ShiftInvert::solve_many`
+  (default method), `LanczosOpts::{block, new}`, `EigenResult::{band_count, truncated, len,
+  is_empty}`, `ShiftFactory`, `CholeskyShift::{cholesky, pivots}`, `LdltShift::ldlt`. No change
+  to other crates or lanes.
 ### 2026-11-28: from CMP-02 (lane F; applied, additive)
 - **`amg-compute` (CMP-01 code, same lane):** crate-private `Primitives::scan_flags` (the
   existing flag-transform scan path, used by `GpuBrickGrid::allocate`). No change to other lanes.

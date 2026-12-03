@@ -2,8 +2,8 @@
 //!
 //! Spec: S15. Lane: F. Design note: `docs/notes/compute-numerics.md`.
 //!
-//! Today this crate has the GPU layer (CMP-07), the GPU primitives (CMP-01), the grids (CMP-02)
-//! and the sparse direct solvers (CMP-03):
+//! Today this crate has the GPU layer (CMP-07), the GPU primitives (CMP-01), the grids (CMP-02),
+//! the sparse direct solvers (CMP-03) and the Lanczos eigen solver (CMP-04):
 //! - [`precision`]: which floating-point precision GPU numeric kernels run in on a device.
 //! - [`gpu`] (feature `gpu`): typed buffers, kernels, the dispatch context and the WGSL prelude.
 //! - [`prim`]: reduce, dot, segmented reduce, scan, compaction, radix sort and `AtomicCounter`
@@ -11,14 +11,19 @@
 //! - [`grid`]: `DenseGrid`, the sparse `BrickGrid` and (feature `gpu`) its GPU mirror
 //!   `GpuBrickGrid` with generated WGSL accessors (CMP-02).
 //! - [`sparse`]: `SymCsr`, symbolic analysis, Cholesky and Bunch–Kaufman LDLᵀ on faer.
+//! - [`eigen`]: thick-restart shift-invert block Lanczos for vibration and buckling pencils,
+//!   with nearest-σ and Sturm-checked band searches (CMP-04).
+//! - [`iter`]: the CPU [`iter::LinearOperator`] (CMP-04; CMP-08 adds the iterative solvers).
 //! - [`testprob`]: structured Q1 Poisson and elasticity problems and a TET10 bracket for tests
 //!   and benches.
 //!
 //! Numeric kernels are written once over the WGSL alias `real`, which the prelude binds to f64
 //! on a device with `SHADER_F64` and to f32 elsewhere (ADR-004 note of 2026-11-09).
 
+pub mod eigen;
 mod error;
 pub mod grid;
+pub mod iter;
 pub mod precision;
 pub mod prim;
 pub mod sparse;

@@ -52,5 +52,9 @@ harness = false
 name = "sparse_direct"
 harness = false
 
+[[bench]]
+name = "eigen"
+harness = false
+
 [lints]
 workspace = true
