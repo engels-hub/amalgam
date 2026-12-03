@@ -1,0 +1,42 @@
+# The `amalgam` wheel (S18 SCR-01): headless Python API over amg-script.
+#
+# Build (Windows, see docs/specs/S18-scripting-cli.md, SCR-01 log):
+#   set AMG_OCCT_DIR and AMG_VCPKG_INSTALLED (vcpkg trees), then in crates/amg-script:
+#   maturin build --release --features extension-module,occt -o <raw>
+#       (the features must be on the command line: maturin cannot detect the optional pyo3
+#        from the `features` key below)
+#   delvewheel repair --add-path C:/Windows/System32 --include concrt140.dll -w <out> <raw>/*.whl
+#       (bundles msvcp140.dll and concrt140.dll, the MSVC C++ runtime OCCT needs; Python itself
+#        only ships vcruntime140*.dll)
+# For tests, prefer `maturin build --profile dev ...` + `pip install` over `maturin develop`.
+# Not published to PyPI (S18 Out of scope).
+
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "amalgam"
+description = "Headless Python API of Amalgam, a local-first CAD/CAE app for additive manufacturing"
+readme = "python/README.md"
+requires-python = ">=3.12"
+dynamic = ["version"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Rust",
+    "Operating System :: Microsoft :: Windows",
+    "Private :: Do Not Upload",
+]
+
+[tool.maturin]
+# The pure-Python package lives in python/amalgam; the Rust module is amalgam._native.
+python-source = "python"
+module-name = "amalgam._native"
+# pyo3 is an optional dependency (feature `python`), so maturin cannot detect it.
+bindings = "pyo3"
+# abi3-py312 comes from the workspace pyo3 dependency. `occt`: solid bodies as in the app.
+features = ["extension-module", "occt"]
+profile = "release"
+# Artefacts of an editable `maturin develop` in python/amalgam must not reach the wheel.
+exclude = ["python/amalgam/*.pdb", "python/amalgam/__pycache__/**"]

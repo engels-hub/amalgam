@@ -9,6 +9,10 @@
 //! A [`Transaction`] edits a private scratch design and publishes it as one entry on
 //! [`Transaction::commit`]; dropping or [`Transaction::rollback`]-ing it discards everything,
 //! so `?` inside a transaction rolls it back.
+//!
+//! An undo *group* ([`History::begin_group`] .. [`History::end_group`], S18 SCR-01) is the
+//! long-lived form for scripts: every step published while it is open merges into one entry,
+//! and each step is visible at once.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -115,6 +119,28 @@ pub struct History {
     /// `seq` of the state after the oldest dropped entry (0 initially).
     base_seq: u64,
     saved_seq: Option<u64>,
+    /// The open undo group, if any.
+    group: Option<OpenGroup>,
+}
+
+/// An open undo group ([`History::begin_group`]).
+#[derive(Debug)]
+struct OpenGroup {
+    label: String,
+    /// Nesting depth: inner groups are flattened into the outermost one.
+    depth: usize,
+    /// The state when the outermost group opened.
+    before: DesignSnapshot,
+    /// `seq` of the entry the group merges into, once it published a step.
+    entry: Option<u64>,
+}
+
+/// Proof of an open undo group, returned by [`History::begin_group`]; give it back to
+/// [`History::end_group`] or [`History::cancel_group`].
+#[derive(Debug)]
+#[must_use = "an undo group stays open until `end_group` or `cancel_group`"]
+pub struct GroupToken {
+    depth: usize,
 }
 
 impl History {
@@ -133,6 +159,7 @@ impl History {
             next_seq: 1,
             base_seq: 0,
             saved_seq: Some(0),
+            group: None,
         }
     }
 
@@ -196,6 +223,87 @@ impl History {
             h: self,
             label: label.to_owned(),
             commands: Vec::new(),
+        }
+    }
+
+    /// Opens an undo group called `label` (S18 SCR-01; a script transaction): until the
+    /// matching [`History::end_group`], every step published (`apply`, transactions, direct-mode
+    /// bakes) merges into **one** undo entry `label` (first `before`, last `after`, the commands
+    /// concatenated). Each step is visible at once, unlike a [`Transaction`].
+    ///
+    /// Groups nest; an inner group is flattened into the outermost one and keeps its label.
+    /// Undo and redo inside a group work on whole entries (an undo reverts the group so far, and
+    /// the next step starts a new entry).
+    ///
+    /// The crash journal (DOC-14) still sees every step as its own commit; group records are
+    /// S18 SCR-03's.
+    pub fn begin_group(&mut self, label: &str) -> GroupToken {
+        match &mut self.group {
+            Some(g) => {
+                g.depth += 1;
+                GroupToken { depth: g.depth }
+            }
+            None => {
+                self.group = Some(OpenGroup {
+                    label: label.to_owned(),
+                    depth: 1,
+                    before: Arc::clone(&self.current),
+                    entry: None,
+                });
+                GroupToken { depth: 1 }
+            }
+        }
+    }
+
+    /// Closes the group `token` opened. Closing the outermost group ends the merging; the
+    /// entry stays as it is. Tokens must be returned innermost first; an out-of-order token
+    /// closes the groups nested inside it too.
+    pub fn end_group(&mut self, token: GroupToken) {
+        self.close_group(token.depth);
+    }
+
+    /// Closes the group `token` opened and, if it is the outermost one, discards what it did:
+    /// the state before [`History::begin_group`] is restored and the group's entry is dropped
+    /// (no redo entry is left). Returns false, changing nothing else, if the group's entry is no
+    /// longer the last applied one (it was undone inside the group) and the state differs from
+    /// the start of the group. An inner group's token only closes it (the outermost one decides).
+    pub fn cancel_group(&mut self, token: GroupToken) -> bool {
+        let Some(g) = self.close_group(token.depth) else {
+            return true;
+        };
+        let last = self.stack.cursor.checked_sub(1);
+        let entry_is_last = match (g.entry, last) {
+            (Some(seq), Some(i)) => self.stack.entries[i].seq == seq,
+            _ => false,
+        };
+        if entry_is_last {
+            let st = &mut self.stack;
+            st.cursor -= 1;
+            st.entries.truncate(st.cursor);
+            self.current = g.before;
+            self.revision = self.revision.next();
+            if let Some(o) = &self.observer.0 {
+                o.on_undo();
+            }
+            true
+        } else {
+            self.current.revision() == g.before.revision()
+        }
+    }
+
+    /// True while an undo group is open.
+    pub fn in_group(&self) -> bool {
+        self.group.is_some()
+    }
+
+    /// Lowers the nesting to `depth - 1`; returns the group if that closed the outermost one.
+    fn close_group(&mut self, depth: usize) -> Option<OpenGroup> {
+        let g = self.group.as_mut()?;
+        g.depth = g.depth.min(depth).saturating_sub(1);
+        if g.depth == 0 {
+            self.group.take()
+        } else {
+            None
         }
     }
 
@@ -308,6 +416,31 @@ impl History {
                 o.on_opaque_commit(&label, &commands);
             }
         }
+        if let Some(g) = &mut self.group {
+            let st = &mut self.stack;
+            let merge = st.cursor == st.entries.len()
+                && st
+                    .cursor
+                    .checked_sub(1)
+                    .is_some_and(|i| Some(st.entries[i].seq) == g.entry);
+            if merge {
+                // The group's entry is the last applied one: extend it.
+                let e = &mut st.entries[st.cursor - 1];
+                e.after = Arc::clone(&after);
+                e.commands.extend(commands);
+                e.seq = self.next_seq;
+                g.entry = Some(self.next_seq);
+                self.next_seq += 1;
+                self.current = after;
+                self.revision = self.revision.next();
+                return self.revision;
+            }
+            g.entry = Some(self.next_seq);
+        }
+        let label = match &self.group {
+            Some(g) => g.label.clone(),
+            None => label,
+        };
         let st = &mut self.stack;
         st.entries.truncate(st.cursor);
         st.entries.push_back(UndoEntry {

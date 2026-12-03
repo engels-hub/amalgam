@@ -3,14 +3,17 @@
 //! Spec: S18. Lane: E.
 //!
 //! Layers (S18 Design 1): [`ops`] (plain Rust, shared by the CLI and Python) on top of
-//! [`host::ScriptDoc`], the document a script works on. The pyo3 module (SCR-01) and the
-//! embedded interpreter (SCR-03) sit above them; this crate has no Python yet.
+//! [`host::ScriptDoc`], the document a script works on. The pyo3 module [`py`] (SCR-01,
+//! cargo feature `python`) and the embedded interpreter (SCR-03) sit above them; without the
+//! feature this crate has no Python at all.
 
 #![warn(missing_docs)]
 
 mod error;
 pub mod host;
 pub mod ops;
+#[cfg(feature = "python")]
+pub mod py;
 
 pub use error::ScriptError;
 

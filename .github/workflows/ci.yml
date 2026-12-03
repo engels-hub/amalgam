@@ -70,8 +70,9 @@ jobs:
       # so amg-sketch is linted with every other feature. amg-occt-sys, amg-brep and amg-features
       # (`occt`) need the OCCT install and are linted in the occt job. amg-render's `static-dxc` downloads
       # a prebuilt DXC at build time, so amg-render is linted with every other feature (S10).
+      # amg-script's features need OCCT and a Python 3.12+ (pyo3): linted in the python job (S18 SCR-01).
       - name: clippy (all features)
-        run: cargo clippy --workspace --exclude amg-sketch --exclude amg-occt-sys --exclude amg-brep --exclude amg-features --exclude amg-render --all-targets --all-features -- -D warnings
+        run: cargo clippy --workspace --exclude amg-sketch --exclude amg-occt-sys --exclude amg-brep --exclude amg-features --exclude amg-render --exclude amg-script --all-targets --all-features -- -D warnings
       - name: clippy (amg-render, all features but static-dxc)
         run: cargo clippy -p amg-render --all-targets --features egui -- -D warnings
       - name: clippy (amg-sketch, all features but slvs)
@@ -151,6 +152,69 @@ jobs:
         run: cargo clippy -p amg-occt-sys -p amg-brep -p amg-features --all-targets --all-features -- -D warnings
       - name: Test the OCCT bridge
         run: cargo nextest run -p amg-occt-sys -p amg-brep -p amg-features --features occt --profile ci
+
+  # S18 SCR-01: the `amalgam` wheel. Lints amg-script with all features, builds the wheel
+  # (maturin, abi3-py312, OCCT), bundles its DLLs (delvewheel), installs it in a fresh venv with
+  # no extra environment variables and runs the pytest suite, on CPython 3.12 and the newest 3.x.
+  # On 3.12 the suite runs a second time against a module built with the amg-doc test features
+  # (`test.slow` for Ctrl+C, `test.counter`), which a released wheel never has.
+  python:
+    name: python (${{ matrix.python }})
+    runs-on: windows-2025
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.x"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: python
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: ./.github/actions/vcpkg
+        with:
+          vcpkg-tag: ${{ env.VCPKG_TAG }}
+          features: occt
+      - name: Install the build tools
+        run: python -m pip install maturin==1.16.0 delvewheel==1.13.4
+      - name: clippy (amg-script, all features)
+        if: matrix.python == '3.12'
+        run: |
+          $env:PYO3_PYTHON = (Get-Command python).Source
+          cargo clippy -p amg-script --all-targets --all-features -- -D warnings
+      - name: Build and repair the wheel
+        working-directory: crates/amg-script
+        run: |
+          maturin build --release --features extension-module,occt -o "${{ runner.temp }}/raw"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $wheel = (Get-ChildItem "${{ runner.temp }}/raw/*.whl").FullName
+          # Python ships vcruntime140*.dll only: bundle the MSVC C++ runtime OCCT needs.
+          delvewheel repair --add-path C:/Windows/System32 --include concrt140.dll -w "${{ runner.temp }}/wheel" $wheel
+      - name: Install in a fresh venv and import
+        run: |
+          python -m venv "${{ runner.temp }}/venv"
+          $py = "${{ runner.temp }}/venv/Scripts/python.exe"
+          & $py -m pip install (Get-ChildItem "${{ runner.temp }}/wheel/*.whl").FullName pytest==9.2.0
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $py -X importtime -c "import amalgam; print(amalgam.__version__)"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: pytest (released wheel)
+        run: '& "${{ runner.temp }}/venv/Scripts/python.exe" -m pytest crates/amg-script/tests/py -v'
+      - name: pytest (module with test features)
+        if: matrix.python == '3.12'
+        working-directory: crates/amg-script
+        run: |
+          maturin build --profile dev --features extension-module,occt,test-features -o "${{ runner.temp }}/dev"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & "${{ runner.temp }}/venv/Scripts/python.exe" -m pip install --force-reinstall --no-deps (Get-ChildItem "${{ runner.temp }}/dev/*.whl").FullName
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & "${{ runner.temp }}/venv/Scripts/python.exe" -m pytest tests/py -v
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
   deny:
     name: deny
