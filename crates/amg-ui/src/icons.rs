@@ -321,6 +321,7 @@ command_icons! {
         AM_REMOVE_ITEMS = "am-remove-items",
         AM_SEND_TO_SLICER = "am-send-to-slicer",
         AM_SETTINGS = "am-settings",
+        AM_SUPPORTS = "am-supports",
     }
     /// `sim` (Simulation).
     SIM_SET {

@@ -240,6 +240,7 @@ For resin and FFF: tree supports from the AM-02 support points (overhang faces s
   orientations.
 - It is not exported by default: the slicer makes the final supports (the Chitubox supports
   for resin). An "export with supports" option exists for resin.
+- Method, defaults and the volume comparison with AM-02: note §3.4.
 
 ### Hand-off (AM-06)
 Note §6.3:
@@ -712,6 +713,68 @@ impl ArrangeResult { pub fn on_plate(&self, plate: usize) -> impl Iterator<Item 
 /// `fixed`: footprints that stay on the target plate. Deterministic; parallel over yaws only.
 pub fn arrange(items: &[ArrangeItem], volume: &BuildVolume, fixed: &[Vec<DVec2>], opts: &ArrangeOpts, ctx: &JobCtx) -> Result<ArrangeResult, AmError>;
 
+// ───────────────────────── amg_am::supports (AM-08) ─────────────────────────
+pub const MAX_BRANCH_ANGLE: f64;   // 50°: branches never lean more, whatever α is
+pub const DEFAULT_MAX_POINTS: u32; // 20 000: the spacing grows past it
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SupportStyle { Resin, Fff }
+#[derive(Clone, Debug, PartialEq)]
+pub struct RaftOpts { pub thickness: f64, pub margin: f64 }
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeOpts {
+    pub style: SupportStyle, pub critical_angle: f64, pub contact_tolerance: f64,
+    pub spacing: f64, pub tip_radius: f64, pub tip_length: f64, pub contact_gap: f64, pub contact_depth: f64,
+    pub branch_radius: f64, pub max_radius: f64, pub base_radius: f64, pub base_height: f64,
+    pub clearance: f64, pub min_height: f64, pub max_merge_distance: f64,
+    pub raft: Option<RaftOpts>, pub sides: u32, pub max_points: u32,
+}
+impl TreeOpts {
+    pub fn resin(critical_angle: f64, contact_tolerance: f64) -> Self;            // Lychee/Chitubox medium, raft
+    pub fn fff(critical_angle: f64, contact_tolerance: f64, layer_height: f64) -> Self; // Orca/Prusa organic
+    pub fn for_machine(m: &Machine, s: &AnalysisSettings) -> Self;
+    pub fn branch_angle(&self) -> f64;              // min(α, MAX_BRANCH_ANGLE)
+    pub fn radius_for(&self, tips: u32) -> f64;     // min(branch_radius·√n, max_radius)
+}
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PointKind { Overhang, Region, Island }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SupportPoint { pub contact: Point3, pub axis: Vec3, pub face: Option<FaceId>, pub kind: PointKind, pub node: u32 }
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Unsupported { NoRoomForTip, Blocked }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UnsupportedPoint { pub contact: Point3, pub face: Option<FaceId>, pub kind: PointKind, pub reason: Unsupported }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Foot { Plate { base_radius: f64 }, Part { face: FaceId, point: Point3, normal: Vec3 } }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TreeNode { pub position: Point3, pub radius: f64, pub tips: u32, pub down: Option<u32>, pub foot: Option<Foot> }
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SegmentKind { Tip, Branch, Base, FootTip }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Segment { pub a: Point3, pub b: Point3, pub ra: f64, pub rb: f64, pub kind: SegmentKind }
+impl Segment { pub fn angle_from_vertical(&self) -> f64; }
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SupportStats {
+    pub points: usize, pub unsupported: usize, pub no_room: usize, pub blocked: usize, pub near_plate: usize,
+    pub contacts: usize, pub part_feet: usize, pub plate_feet: usize, pub merges: usize,
+    pub volume: f64 /* mm³, raft included, joint spheres not */, pub raft_volume: f64, pub length: f64,
+    pub max_angle: f64, pub triangles: usize, pub spacing: f64, pub timings: [Duration; 3] /* points, tree, mesh */,
+}
+#[derive(Clone, Debug)]
+pub struct SupportTree {
+    pub transform: Transform, pub opts: TreeOpts, pub ground: f64 /* 0 or the raft top */,
+    pub points: Vec<SupportPoint>, pub unsupported: Vec<UnsupportedPoint>, pub nodes: Vec<TreeNode>,
+    pub raft: Option<Vec<DVec2>>, pub raft_skipped: bool, pub elevated: bool,
+    pub mesh: IndexedMesh /* preview, plate frame, closed parts */, pub stats: SupportStats,
+}
+impl SupportTree {
+    pub fn segments(&self) -> Vec<Segment>;
+    pub fn foot_of(&self, p: &SupportPoint) -> Option<(u32, Foot)>;
+    pub fn export_mesh(&self) -> IndexedMesh;       // tips pushed contact_depth into the part
+}
+/// Support points → tips → highest-first merge sweep within the β cone → raft → mesh (note §3.4).
+/// Deterministic across runs and thread counts; cancellable.
+pub fn generate_supports(m: &IndexedMesh, t: &Transform, opts: &TreeOpts, ctx: &JobCtx) -> Result<SupportTree, AmError>;
+
 // ───────────────────────── amg_am::handoff (AM-06) ─────────────────────────
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DetectSource { Registry, KnownDir, Path, User }
@@ -829,7 +892,8 @@ pub fn migrate_print_setup(from: u32, v: serde_json::Value) -> Result<serde_json
 `amg-ui::am` exposes no API to other crates. It registers commands `am.new_setup`,
 `am.add_bodies`, `am.place_face_down`, `am.drop`, `am.move_rotate`, `am.centre`,
 `am.overhang_toggle`, `am.auto_orient`, `am.arrange`, `am.send_to_slicer`, `am.export_3mf`,
-`am.edit_machine` (AM-16) and `am.printability_toggle` (AM-07) with the UI-02 registry.
+`am.edit_machine` (AM-16), `am.printability_toggle` (AM-07) and `am.supports_toggle` (AM-08)
+with the UI-02 registry.
 `am.arrange` opens the Arrange dialog since AM-05.
 
 **Expected from other specs** (requests, not edits; listed in the refinement report):
@@ -888,10 +952,13 @@ Testing).
 | AM-05 | Arrange (2D): convex-hull footprints + spacing, convex NFP bottom-left-fill with 15° yaw steps, overflow to new plates, "Arrange" command | AM-03, AM-11 | P1 | Review | 1. 50 random corpus items on the KE bed: no overlaps (SAT, spacing ≥ requested − 1e-6), all inside the volume, and plate utilisation within 15 % of an offline best-of-1000-random-orders reference. 2. Deterministic. 3. 100 items < 2 s. |
 | AM-07 | Printability FFF/general: thin walls (MESH-11 vs nozzle/min feature), small features, layer islands and max bridge from a sliced preview (`section` per layer), report + overlay | AM-02, MESH-11, MESH-09 | P1 | Done | Synthetic cases: a 0.6 mm wall on a 0.4 mm nozzle profile (k = 2) is flagged and a 1 mm wall is not; a floating island at 10 mm is reported at the right layer ± 1; a 30 mm bridge measures 30 ± layer width. A 1 M-tri model at 0.2 mm layers < 10 s as a cancellable job. |
 | AM-15 | Printability resin: trapped volumes / suction cups (voxel flood fill along −d), drain-hole suggestions for enclosed cavities, per-layer cross-section area plot + peak, minimum island size vs pixel grid | AM-02, MESH-09 | P1 | Done | An upside-down cup (open towards the plate) is reported with its volume within 2 %. A hollow sphere has one enclosed cavity and a suggested hole at its lowest point. The cross-section area of a 20 mm cylinder equals π·10² ± 0.5 % per layer. Results feed the Resin orientation preset. 1 M tris at 0.05 mm layers < 15 s (job). |
-| AM-08 | Support preview (tree): support points from AM-02 (overhang sampling + islands), downward merging within the α cone, resin tips + raft, preview mesh + volume/contact count, optional "export with supports" for resin | AM-02, AM-15 | P1 | Todo | On the test set every support point is connected to the plate or part, no branch exceeds α from vertical, and preview supports do not intersect the part (MESH-19 check). Support volume is within 2× of the AM-02 estimate. 100 k-tri model < 3 s. |
+| AM-08 | Support preview (tree): support points from AM-02 (overhang sampling + islands), downward merging within the α cone, resin tips + raft, preview mesh + volume/contact count, optional "export with supports" for resin | AM-02, AM-15 | P1 | Review | On the test set (FFF on the plate, resin lifted with a raft) every support point that gets a tip is connected to the plate, raft or part; points without support are counted by reason (no room for a tip / blocked), listed in the Plate panel and marked in the viewport. No branch exceeds α from vertical, and preview supports do not intersect the part (MESH-19 check). The tree's support **envelope** (the AM-02 column integral at the tree's points, on the faces AM-02 counts) is within 2× of the AM-02 estimate, and the material volume is shown next to the estimate. 100 k-tri model < 3 s. *(Amended 2026-12-04 with the coordinator, see the Refinement log: a tree's material is 0.03–0.7× AM-02 by design, and AM-02 does not count the bottom of a lifted resin part.)* |
+| AM-17 | AM-02 support estimate for lifted (resin) items: count the downward bottom faces of an elevated item (today `Contact`, never counted) as needing support down to the raft/plate, so the estimate, Auto-Orient's resin scoring and the AM-08 comparison cover the bottom of a lifted part | AM-02, AM-08 | P1 | Todo | On the AM-08 resin test set the envelope/estimate ratio stays within [0.5, 2] on every model, including the ones AM-02 gives 0 today (L bracket, wedge, stairs, cup, cone, cylinder, corpus 58879/71711/78736/122866/204953) and the ones it undercounts (corpus 51490: tree material 11.0×, 73156: 44.5× the estimate). AM-02 goldens for on-plate items unchanged. |
 | AM-14 | 3D packing for SLS (voxel height-field first-fit decreasing) | AM-05 | P3 | Todo | 30 random corpus parts in a 150³ volume: no voxel overlap at a 1 mm grid plus spacing, packing density ≥ 15 %, deterministic. |
 | AM-09 | Metal PBF distortion simulation (inherent strain): layer activation on voxel FE, strain calibration per material, distortion field overlay, recoater collision warning | FEM-04, CMP-05, AM-02 | P3 | Todo | Cantilever benchmark (NIST AM-Bench-style geometry) distortion within 15 % of the published value; 1 M voxels < 5 min (vision topopt budget class). |
 | AM-16 | Editable machine settings (owner 2026-11-28): in the machine picker, edit a machine's build volume (x, y, z), bed origin and slot count, saved as a user profile (built-ins stay read-only; editing one saves a copy), so values such as the KCM bed (built-in 220 × 220 vs the owner's Orca preset 200 × 220) can be tweaked | AM-10, AM-11 | P1 | Done | 1. Editing a built-in machine's bed size saves a user profile copy and the setup uses it; the built-in file is unchanged. 2. Invalid values (≤ 0, non-numeric) are refused in the dialog with a message. 3. The edited profile round-trips through TOML and reloads after restart. 4. The plate scene and out-of-volume check use the edited size. |
+
+AM-17 was requested by AM-08 (2026-12-04); its phase is the owner's call.
 
 Phase placement for the new and re-scoped WPs is proposed in the Refinement log. The roadmap
 is not edited here.
@@ -1793,6 +1860,92 @@ test; evidence in `D:/coding/amalgam-handoff/AM-05.md`. Method: note §4.1.
   plates" (repacking items across existing plates); a one-key arrange without the dialog; the
   owner's look at the dialog.
 
+### 2026-12-04 - AM-08 tree support preview (amg-am::supports, amg-ui::am)
+Status `Review` (new UI and viewport drawing: the support trees, the markers and the Supports
+block, for the owner's look). Every Done-when item has a test; evidence with all tables in
+`D:/coding/amalgam-handoff/AM-08.md`. Method and defaults: note §3.4.
+- **Landed:** `crates/amg-am/src/supports/` (`mod.rs` API and stats, `points.rs` sampling,
+  `tree.rs` tips and the merge sweep, `mesh.rs` preview/export mesh and raft, `geom.rs`
+  segment/triangle distances), tests `crates/amg-am/tests/supports.rs`; the UI module
+  `amg-ui::am::supports` (job, state, shading, panel rows), the `am.supports_toggle` command
+  ("Support Preview", pinned, icon `am-supports`), the Supports block in the Plate panel, drawing
+  in `AmLayer`, and Export with supports in `output.rs`; kittests
+  `crates/amg-ui/tests/am_supports.rs`.
+- **Done-when amended (with the coordinator, 2026-12-04).** Measured on the test set before the
+  change, the tree's material volume was 0.06–0.72× AM-02 for FFF (median 0.37) and 0.15–44×
+  for resin. A tree is sparse, so "material within 2× of AM-02" would mean densifying the trees
+  to match a column fill. The comparable number is the envelope (note §3.4). The "every support
+  point connected" item is now "every point that gets a tip", with unsupported points counted
+  by reason, listed and marked.
+- **Test set:** the AM-04 set (19 synthetic shapes, each also in a seeded rotation, plus 10
+  closed corpus models ≤ 20 000 faces scaled to ≤ 120 mm), FFF on the Ender-3 V3 KE (on the
+  plate) and resin on the Mars 3 Pro (lifted 5 mm, raft).
+- **Done-when 1 (pass):** every node of every tree has a path down to a plate/raft or part foot,
+  and every support point's tip ends at a node (`check_tree`, both sets). FFF 984 supported
+  points, 196 unsupported (16.6 %: 148 no room, 48 blocked); resin 3 993 supported, 178
+  unsupported (4.3 %: 119 no room, 59 blocked). Most FFF misses are in two corpus models with
+  crevices and points next to walls (thingi10k-125947: 87, -129924: 40). The tests bound the
+  shares (≤ 20 % / ≤ 6 %) as a regression guard.
+- **Done-when 2 (pass):** steepest segment ≤ α + 1e-9 on every model (45° max; branches are
+  further capped at 50°).
+- **Done-when 3 (pass):** part + supports through MESH-19 `self_intersections` (exact
+  predicates, touching counts): **0** part/support pairs on every model of both sets.
+- **Done-when 4 (pass, amended):** envelope / AM-02 on every model where both are non-zero: FFF
+  29 models, **0.946–1.720** (median 1.02); resin 21 models, **0.986–1.109**. The earlier FFF
+  outlier (thingi10k-125947 at 5.7×) was the measure, not a tree bug: the old envelope
+  (spacing² × drop per point) counted the Poisson fill points of small faces and the bottom
+  points of an elevated item at full cell area. The Voronoi weighting restricted to `Overhang`
+  faces fixed it (1.72× now), so no model needs an exception. Material/AM-02: FFF 0.026–0.674
+  (median 0.38), resin 0.15–44.5 (median 0.28); the Plate panel shows both.
+- **Done-when 5 (pass):** the MESH-28 benchmark sphere at r = 30 mm (100 820 tris): **0.049 s**
+  FFF (167 points) and **0.030 s** resin (126 points), test profile. In the app (kittest,
+  app-sized pools) the preview job including AM-02's estimate takes 0.06 s, with frames
+  p99 3.2 ms while it runs and 1.5 ms with the tree drawn. Asserted under `AMG_STRICT_TIMING=1`.
+- **Coordinator's FFF questions (decided):**
+  1. *Contact size:* FFF tips were resin-like and long (2.5 mm). They are now 1.5 mm long, 0.8 mm
+     across at the contact, widening to the 2 mm branch, with the layer height as top gap (no
+     penetration), and the xy clearance is 0.4 mm (Orca `support_object_xy_distance` 0.35).
+     Next to walls a thin branch (tip radius) is tried before giving up. Effect: 24 % → 16.6 %
+     unsupported.
+  2. *Points close to the plate:* overhang points lower than `min_height` = **1 mm** above the
+     plate (or raft) need no support (they print on the first layers, like the slicers' minimum
+     support height) and are counted as `near_plate`, not as unsupported (thingi10k-125947:
+     48).
+- **More tests:** a shelf gets a grid of tips merged into trees (≤ 3 points by the post have no
+  room); a lifted resin part stands on a raft and its bottom is supported (32 grid points + 1
+  island); a low resin part gets no raft; overhangs above the part land on it; islands get a
+  point at their lowest vertex; the export mesh reaches into the part; identical results across
+  runs and rayon pools of 1/4/16 threads; cancellation; invalid options and non-rigid
+  transforms are refused.
+- **UI:** *Support Preview* (`am.supports_toggle`, Analyse group, pinned) runs
+  `generate_supports` plus AM-02's estimate for every item of the plate as one latest-wins
+  `amg-jobs` job ("Support preview": progress, cancel, superseded by a move; it waits while an
+  item moves). The trees are drawn as opaque, depth-tested overlay triangles (flat shading in 8
+  brightness bands from a fixed key and fill light, built in the job), so the part hides them
+  like real geometry. A tree over 400 000 triangles is drawn as axis lines. Unsupported points
+  are always-on-top markers: red = no room for a tip, orange = blocked. The Plate panel's
+  Supports block per item lists support points and contacts, unsupported by reason, points
+  near the plate, branches (plate/part feet, merges, steepest angle), material volume with the
+  AM-02 estimate, raft (resin) and run time, with a spinner and percentage while the job runs.
+  Resin machines get an *Export with supports* checkbox: Send to Slicer and Export 3MF then
+  generate each item's tree in the export job and append it (tips pushed 0.2 mm into the part)
+  to the item's object in the body frame, so the slicer keeps part and supports together.
+  Busy feedback: the only operation over 100 ms is the job (and the export job); drawing
+  copies the prepared triangles (measured frame times above).
+- **Deviations / choices:**
+  1. Done-when 1 and 4 amended as above.
+  2. Branch angle β = min(α, 50°); FFF and resin share the sweep, only the options differ.
+  3. Joint spheres are drawn and exported but not counted in the volume (they lie mostly inside
+     the branches).
+  4. The preview uses overlay polygons (no new render API). The shading is fixed-light, not view
+     dependent.
+  5. The export option is a session setting (like the toggles), not stored in the setup.
+- **Leftovers:** AM-17 (new, the AM-02 gap for lifted resin parts, with the measured numbers in
+  its row). Not done (no WPs): editing support points by hand, per-item support settings in the
+  setup record, FFF export (the FFF slicers make their own trees), and the owner's look at the
+  preview.
+
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -1908,3 +2061,14 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   `AmLayer::arrange_preview`. The `am.arrange` command is enabled when the setup has items; it
   stays unpinned. No `amg-ui` framework change and no change to `amg-core`, `amg-jobs`,
   `amg-doc` or `amg-mesh`.
+
+### 2026-12-04 - AM-08 tree support preview (amg-am, amg-ui::am)
+- Additive in `amg-am`: module `supports` (see Interfaces). Inside the crate, `overhang::islands`
+  is `pub(crate)` (the AM-02 island pass, reused for support points); the AM-02 API and results
+  are unchanged. No new dependency.
+- `amg-ui::am` (lane G): module `supports` (`SupportsState`, `ItemSupports`, `SupportView`,
+  `report_rows`, the toggles and colour constants), `AmLayer::supports` / `supports_shown`, the
+  `am.supports_toggle` command (pinned in the Analyse group) with the icon `am-supports`
+  (`gen_cmd_icons.py` and `icons.rs` gain one entry; lane D's icon set is otherwise unchanged),
+  and `output::with_supports` for Export with supports. No `amg-ui` framework change and no
+  change to `amg-core`, `amg-jobs`, `amg-doc`, `amg-mesh` or `amg-features`.

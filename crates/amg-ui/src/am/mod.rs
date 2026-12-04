@@ -59,6 +59,11 @@
 //! cross-section and islands at the pixel grid) as a job, highlights the pockets on the plate,
 //! marks drain holes and too-small islands, outlines the peak layer and adds a Resin block
 //! with the cross-section plot to the Plate panel.
+//!
+//! AM-08 ([`supports`]): the Support Preview toggle runs `amg_am::supports` (tree supports:
+//! support points, branches merged within the α cone, resin tips and raft) as a job, draws the
+//! trees as shaded geometry with markers where support is missing, adds a Supports block to the
+//! Plate panel and, for resin, offers Export with supports in the hand-off.
 
 pub mod arrange;
 pub mod browser;
@@ -71,6 +76,7 @@ pub mod overhang;
 pub mod printability;
 pub mod resin;
 pub mod settings;
+pub mod supports;
 pub mod tools;
 
 use std::borrow::Cow;
@@ -146,6 +152,8 @@ pub const OVERHANG_TOGGLE: CmdId = CmdId("am.overhang_toggle");
 pub const OVERHANG_SETTINGS: CmdId = CmdId("am.overhang_settings");
 /// Printability check: thin walls, small features, layer islands, bridges (AM-07).
 pub const PRINTABILITY_TOGGLE: CmdId = CmdId("am.printability_toggle");
+/// Support preview: tree supports, resin tips and raft (AM-08).
+pub const SUPPORTS_TOGGLE: CmdId = CmdId("am.supports_toggle");
 /// Auto-Orient (AM-04).
 pub const AUTO_ORIENT: CmdId = CmdId("am.auto_orient");
 /// Arrange (AM-05).
@@ -475,6 +483,17 @@ fn set_printability(cx: &mut AppCx<'_>, on: bool) {
     }
 }
 
+fn supports_on(_: &CmdEnv<'_>) -> bool {
+    supports::preview_enabled()
+}
+
+fn set_supports(cx: &mut AppCx<'_>, on: bool) {
+    supports::set_preview_enabled(on);
+    if on {
+        cx.open_panel(PLATE_PANEL);
+    }
+}
+
 fn run_overhang_settings(cx: &mut AppCx<'_>) {
     match OverhangSettingsDialog::new(cx) {
         Ok(d) => cx.open_dialog(Box::new(d)),
@@ -677,6 +696,28 @@ fn commands() -> Vec<Cmd> {
             action: CmdAction::Toggle {
                 get: printability_on,
                 set: set_printability,
+            },
+            enabler: Enabler::When(has_items),
+        },
+        Cmd {
+            id: SUPPORTS_TOGGLE,
+            icon: crate::icons::cmd::AM_SUPPORTS,
+            label: "Support Preview",
+            tooltip: "Show tree supports for the plate's items: contact tips, branches, raft (resin), volume and where support is missing",
+            keywords: &[
+                "supports",
+                "tree supports",
+                "organic",
+                "raft",
+                "tips",
+                "contact points",
+                "branches",
+            ],
+            group: GROUP_ANALYSE,
+            pinned: true,
+            action: CmdAction::Toggle {
+                get: supports_on,
+                set: set_supports,
             },
             enabler: Enabler::When(has_items),
         },

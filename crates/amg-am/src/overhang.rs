@@ -673,7 +673,7 @@ fn plate_hull(m: &IndexedMesh, t: &Transform) -> Vec<DVec2> {
 /// Island vertices (note §1.2): plateaus of vertices tied within [`LINEAR_GUARD`] along
 /// face edges with no lower neighbour, reported by their lowest vertex index, more than the
 /// contact tolerance above the item's minimum.
-fn islands(m: &IndexedMesh, z: &[f64], z_min: f64, tol: f64) -> Vec<VertexId> {
+pub(crate) fn islands(m: &IndexedMesh, z: &[f64], z_min: f64, tol: f64) -> Vec<VertexId> {
     let nv = z.len();
     let lower: Vec<AtomicBool> = (0..nv)
         .into_par_iter()

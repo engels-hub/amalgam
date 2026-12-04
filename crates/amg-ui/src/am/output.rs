@@ -4,6 +4,10 @@
 //! transforms, the 3MF/STL write, pruning the hand-off folder and starting the slicer all run in
 //! the job. Failures (no slicer, write errors) come back as toasts through
 //! [`AppCx::spawn_tracked`]; the result is kept in the layer ([`AmLayer::last_output`]).
+//!
+//! Resin with Export with supports on (AM-08): the job also generates each item's support
+//! tree (and raft) and writes it into the item's object, in the body's own frame, so the
+//! slicer keeps part and supports together however it places the object.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,12 +20,14 @@ use amg_am::handoff::{
 };
 use amg_am::machine::{Machine, SlicerKind};
 use amg_am::place::{Placement, effective_transform};
+use amg_am::supports::{TreeOpts, generate_supports};
 use amg_features::am::{ItemGeom, ItemId, UnresolvedReason, resolve_plate};
 use amg_jobs::{JobCtx, SpawnOptions};
 use amg_mesh::{IndexedMesh, Rgba8};
 
 use super::layer::{AmLayer, unresolved_message};
 use super::settings::{self, slicer_name};
+use super::supports;
 use super::{FnJob, current_setup};
 use crate::app::AppCx;
 use crate::file::{FileDialogKind, FileDialogRequest, FileFilter};
@@ -57,24 +63,50 @@ pub(crate) struct PlateInput {
     machine: Machine,
     items: Vec<ItemInput>,
     skipped: Vec<(ItemId, UnresolvedReason)>,
+    /// Tree options when the supports go into the export (resin, AM-08).
+    supports: Option<TreeOpts>,
 }
 
 impl PlateInput {
     /// Effective transforms (one vertex pass per item); job side.
     fn items(&self, ctx: &JobCtx) -> Result<Vec<HandoffItem>, AmError> {
         let mut out = Vec::with_capacity(self.items.len());
-        for it in &self.items {
+        let n = self.items.len().max(1) as f32;
+        for (k, it) in self.items.iter().enumerate() {
             ctx.checkpoint()?;
+            let transform = effective_transform(&it.mesh, &it.placement);
+            let mesh = match &self.supports {
+                None => Arc::clone(&it.mesh),
+                Some(o) => {
+                    let sub = ctx.sub(k as f32 / n, (k as f32 + 1.0) / n);
+                    Arc::new(with_supports(&it.mesh, &transform, o, &sub)?)
+                }
+            };
             out.push(HandoffItem {
                 name: it.name.clone(),
-                transform: effective_transform(&it.mesh, &it.placement),
-                mesh: Arc::clone(&it.mesh),
+                transform,
+                mesh,
                 filament: it.filament,
                 color: it.color,
             });
         }
         Ok(out)
     }
+}
+
+/// `mesh` with its support tree (and raft) appended, in the body's frame (job side).
+pub fn with_supports(
+    mesh: &IndexedMesh,
+    t: &amg_core::Transform,
+    opts: &TreeOpts,
+    ctx: &JobCtx,
+) -> Result<IndexedMesh, AmError> {
+    let tree = generate_supports(mesh, t, opts, ctx)?;
+    let mut s = tree.export_mesh();
+    s.transform(&t.inverse());
+    let mut out = mesh.clone();
+    out.append(&s)?;
+    Ok(out)
 }
 
 /// A Save dialog answer waited for by the layer.
@@ -114,12 +146,15 @@ fn collect(cx: &mut AppCx<'_>, what: &str) -> Option<PlateInput> {
         }
     }
     let design_name = env.design.meta().name.clone();
+    let supports = (supports::export_applies(&s.machine) && supports::export_with_supports())
+        .then(|| supports::tree_opts(&s.machine, &s.settings));
     let input = PlateInput {
         design_name,
         plate_name,
         machine: s.machine.clone(),
         items,
         skipped,
+        supports,
     };
     if !input.skipped.is_empty() {
         let why: Vec<String> = input
