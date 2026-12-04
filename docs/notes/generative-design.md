@@ -159,6 +159,21 @@ Measured on the GEN-14 CPU f64 reference (coarse level ≤ 40 k DOF, 2+2 sweeps)
 cube from zero to 1e-8 takes 10 PCG iterations at 32³, 64³ and 128³, a 1000:1 contrast field 13
 at 32³ and 64³, the 200×20×20 cantilever 11 (S14 refinement log, 2026-12-04).
 
+Measured on the GPU solver (GEN-03, RTX 5060 Ti; S14 refinement log 2026-12-04), from zero to
+1e-4 with the defaults (≤ 40 k coarse DOF, 2+2 Chebyshev sweeps, coarse level host Cholesky):
+
+| Problem | Levels (coarsest cells) | PCG iterations | Solve |
+|---|---|---|---|
+| 100³ cantilever, `simp_field` x̄ ∈ {0.001, 1} (budget case) | 4 (13³) | 10 | 145 ms f32 DX12; 0.68 s f64 Vulkan |
+| 100³ cantilever, uniform x̄ = 0.5 | 4 (13³) | 6 | 0.13 s |
+| the same SIMP field with ≤ 1 000 coarse DOF | 6 (4³) | 14 | 0.45 s |
+| 400×200×100 (8 M voxels), `simp_field` blobs | 5 (25×13×7) | 12 (warm after a 3 % change: 8) | 1.3 s (0.8 s) |
+| 64³ random x̄ ∈ [0.001, 1] | 3 (16³) | 12 | 0.44 s |
+
+The 40 k coarse bound stays (1 000, CMP-05's choice for scalar Poisson, costs 4 more
+iterations on elasticity). `set_densities` (re-averaged moduli, smoother re-estimates, coarse
+refactorisation) takes 0.17 s at 1 M and 1.0 s at 8 M.
+
 ### 5.4 Constraints
 Every linear constraint is a per-node projector `P_n` (3×3, symmetric, idempotent): fixed axes zero
 their components, frictionless and symmetry remove the normal component, pin keeps only the axial
@@ -177,10 +192,20 @@ change the optimum), `1e-6` for the final metrics. The CPU reference uses f64 wi
 so GPU and CPU results compare directly.
 
 ### 5.6 Memory (1 M voxels ≈ 1.03 M nodes, 3.1 M DOF)
-Per f32 DOF vector 12.4 MB; PCG needs 5 (u, r, z, p, Kp) plus 2 per MG level for the smoother and
-transfer (+15 % total). With densities, sensitivities and filter buffers: ≈ 150 MB at 1 M voxels,
-≈ 1.2 GB at 8 M voxels. The study precheck estimates this and refuses when it exceeds 70 % of the
-adapter's reported memory.
+Per f32 DOF vector 12.4 MB. Measured by GEN-03 (8 M voxels, f32, peak over setup, solve,
+`set_densities` and a warm solve): 12.8 DOF-vector equivalents. On the fine level that is
+displacement, load, multigrid fixed mask and residual, the smoother's inverse diagonal and two
+work vectors (7, persistent), PCG's p, q, r, z during a solve (4); the coarse levels add about
+1/7, and the per-cell moduli and per-node projector indices the rest. The λmax estimates
+borrow 3 vectors per level only while they run. That is 1.25 GB at 8 M voxels (≈ 160 MB at
+1 M). `fe::estimate_bytes` counts 13 vectors plus 10 per-element optimisation buffers: ≈ 200 MB
+at 1 M voxels, ≈ 1.6 GB at 8 M. The study precheck estimates this and refuses when it exceeds
+70 % of the adapter's reported memory.
+
+The allocator matters at this size: with wgpu's default `MemoryHints::Performance` (256 MiB
+blocks, two 98 MB vectors per block) the reserved memory of the 8 M model is 1.68 GB; with
+`MemoryUsage` (`amg_jobs::gpu::GpuConfig::memory_hints`) it is 1.27 GB. Large studies should
+compute on a device created with `MemoryUsage`. The f64 path doubles the vectors.
 
 ### 5.7 Backend
 `fe::Backend::{Cpu, Gpu(Arc<Gpu>)}` behind a small internal trait (ADR-004 amendment: a CUDA path

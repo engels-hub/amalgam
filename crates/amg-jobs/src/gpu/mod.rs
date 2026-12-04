@@ -95,6 +95,12 @@ pub struct GpuConfig {
     /// Instance flags (validation, debug labels). Default: wgpu's build-config defaults plus
     /// the `WGPU_*` environment overrides (`WGPU_VALIDATION=0`, ...).
     pub instance_flags: wgpu::InstanceFlags,
+    /// How wgpu's allocator sizes its memory blocks. Default:
+    /// [`wgpu::MemoryHints::Performance`] (128–256 MiB blocks). `MemoryUsage` (8–64 MiB
+    /// blocks, larger buffers get their own allocation) keeps the reserved device memory close
+    /// to what the buffers use, which matters for solvers near the memory limit (S14 GEN-03:
+    /// 8 M voxels). GEN-03 addition (S00 Interface changes).
+    pub memory_hints: wgpu::MemoryHints,
 }
 
 impl Default for GpuConfig {
@@ -109,6 +115,7 @@ impl Default for GpuConfig {
             required_limits: wgpu::Limits::downlevel_defaults(),
             dx12_compiler: wgpu::Dx12Compiler::Fxc,
             instance_flags: wgpu::InstanceFlags::from_env_or_default(),
+            memory_hints: wgpu::MemoryHints::Performance,
         }
     }
 }
@@ -312,7 +319,7 @@ impl Gpu {
                 required_features,
                 required_limits,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
-                memory_hints: wgpu::MemoryHints::Performance,
+                memory_hints: cfg.memory_hints.clone(),
                 trace: wgpu::Trace::Off,
             })
             .await?;

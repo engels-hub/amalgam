@@ -98,6 +98,12 @@ mod gpu_api {
         pub post_smooth: u32,
         /// The Chebyshev–Jacobi smoother of every level. Default [`ChebyshevOpts::default`].
         pub smoother: ChebyshevOpts,
+        /// Keep each smoother's λmax-estimate buffers (three vectors per level) between
+        /// [`Gmg::update`](super::Gmg::update) calls, so an update allocates nothing. With
+        /// `false` they exist only while one level is estimated (in `build` and `update`), which
+        /// saves three fine-level vectors of device memory at the cost of allocating them per
+        /// update. Default `true`. GEN-03 addition (S14: 8 M voxels in ≤ 1.5 GB).
+        pub keep_estimate_buffers: bool,
     }
 
     impl Default for GmgOpts {
@@ -107,6 +113,7 @@ mod gpu_api {
                 pre_smooth: 2,
                 post_smooth: 2,
                 smoother: ChebyshevOpts::default(),
+                keep_estimate_buffers: true,
             }
         }
     }

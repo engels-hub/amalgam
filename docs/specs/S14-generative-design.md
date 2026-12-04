@@ -281,15 +281,20 @@ pub mod fe {                                     // GEN-14 (CPU, landed), GEN-03
     /// (000,100,110,010,001,101,111,011), DOF 3a + c; exactly symmetric.
     pub fn h8_stiffness(h: [f64; 3], nu: f64) -> [[f64; 24]; 24];
     #[derive(Clone)]                              // + a manual Debug (Gpu has none)
-    pub enum Backend { Cpu, Gpu(Arc<amg_jobs::gpu::Gpu>) }   // Gpu → TopoptError::Gpu until GEN-03
+    /// Gpu (GEN-03): f64 kernels where the device has SHADER_F64, else f32 (tolerances below
+    /// 1e-5 through CMP-08 `refine` with an f64 CPU residual); policy from AMG_COMPUTE_PRECISION
+    /// (`new`) or explicit (`with_precision`). For 8 M-voxel models create the device with
+    /// `GpuConfig { memory_hints: MemoryHints::MemoryUsage, .. }` (note §5.6).
+    pub enum Backend { Cpu, Gpu(Arc<amg_jobs::gpu::Gpu>) }
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct FeSettings { pub rel_tol: f64 /* 1e-4 in loop */, pub final_tol: f64 /* 1e-6 */, pub max_iter: u32 /* 200 */,
                             pub e_min_ratio: f64 /* 1e-6 */, pub coarse_dofs: u32 /* 40_000 */, pub smoother_sweeps: u32 /* 2 */ }
     impl Default for FeSettings { fn default() -> Self; }
     #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct SolveInfo { pub iterations: u32, pub rel_residual: f64, pub seconds: f64 }
-    /// GEN-01 (note §5.6): solver vectors in `real_bytes` (4 or 8) precision, one warm-start
-    /// vector per extra case, 10 f32 element buffers; ≈ 140 MB at 1 M f32 voxels, ≈ 1.1 GB at 8 M.
+    /// GEN-01 (note §5.6; constants recalibrated by GEN-03): 13 solver DOF vectors in
+    /// `real_bytes` (4 or 8) precision (GEN-03 measured 12.8 at 8 M f32), one warm-start vector
+    /// per extra case, 10 f32 element buffers; ≈ 200 MB at 1 M f32 voxels, ≈ 1.6 GB at 8 M.
     pub fn estimate_bytes(g: &grid::GridFrame, cases: usize, real_bytes: u32) -> u64;
     /// One DOF vector, the largest single buffer (checked against the device buffer limit).
     pub fn dof_vector_bytes(g: &grid::GridFrame, real_bytes: u32) -> u64;
@@ -298,14 +303,22 @@ pub mod fe {                                     // GEN-14 (CPU, landed), GEN-03
     /// on Design/Preserve cells, 0 on Void/Obstacle cells; nodes with no Design/Preserve cell are
     /// inactive (u = 0). One MG hierarchy per distinct constraint set.
     #[derive(Debug)]
-    pub struct VoxelFe { /* frame, engine: Cpu(levels, hierarchies, cases) | Gpu (GEN-03) */ }
+    pub struct VoxelFe { /* frame, engine: Cpu(model, hierarchies) | Gpu(model, device solver) */ }
     impl VoxelFe {
         /// Errors: Invalid (grid/material/settings/no case/node out of range/non-finite load/load
         /// on an inactive node), Unconstrained(case), EmptySpace, NoConvergence (singular coarse
-        /// level: rigid-body motion left), Gpu (until GEN-03), Cancelled. Progress via `ctx`.
+        /// level: rigid-body motion left), Gpu (device failure or loss, unmet precision policy),
+        /// OutOfMemory (a vector beyond the device's binding limit), Cancelled. Progress via `ctx`.
         pub fn new(g: &grid::DesignGrid, m: VoxelMaterial, cases: &[bc::VoxelCase], backend: Backend,
                    s: &FeSettings, ctx: &JobCtx) -> Result<VoxelFe, TopoptError>;
-        /// `fe::estimate_bytes(g, cases, 8)` (CPU f64); GEN-03 passes its precision.
+        /// GEN-03: `new` with an explicit policy for Backend::Gpu (ignored by Cpu, always f64).
+        pub fn with_precision(g: &grid::DesignGrid, m: VoxelMaterial, cases: &[bc::VoxelCase],
+                              backend: Backend, policy: amg_compute::precision::PrecisionPolicy,
+                              s: &FeSettings, ctx: &JobCtx) -> Result<VoxelFe, TopoptError>;
+        /// GEN-03: F64 on Cpu, the resolved device precision on Gpu.
+        pub fn precision(&self) -> amg_compute::precision::Precision;
+        /// `fe::estimate_bytes(g, cases, 8)` (f64, an upper bound; with a device the precheck
+        /// calls `fe::estimate_bytes` with `MemoryBudget::of_gpu(..).real_bytes`).
         pub fn estimate_bytes(g: &grid::GridFrame, cases: usize, s: &FeSettings) -> u64;
         pub fn frame(&self) -> &grid::GridFrame;                                   // GEN-14
         /// Physical densities x̄ per element (fixed cells included), x̄ ∈ [0, 1], p ≥ 1;
@@ -751,7 +764,7 @@ targets in note §11.
 | GEN-01 | Generative study data model: `GenStudy` record (`gen.study`, v1), `to_record`/`from_record`, `command`, `new_gen_study_command`, `gen_studies`, `inputs_hash`, `outcome_state` (out-of-date), `pending`, `precheck`; `ExtRegistration` + migration stub (workspace UI moved to GEN-13) | FEM-01, FEM-13, DOC-05, DOC-07, MAT-06 | P1 | Done | 1. A study with 2 preserves, 1 obstacle, 1 symmetry plane, 2 load cases, 2 materials and 2 methods round-trips `to_record`/`from_record` and a `.amg` save→load→save with byte-identical `design.json`. 2. `SetExt` edits undo/redo to equal records. 3. Editing a preserve body's upstream feature, a material or a BC flips existing outcomes to `OutOfDate`; renaming the study does not. 4. `precheck` table test: no preserve, a load on a non-preserve face, a material without yield with `MinMass`, a tilted symmetry plane, overhang 70°, a memory estimate above the budget, each a named diagnostic. 5. A v2 record gives `TooNew`, a garbled one `Decode` (no panic). |
 | GEN-02 | Design-space voxelisation: `GridFrame`, `build_grid` (bounds default and padding, resolution, symmetry alignment, MG-friendly dims, additive aspect), cell classification from `MeshSdf` with offsets, thin-preserve and overlap diagnostics | IMP-03, MESH-03, BREP-08 | P1 | Done | 1. Box preserve 20 mm and sphere obstacle r = 10 mm with offset 2 at h = 1: every cell state equals the analytic rule of note §4.3 (`d ≤ offset + 0.5 h` for preserves, `d ≤ 12` for the sphere), evaluated in f64 at the cell centres. 2. Symmetry plane x = 0 lies on a node plane and the cell states are mirror-identical. 3. A 0.5 mm plate preserve at h = 1 still gets one cell layer and a thin-preserve warning. 4. Overlapping preserve/obstacle → `PreserveInObstacle` naming both. 5. With `build = (+Z, 55°)`, `hz / hx = tan 55°` within 1e-12. 6. Bench `topopt/voxelize-1m`: 1 M-triangle preserve set into 1 M voxels < 5 s. |
 | GEN-14 | Voxel FE CPU reference: `h8_stiffness` (any box aspect), matrix-free node-wise operator (f64, rayon), projector constraints, MG hierarchy (re-discretised coarse levels, trilinear transfers, Chebyshev–Jacobi, CMP-03 coarse Cholesky), `VoxelFe` with `Backend::Cpu`, compliance, element energy, centroid von Mises, adjoint solve | CMP-03 | P1 | Done | 1. `Ke` is symmetric, PSD with exactly 6 zero eigenvalues (1e-10), and equals a 3×3×3-Gauss integration within 1e-12. 2. Patch test (uniform strain on a 4×4×4 block) gives exact stress (1e-10). 3. Cantilever 200×20×20 voxels, tip load: tip deflection within 3 % of Timoshenko. 4. MG-PCG iteration count to 1e-8 grows by < 50 % from 32³ to 128³ (mesh independence). 5. Pin/frictionless/symmetry projectors: a half model with symmetry gives the full model's compliance within 1e-6 relative. 6. Same inputs give bit-identical results across 1/4/16 threads. |
-| GEN-03 | GPU voxel FE: WGSL matrix-free H8 operator (generic over `R: GpuReal`, node-wise, no atomics), GPU MG V-cycle (smoother, transfers, coarse level via CPU Cholesky), CMP-08 PCG driver, warm start, `Backend::Gpu`, memory estimate, device-loss handling | GEN-14, CMP-05, CMP-08, CMP-01 | P1 | Todo | 1. On 64³ random-density fields (x̄ ∈ [0.001, 1]) GPU displacements match the CPU f64 reference within 1e-4 in the relative energy norm. 2. Bench `budget/topopt-solve-1m`: 1 M voxels (100³ cantilever, SIMP field) from zero to rel. residual 1e-4 < 2 s; iteration counts recorded in note §5.3. 3. 8 M voxels: measured device memory ≤ 1.5 GB and one solve < 20 s. 4. Two runs are bit-identical. 5. A cancelled solve returns `Cancelled` within 1 s; a simulated device loss returns `TopoptError::Gpu`, not a hang. 6. Both precision paths pass item 1 (tolerance 1e-4 holds for f32 and f64): f32 on any device (CI WARP included) and f64 via S15's local f64 gate (`AMG_COMPUTE_PRECISION=f64`; skipped with a log line on devices without `SHADER_F64`). |
+| GEN-03 | GPU voxel FE: WGSL matrix-free H8 operator (generic over `R: GpuReal`, node-wise, no atomics), GPU MG V-cycle (smoother, transfers, coarse level via CPU Cholesky), CMP-08 PCG driver, warm start, `Backend::Gpu`, memory estimate, device-loss handling | GEN-14, CMP-05, CMP-08, CMP-01 | P1 | Review | 1. On 64³ random-density fields (x̄ ∈ [0.001, 1]) GPU displacements match the CPU f64 reference within 1e-4 in the relative energy norm. 2. Bench `budget/topopt-solve-1m`: 1 M voxels (100³ cantilever, SIMP field) from zero to rel. residual 1e-4 < 2 s; iteration counts recorded in note §5.3. 3. (amended 2026-12-04, coordinator; Refinement log) 8 M voxels: device memory measured with wgpu's allocator report (device-local, peak over setup, solve, `set_densities` and a warm solve, above the device's baseline): the model's buffers (allocated bytes) ≤ 1.5 GB on any device configuration, and the allocator's blocks (reserved bytes) ≤ 1.5 GB on a device created with `wgpu::MemoryHints::MemoryUsage` (`GpuConfig::memory_hints`; the reserved figure under the default `Performance` hint is recorded); one solve < 20 s. 4. Two runs are bit-identical. 5. A cancelled solve returns `Cancelled` within 1 s; a simulated device loss returns `TopoptError::Gpu`, not a hang. 6. Both precision paths pass item 1 (tolerance 1e-4 holds for f32 and f64): f32 on any device (CI WARP included) and f64 via S15's local f64 gate (`AMG_COMPUTE_PRECISION=f64`; skipped with a log line on devices without `SHADER_F64`). |
 | GEN-15 | Voxel BCs from S13 load cases: `bc::voxel_case` (constraints → node projectors on preserve cells; force, pressure, bearing, moment, remote force as area-weighted nodal loads; gravity as design-dependent load), `build_problem` glue in `amg-features::sim::generative` (bodies → `SpaceBody`, `resolve_load_case`, `target_triangles`) | GEN-02, GEN-14, FEM-13, FEM-03 | P1 | Todo | 1. For each load variant on the box, cylinder-with-hole and L-bracket fixtures, the nodal resultant force and moment equal the requested ones within 1e-9 relative. 2. All constrained and loaded nodes belong to `Preserve` cells; a target on a non-preserve face gives a diagnostic naming the BC. 3. Pin on a hole: the shaft-like preserve can rotate about the hole axis (zero reaction torque on the CPU solve). 4. A GEN-14 cantilever built through `build_problem` from a `.amg` fixture gives the programmatic model's compliance within 1 %. |
 | GEN-04 | SIMP core: variable map with symmetry, density filter (cone, PDE beyond 4 h), Heaviside projection with β continuation, OC, own MMA (`amg_topopt::mma`), `opt::optimize` for max stiffness with a mass target (one load case), iteration history, previews, termination/status | GEN-03, GEN-14 | P1 | Todo | 1. MMA reproduces Svanberg's documented toy problems to 1e-4 of the published optimum. 2. Golden: 3D cantilever 60×20×4 (vf 0.3, p 3, r 1.5) compliance within 2 % and volume within 0.1 % of the committed GNU Octave `top3d.m` reference with matching settings; 3D MBB half beam 96×32×16 with symmetry within 2 % of `top3D125.m`. 3. OC and MMA agree within 2 % on case 2's cantilever. 4. With projection, final grey measure < 5 %. 5. Bench `budget/topopt-1m-100it`: 1 M voxels, 100 iterations < 5 min (vision). 6. Symmetric study: mirrored densities bit-identical; two runs bit-identical. 7. Filter and projection sensitivities pass a finite-difference check (1e-5 relative, CPU f64). |
 | GEN-05 | Multiple load cases and min mass: weighted compliance over cases, min mass s.t. per-case displacement p-norm limit (MMA, one adjoint per case), gravity sensitivities, mass targets (absolute and fraction) | GEN-04, GEN-15 | P1 | Todo | 1. Two-case cantilever (tip down, tip sideways): the combined design's worst-case compliance ≤ the worst case of each single-case design evaluated on both cases. 2. Min mass s.t. tip displacement ≤ δ: final displacement within 2 % of δ (active) and below it. 3. Gravity-only and gravity + tip load sensitivities pass finite differences (1e-4 relative) on 20 random elements. 4. `MassTarget::Absolute` hits the mass within 0.5 %. |
@@ -1138,6 +1151,99 @@ targets in note §11.
   `constraint_key`, `voxel_case`. No CPU budget exists (vision budgets are GPU, GEN-03); a
   release-profile CPU timing at 1 M voxels is still to be recorded for the no-GPU fallback.
 
+### 2026-12-04 - GEN-03 GPU voxel FE (lane F)
+- **Landed** in `crates/amg-topopt`: `src/fe/model.rs` (the host model, moved out of the GEN-14
+  CPU engine unchanged: levels, constraint sets per hierarchy, loads, f64 solutions and every
+  result query, shared by both backends), `src/fe/gpu/{mod,op,solver,wgsl}.rs` (the device
+  solver), `fe::VoxelFe::{with_precision, precision}`, `Backend::Gpu` live. Tests
+  `tests/voxel_fe_gpu.rs` (10 tests, names contain `gpu`), bench `benches/topopt_solve.rs`.
+  `fe/cpu/mg.rs` takes the constraint sets as arguments (no arithmetic change: GEN-14's tests
+  and golden pass unchanged). Interfaces above are the landed signatures.
+- **Design as built.**
+  - WGSL H8 operator over `real` (f32 or f64, `R: GpuReal` chosen at runtime by
+    `PrecisionPolicy::resolve`): one thread per node gathers its ≤ 8 cells (the GEN-14
+    operator `P K P + d (I − P)`, neighbours projected on the fly, fixed summation order, no
+    atomics) and a diagonal kernel. The unit-modulus Ke of each level, the per-cell moduli
+    (computed on the host in f64, every level, then rounded), a per-node projector index (0
+    free, 1 zero, ≥ 2 a 3×3 table entry) and the level's `d` scale are device buffers.
+  - `H8Op<R>` implements CMP-05 `GridLevelOperator`: `coarsen` hands out the next host level
+    (the GEN-14 hierarchy: child-mean moduli, span-of-constrained-directions projectors), and
+    `assemble` returns the host-assembled coarse matrix (CMP-03 Cholesky in `Gmg`). One `Gmg`
+    per constraint set (two load cases with different supports get two hierarchies).
+  - Oblique projectors (the GEN-14 open point): `Gmg`'s per-DOF fixed mask marks only DOFs
+    whose row and column of `P` are zero (zero nodes and axis-aligned fixed axes); oblique
+    nodes stay unmasked and the operator projects them. The transfers then do not project
+    there, which changes the preconditioner slightly but not the operator or the solution
+    (oblique, pin, gravity and two-hierarchy cases match the CPU to 1e-10). No `Gmg` change.
+  - Krylov: CMP-08 `pcg_gpu` with the `Gmg` V-cycle (Chebyshev–Jacobi degree 2, 2 + 2
+    sweeps), warm-started from the case's displacement on the device. On the f32 path a
+    tolerance below 1e-5 goes through CMP-08 `refine` (f64 CPU residual from the GEN-14
+    operator, inner f32 PCG to 1e-4, ≤ 20 outer steps); f64, and f32 at ≥ 1e-5, solve
+    directly. Results are read back in 4 M-element chunks into the host model's f64 copy.
+  - Device loss: every device step starts with a poll and runs under validation and
+    out-of-memory error scopes; uploads are created zeroed and written through the queue
+    (`create_buffer_init` panics on a lost Vulkan device). Loss → `TopoptError::Gpu`; a buffer
+    beyond the binding limit → `OutOfMemory`. `GpuFe` holds the `ComputeCtx` in a `Mutex`
+    (`VoxelFe: Sync` as before).
+  - Memory: `GmgOpts::keep_estimate_buffers = false`, `Gmg::release_bindings` after each
+    solve, and the 3-vector λmax estimate (S15 Interface changes) took the 8 M model from
+    1.99 GB to 1.25 GB allocated. `fe::estimate_bytes` recalibrated: 13 solver vectors (12.8
+    measured), so ≈ 200 MB at 1 M f32 voxels and ≈ 1.6 GB at 8 M including GEN-01's 10
+    per-element optimisation buffers.
+- **Measurements** (RTX 5060 Ti; DX12 = f32 path, the device has no `SHADER_F64` there;
+  Vulkan with `AMG_REQUIRE_F64=1` = both paths; WARP = f32).
+  1. 64³ random x̄ ∈ [0.001, 1], clamped root, end traction: CPU f64 reference 27 iterations to
+     4.8e-11. To 1e-8 the GPU matches it in the relative energy norm to 1.2e-10 (f32: DX12,
+     Vulkan, WARP) and 2.7e-10 (f64, Vulkan); compliance within 1e-10. At the loop tolerance
+     1e-4 the error is 4.4e-4 on the f32 path and 3.5e-6 on the f64 path, after 12 iterations
+     each: f32 PCG's recurrence residual drifts from the true one at this 10⁶ contrast (see
+     Leftovers).
+  2. `budget/topopt-solve-1m` (100³ cantilever, `simp_field` x̄ ∈ {0.001, 1}, default settings,
+     4 levels, coarsest 13³ cells = 8 232 DOF): **145 ms** (criterion, DX12 f32), 10 PCG
+     iterations; the first solve of a process takes 0.73 s (pipeline creation). Vulkan: f32
+     0.17 s, f64 0.68 s, both 10 iterations. `FeSettings::coarse_dofs`: 1 000 gives 6 levels
+     and 14 iterations, 0.45 s; 10 000 and 40 000 give the same 4 levels: the 40 000 default
+     stays. Setup (`VoxelFe::new`) 0.21 s, `set_densities` 0.17 s.
+  3. 8 M voxels (400 × 200 × 100, `simp_field` blobs, `PrecisionPolicy::Auto` = f32, 5 levels,
+     coarsest 25 × 13 × 7 cells): setup 2.0–2.2 s, solve **12 iterations 1.3 s**,
+     `set_densities` 1.0 s, warm re-solve after a 3 % change 8 iterations 0.8 s. Device memory
+     (wgpu allocator report, device-local, peak above the device's baseline): **1.25 GB
+     allocated**; reserved **1.27 GB** with `MemoryHints::MemoryUsage`, 1.68 GB with the
+     default `Performance` (256 MiB blocks hold two 98 MB vectors). The f64 path doubles the
+     vectors (≈ 2.5 GB). Done-when 3's wording was amended by the coordinator (2026-12-04,
+     option C of the GEN-03 question): allocated ≤ 1.5 GB on any configuration, reserved
+     ≤ 1.5 GB under `MemoryUsage`; the `Performance` reserved figure is recorded.
+  4. Bit-identical: displacements, compliance and iteration counts of two full runs (two
+     solves, `set_densities`, a warm solve) on DX12 f32, Vulkan f32 and f64, and WARP.
+  5. Cancel: `Cancelled` 61 ms (DX12), 2 ms (Vulkan, WARP) after the cancel or after the start
+     of the solve that sees it. Device destroyed before a solve: `TopoptError::Gpu` in 11 ms
+     (also from `set_densities` and a new model); during a design loop: 33 ms (DX12), 2 ms
+     (Vulkan), 14 ms (WARP); host results stay readable.
+  6. Warm starts: a converged case re-solves in 0–1 iterations; after a 5 % density change 9
+     iterations against 11 from zero (32³).
+- **Busy feedback** (measured operations > 100 ms; amg-topopt is a library, the study runs them
+  in its amg-jobs job): `VoxelFe::new` 0.2 s at 1 M, 2.2 s at 8 M (progress and cancel via
+  `JobCtx`); `solve` 0.15 s at 1 M, 1.3 s at 8 M (cancel per PCG iteration, progress through
+  `pcg_gpu`); `set_densities` 0.17 s at 1 M, 1.0 s at 8 M: no `JobCtx` in the GEN-14 signature,
+  so it can neither report progress nor be cancelled (a cancel during it is seen by the next
+  solve at once).
+- **Deviations.** Done-when 3 amended (above). `Gmg` gets the conservative fixed mask instead of
+  oblique transfers. `VoxelFe::estimate_bytes` stays f64 (an upper bound: it has no device);
+  the precheck passes the device precision to `fe::estimate_bytes` itself. Tests use 16³/20³
+  grids instead of 32³/48³ for the bit-identity, warm-start, cancel and loss tests on software
+  adapters (WARP is ≈ 50× slower; the 64³ reference check runs at full size there, ≈ 4 min).
+- **Leftovers.**
+  - GEN-04: the f32 path at the loop tolerance 1e-4 is 4.4e-4 from the converged solution in
+    the energy norm (compliance error ≈ 2e-7); if sensitivities need better, solve the f32
+    path through `refine` at 1e-4 too (one f64 CPU residual per outer step, ≈ +0.1 s at 1 M).
+  - GEN-04: a `set_densities` with a `JobCtx` (1 s at 8 M without cancel or progress).
+  - GEN-04/GEN-01: with the 10 per-element buffers the full 8 M estimate is ≈ 1.6 GB; keep
+    GEN-04's device buffers lean and re-measure `ELEM_BUFFERS` when they exist.
+  - App wiring (S00 request, lane E): create the study's compute device with
+    `MemoryHints::MemoryUsage`. `MemoryBudget::with_memory` still has no device memory size
+    (wgpu 30 reports none; a DXGI/Vulkan memory-budget query would be an amg-jobs addition).
+  - The f64 path was measured on Vulkan only up to 1 M voxels.
+
 ## Interface changes
 Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs"
 and as short notes in S08, S13, S15 and S16.
@@ -1163,3 +1269,13 @@ and as short notes in S08, S13, S15 and S16.
   `iter::chebyshev_coefficients` made public and CPU-side (moved out of the GPU-only module,
   unchanged), so the CPU voxel smoother shares CMP-05's coefficients. No other shared crate
   touched.
+### 2026-12-04: GEN-03 (lane F; additive)
+- `amg-topopt` (lane F): `fe::VoxelFe::{with_precision, precision}`, `Backend::Gpu` live, new
+  modules `fe::model` and `fe::gpu` (private), bench `topopt_solve`; `fe::estimate_bytes`
+  constants recalibrated (see the GEN-03 log). No new dependency.
+- `amg-compute` (S15, same lane; recorded under S15 Interface changes):
+  `GmgOpts::keep_estimate_buffers`, `Gmg::release_bindings`, a 3-vector Chebyshev λmax
+  estimate (results unchanged).
+- `amg-jobs` (S00, lane E; recorded under S00 Interface changes, flagged):
+  `GpuConfig::memory_hints` (default `Performance`, unchanged behaviour), and a request that
+  the study's compute device use `MemoryUsage`.

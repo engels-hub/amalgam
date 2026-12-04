@@ -158,7 +158,13 @@ impl<R: GpuReal> Gmg<R> {
                 &format!("multigrid: smoother of level {l} ({:?} nodes)", op.nodes()),
             );
             let a: Arc<dyn GpuOperator<R>> = op.clone();
-            smoothers.push(Chebyshev::new_keeping_workspace(cx, a, opts.smoother, ctx)?);
+            let mut s = Chebyshev::new_keeping_workspace(cx, a, opts.smoother, ctx)?;
+            if !opts.keep_estimate_buffers {
+                // Done with this level's estimate before the next level allocates its own.
+                cx.submit();
+                s.release_workspace();
+            }
+            smoothers.push(s);
         }
         let zeroed = |label: &str, n: u64| GpuVec::<R>::zeroed(&gpu, label, n);
         let mut ax = Vec::new();
@@ -237,6 +243,10 @@ impl<R: GpuReal> Gmg<R> {
                 &format!("multigrid: smoother of level {l}"),
             );
             s.update(cx, ctx)?;
+            if !self.opts.keep_estimate_buffers {
+                cx.submit();
+                s.release_workspace();
+            }
         }
         ctx.progress_msg(0.7, "multigrid: coarse factorisation");
         let coarse = self
@@ -246,6 +256,21 @@ impl<R: GpuReal> Gmg<R> {
         coarse.refactor(cx, self.ops[levels - 1].as_ref(), ctx)?;
         ctx.progress_msg(1.0, "multigrid ready");
         Ok(())
+    }
+
+    /// Drops the bind groups the cycle cached for the vectors it was applied to. They keep
+    /// those vectors alive, and `pcg_gpu` allocates new ones per solve, so a caller that solves
+    /// repeatedly near the device's memory limit calls this after each solve (the next cycle
+    /// re-creates the few bind groups it needs). The level operators' own caches are theirs
+    /// to clear. GEN-03 addition (S14: 8 M voxels in ≤ 1.5 GB).
+    pub fn release_bindings(&self) {
+        for s in &self.smoothers {
+            s.release_bindings();
+        }
+        for t in &self.transfers {
+            t.binds.clear();
+        }
+        self.zero_binds.clear();
     }
 
     /// `x = 0` on level `l`.

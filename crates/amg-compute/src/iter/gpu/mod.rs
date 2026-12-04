@@ -136,6 +136,16 @@ impl BindCache {
     }
 }
 
+impl BindCache {
+    /// Drops every cached bind group (and with it the references to its buffers).
+    pub(crate) fn clear(&self) {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+}
+
 impl std::fmt::Debug for BindCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BindCache").finish_non_exhaustive()

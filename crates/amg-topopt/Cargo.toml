@@ -32,5 +32,9 @@ toml.workspace = true
 name = "voxelize"
 harness = false
 
+[[bench]]
+name = "topopt_solve"
+harness = false
+
 [lints]
 workspace = true
