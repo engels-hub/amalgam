@@ -517,6 +517,31 @@ icon("sketch-intersection-curve", circle(12, 10, 7.5), plane(2, 18, 16, 5, 5, RE
 icon("sketch-project-to-surface", P("M2 18c6-5 14-5 20 0", RES), P("M7 15.6c3-1.5 7-1.5 10 0", 'stroke-width="2.5"'),
      P("M7 4h10", DASH), arrow(7, 4, 7, 13, s=1.8), arrow(17, 4, 17, 13, s=1.8))
 
+# ============================ simulation (sim) ===========================================
+def rect(x1, y1, x2, y2, *attrs):
+    return poly([(x1, y1), (x2, y1), (x2, y2), (x1, y2)], *attrs)
+
+
+def ground(y, x1=3, x2=21):
+    return line(x1, y, x2, y) + "".join(line(x, y, x - 2.5, y + 3, THIN) for x in range(x1 + 3, x2 + 1, 4))
+
+
+icon("sim-new-study", box(3, 10, 10, 10, 4, RES), arrow(8, 2, 8, 8, s=2), line(19, 2, 19, 8), line(16, 5, 22, 5))
+icon("sim-study-materials", box(3, 11, 9, 9, 3), circle(17, 8, 4.5, RES), line(14, 15, 21, 21, THIN),
+     line(21, 15, 14, 21, THIN))
+icon("sim-fixed", rect(6, 3, 18, 14, RES), ground(17))
+icon("sim-pin", rect(3, 5, 21, 19), circle(12, 12, 4.5), circle(12, 12, 2, RES), line(12, 2, 12, 22, DASH))
+icon("sim-frictionless", rect(5, 3, 19, 12, RES), circle(9, 15, 2.3), circle(15, 15, 2.3), line(3, 18.5, 21, 18.5))
+icon("sim-symmetry", rect(4, 6, 12, 18, RES), rect(12, 6, 20, 18, DASH), line(12, 2, 12, 22, 'stroke-dasharray="4 1.5 1 1.5"'))
+icon("sim-force", rect(4, 14, 20, 21, RES), arrow(12, 2, 12, 12))
+icon("sim-pressure", rect(3, 15, 21, 21, RES), arrow(6, 4, 6, 13, s=2), arrow(12, 4, 12, 13, s=2),
+     arrow(18, 4, 18, 13, s=2))
+icon("sim-bearing", circle(12, 14, 7.5), arc(12, 14, 7.5, 200, 340, 'stroke-width="3"'), circle(12, 14, 2, RES),
+     arrow(12, 2, 12, 10, s=2))
+icon("sim-gravity", box(3, 11, 9, 9, 3, RES), arrow(18, 2, 18, 21, s=2.6), P("M16 7h-3", THIN))
+icon("sim-new-load-case", rect(7, 3, 19, 15), rect(3, 7, 15, 19, RES), arrow(9, 9, 9, 16, s=1.8),
+     line(19, 16, 19, 22), line(16, 19, 22, 19))
+
 # ---- ASM-11 joint type glyphs (not commands): written to the parent folder as joint-*.svg --------
 JOINT_ICONS = {
     "joint-rigid": poly([(3, 3), (14, 3), (14, 14), (3, 14)]) + poly([(10, 10), (21, 10), (21, 21), (10, 21)], RES)

@@ -840,13 +840,51 @@ pub mod tetgen {
 }
 ```
 
-`amg-ui::sim` exposes no API to other crates. It registers (UI-02) the Simulation workspace and
+`amg-ui::sim` registers (UI-02) the Simulation workspace and
 commands `sim.new_study`, `sim.study_materials`, `sim.fixed`, `sim.pin`, `sim.frictionless`,
 `sim.symmetry`, `sim.prescribed`, `sim.force`, `sim.pressure`, `sim.bearing`, `sim.gravity`,
 `sim.remote_force`, `sim.moment`, `sim.contacts_auto`, `sim.contacts_manage`, `sim.mesh`,
 `sim.mesh_settings`, `sim.precheck`, `sim.solve`, `sim.results`, `sim.probe`, `sim.animate`,
 `sim.report`, plus a `BrowserProvider` (study tree: bodies, materials, load cases, contacts,
-mesh, results) and an `OverlayProvider` (BC/load glyphs, RND-07).
+mesh, results) and the BC/load glyphs (RND-07 overlays drawn by the `SimLayer` doc layer).
+FEM-05 registered `sim.new_study`, `sim.study_materials`, the eight QUESTIONS #3 kinds and
+`sim.new_load_case`; the rest come with their WPs.
+
+What other `amg-ui` modules use (GEN-13 reuses the constraint/load form on its own
+`LoadCaseDef` and body list; FEM-05, 2026-12-04):
+```rust
+// amg_ui::sim::bc
+pub enum BcKind { Fixed, Pin, Frictionless, Symmetry, Force, Pressure, Bearing, Gravity }
+impl BcKind {
+    pub const ALL: [BcKind; 8];
+    pub fn rule(self) -> TargetRule;
+    pub fn of_constraint(c: &amg_fem::model::Constraint) -> Option<BcKind>;
+    pub fn of_load(l: &amg_fem::model::Load) -> Option<BcKind>;
+}
+pub enum TargetRule { None, FacesEdgesVertices, Faces, PlanarFaces, CylindricalFaces }
+impl TargetRule { pub fn filter(self) -> EntityFilter; }
+/// The target a picked item stands for under `rule` on `bodies`, or why it is refused.
+pub fn admit(rule: TargetRule, ev: &Evaluated, item: &SelItem, bodies: &[BodyId])
+    -> Result<SimRef, String>;
+/// The dialog's values as typed (unit expressions).
+pub struct BcForm { pub kind: BcKind, pub axes: [bool; 3], pub pin: [bool; 3],
+                    pub magnitude: String, pub direction: DirChoice, pub vector: [String; 3],
+                    pub flip: bool }
+impl BcForm {
+    pub fn defaults(kind: BcKind) -> BcForm;
+    pub fn of_constraint(c: &Constraint) -> Option<BcForm>;
+    pub fn of_load(l: &Load) -> Option<BcForm>;
+    pub fn problem(&self, targets: usize, params: &ParamTable, prefs: &UnitPrefs) -> Option<String>;
+    /// Writes the item into `case` (replacing `edit`, else appending one named `name`).
+    pub fn apply(&self, case: &mut LoadCaseDef, edit: Option<ItemRef>, name: &str,
+                 targets: Vec<SimRef>, params: &ParamTable, prefs: &UnitPrefs)
+        -> Result<ItemRef, String>;
+    pub fn ui(&mut self, ui: &mut egui::Ui, params: &ParamTable, prefs: &UnitPrefs);
+}
+// amg_ui::sim
+pub enum ItemRef { Constraint(usize), Load(usize) }
+pub fn active_study(design: &Design, chosen: Option<&ExtKey>) -> Option<(ExtKey, Study)>;
+```
 
 **Needed from other specs** (requests, not edits; listed in the refinement log):
 - **S01:**
@@ -913,7 +951,7 @@ note §10. "Corpus" = `testdata/fem/corpus/` (note §11).
 | FEM-02 | `amg-tetwild-sys` (vcpkg overlay port, MPIR, shared vcpkg oneTBB) + `TetMesher` trait, fTetWild backend (in-process API or `.msh` subprocess fallback, note §12), `SurfaceInput`, global sizing, `transfer_patches`; optional TetGen backend behind `tetgen` | MESH-04, MESH-03, FND-05 | P1 | Review | 1. CI builds `amg-tetwild-sys` on Windows; `cargo deny` passes; THIRD_PARTY rows added. 2. Corpus (≥ 40 bodies, note §11) at default settings: ≥ 95 % mesh with no error, 0 inverted TET4, volume within 1 % of input, `ambiguous_tags` < 1 % of boundary facets. 3. Per-body mesh times recorded in the note (median, p95, and the 120 k-tet case must be < 30 s, the meshing budget of QUESTIONS #70); with `tetgen`, the same table for TetGen on clean inputs, and a recommendation on Gmsh/HXT (QUESTIONS #72) if either mesher misses the budget or the 95 % success rate. `Auto` picks TetGen for clean closed input (QUESTIONS #71). *Amended 2026-12-03 (coordinator, refinement log): the 30 s budget is met by `Auto` = TetGen on clean input with the `tetgen` feature; fTetWild's times are recorded and a default build (`tetgen` off) misses the budget on large parts. Done-when 2 is read per body (note §11).* 4. A cancelled meshing job returns `Cancelled` within 1 s. 5. Only one TBB library is loaded in a process using both Manifold and fTetWild (test lists loaded modules). |
 | FEM-03 | BC/load target mapping: `SimRef` → `PatchId` sets (DOC-06 resolver for solids, `resolve_group` for meshes), `study_geometry` (`SurfaceInput`, `PatchInfo`, `SurfaceProjector` impls), `map_target` (facets, edge regions, vertex snapping), `target_triangles` | FEM-02, FEM-13, DOC-06, BREP-08, BREP-09 | P1 | Todo | 1. Box, cylinder-with-hole and L-bracket fixtures: every face/edge/vertex `SimRef` maps to the expected patch and the mapped facet area equals the B-rep face area within 0.5 % (mesh deflection). 2. After an upstream edit that keeps the face (DOC-11 corpus case TNP-02-style), the BC still maps to the same face; a deleted face gives a diagnostic naming the BC, not a panic. 3. A mesh body with 3 face groups maps by group id and by fingerprint after a group renumbering. 4. `PatchInfo::Cylinder` axis within 1e-6 rad of the B-rep axis. |
 | FEM-04 | Linear static core: TET10 element (4-pt stiffness, B-matrix), quadrature tables, parallel assembly into reduced CSR (`TᵀKT`), direct solve via CMP-03 (multi-RHS per constraint key), Gauss-point stress, extrapolation and per-body nodal averaging, reactions, unconstrained-body detection, `solve_static` | FEM-15, CMP-03 | P1 | Todo | 1. Quadrature rules integrate all monomials up to their degree within 1e-14. 2. Golden: patch test (1e-10), cantilever (1 %), NAFEMS LE1 92.7 MPa and LE10 −5.38 MPa within 2 %, plate with hole Kt 3.02 within 3 %. 3. A free body gives `Unconstrained` naming it. 4. Two load cases with equal constraints factor once (counter). 5. Criterion bench `budget/fem-static-500k` (≈ 500 k DOF TET10 bracket, mesh from cache): assemble + factor + solve + recover < 30 s (vision), with the split recorded in note §8.1. 6. Result bit-identical across two runs (determinism). |
-| FEM-05 | Simulation workspace UI: workspace + toolbar, study browser tree (`BrowserProvider`), new-study dialog, study materials dialog, constraint and load dialogs for fixed, pin, frictionless, symmetry, force, pressure, bearing, gravity (QUESTIONS #3 first set), glyph overlays, edit/suppress/delete, load-case switcher | UI-02, UI-04, UI-05, RND-07, FEM-01, FEM-13 | P1 | Todo | 1. Kittest: create a static study, fix one face, add a 100 N force on another → the study record contains exactly those items (one undo entry each). 2. Glyphs (arrows for force, hatching for fixed, rings for pin) follow the target faces after an upstream edit (snapshot). 3. Selection filter allows only faces for pressure and only cylindrical faces for pin and bearing (kittest). 4. The browser shows an "out of date" badge after a geometry edit (kittest on FEM-01 status). 5. All dialogs accept expressions with units (`10 N`, `2 MPa`). |
+| FEM-05 | Simulation workspace UI: workspace + toolbar, study browser tree (`BrowserProvider`), new-study dialog, study materials dialog, constraint and load dialogs for fixed, pin, frictionless, symmetry, force, pressure, bearing, gravity (QUESTIONS #3 first set), glyph overlays, edit/suppress/delete, load-case switcher | UI-02, UI-04, UI-05, RND-07, FEM-01, FEM-13 | P1 | Review | 1. Kittest: create a static study, fix one face, add a 100 N force on another → the study record contains exactly those items (one undo entry each). 2. Glyphs (arrows for force, hatching for fixed, rings for pin) follow the target faces after an upstream edit (snapshot). 3. Selection filter allows only faces for pressure and only cylindrical faces for pin and bearing (kittest). 4. The browser shows an "out of date" badge after a geometry edit (kittest on FEM-01 status). 5. All dialogs accept expressions with units (`10 N`, `2 MPa`). |
 | FEM-06 | Results core: `Field::nodal` for all `Quantity`s, safety factor (`VonMisesYield`, `MaxPrincipalUltimate`, P1 directional rule), `FieldSurface`, `probe`, `TetFieldSampler`/`resample_grid`, fringe display via RND-08 (colormap, range, bands, deformation, min/max markers) | FEM-04, RND-08 | P1 | Todo | 1. Von Mises, principal and max shear of random tensors match a reference implementation within 1e-12. 2. Safety factor on the cantilever equals σ_y / max σ_vM; a material without yield falls back to UTS with a warning. 3. `probe` and `TetFieldSampler` reproduce a quadratic field exactly (1e-10) inside TET10s and return `None` outside. 4. `resample_grid` of 128³ on a 500 k DOF result < 2 s. 5. RND-08 readback of the fringe on the cantilever matches `colormap_rgb` of the CPU value within 2/255 at 100 sampled pixels. |
 | FEM-07 | Modal: consistent mass (11-pt rule), shift-invert Lanczos via CMP-04, rigid-mode handling (σ < 0), participation factors and effective mass, `solve_modal`, mode-shape display (animated deformation) | FEM-04, FEM-06, CMP-04 | P1 | Todo | 1. Free-free bar: 6 modes < 0.01 Hz, first bending (β₁L = 4.730) and first axial within 1 %. 2. NAFEMS FV32 modes 1–6 within 3 %. 3. Total effective mass in each direction ≥ 90 % of the model mass when 30 modes are requested on the cantilever. 4. 500 k DOF, 8 modes < 60 s (bench `budget/fem-modal-500k`). |
 | FEM-08 | GPU iterative static path: p-multigrid preconditioner (TET10 Chebyshev–Jacobi smoother, TET4 coarse Cholesky), operators and preconditioner generic over `R: GpuReal`, run through S15 `solve_gpu` (f64 kernels where `SHADER_F64`, else f32 plus f64 iterative refinement), `SolverChoice::Auto` switch from `Estimate` | FEM-04, CMP-08 | P1 | Todo | 1. On the FEM-04 golden models the GPU result matches the direct one within 1e-6 (relative energy norm). 2. 2 M DOF static (mesh cached) < 60 s on the reference GPU (bench `budget/fem-static-2m`), iteration counts recorded in note §8.3. 3. `Auto` picks GPU when `direct_bytes` exceeds 60 % of free RAM (unit test with a fake budget). 4. Device loss mid-solve returns an error, not a hang. 5. Both precision paths pass item 1: f32 + refinement on any device (CI WARP included) and f64 via S15's local f64 gate (`AMG_COMPUTE_PRECISION=f64`; skipped with a log line on devices without `SHADER_F64`). |
@@ -1258,8 +1296,116 @@ note §10. "Corpus" = `testdata/fem/corpus/` (note §11).
 - Gmsh/HXT decision (QUESTIONS #72).
 - After merge, every vcpkg install tree needs `vcpkg install` (Interface changes).
 
+### 2026-12-04 - FEM-05 Simulation workspace UI (Review)
+**What landed** (`amg-ui::sim`: `sim.rs`, `sim/{bc,browser,dialogs,glyphs,layer,panel}.rs`;
+tests `crates/amg-ui/tests/sim_workspace.rs`, goldens `tests/golden/sim/`):
+- **Workspace and toolbar.** *Simulation* → SETUP tab with groups Study (New Study), Materials
+  (Study Materials), Constraints (Fixed, Pin, Frictionless, Symmetry), Loads (Force, Pressure,
+  Bearing Load, Gravity) and Load Case (New Load Case); each command has its own UI-24
+  pictogram, tooltip and search keywords. Every study edit is one `SetExt` (new study:
+  `AddExt`) in one batch, so one undo entry.
+- **Study browser** (`StudyBrowser`): Studies → study ("name — type (status)", warning badge
+  plus an "Out of date" mark from `Study::status`) → Model (bodies), Study Materials (per body,
+  "same as model"), load cases (radio button = active case; double-click activates; menu
+  Activate / Clone / Delete) → Constraints / Loads → items (double-click or Edit opens the
+  kind's dialog on the item; Suppress / Unsuppress; Delete; F2 renames; "(suppressed)"
+  suffix), then Contacts, Mesh, Results.
+- **Study panel** (right dock in the workspace): study and load-case switchers, New / Delete
+  case, counts, status, the FEM-01 pre-check findings, the glyph job's spinner.
+- **New Study** (Static Stress or Modal Frequencies; the other types are listed as later;
+  name "Study n - <type>"; bodies = visible solid/mesh bodies, or the selected ones; all
+  ticked stores `bodies = []` = follow the visible bodies). **Study Materials** (per study
+  body: model material and a combo "Same as Model" + design materials + built-in library;
+  library materials are copied into the design with `SetMaterial` in the same batch).
+- **Constraint/load dialogs** (`BcTool`, one tool for the eight kinds): a selection field with
+  the kind's `TargetRule`; a click toggles the face under the cursor (Fusion); refused picks
+  say why ("Pick a cylindrical face (a hole or a shaft)"). Fixed per axis; Pin radial / axial
+  / tangential (default radial + axial); Force magnitude + Normal (into the face) or ±X/Y/Z or a
+  vector; Pressure (positive pushes in); Bearing magnitude + direction (default −Z); Gravity
+  (default 9.80665 m/s² along −Z, one per load case: the command edits it if present); Flip.
+  Every value is an `ExprInput` (unit expressions and parameters). Mesh face picks stand for
+  their face group (`SimRef::MeshGroup`); B-rep picks keep their `EntityRef` (`SimRef::Solid`).
+  Surface type: the mesh group's fitted primitive (else "planar if one normal"), the B-rep
+  face's surface class.
+- **Glyphs**: the `SimLayer` doc layer computes, in one latest-wins `amg-jobs` job, the
+  analysis surface (FEM-13 `StudyGeometry`, cached while the study bodies' geometry handles
+  and placements are unchanged), `resolve_load_case` and the glyph placement, and draws RND-07
+  x-ray overlays while the Simulation workspace is active: hatching (fixed), rings around the
+  axis (pin), rollers (frictionless), normal ticks (symmetry), arrows touching the face
+  (force / pressure / bearing on the loaded half), one big arrow (gravity). Anchors: up to 12
+  per item by farthest-point sampling over points about one glyph apart on the target's
+  triangles; glyph size 6 % of the model diagonal snapped to 1/2/5 × 10ⁿ mm.
+
+**Done-when evidence** (`sim_workspace.rs`, all pass):
+1. `dw1_static_study_fixed_face_and_100_n_force_one_undo_entry_each`: New Study (dialog OK),
+   Fixed by clicking the box top, Force by clicking its +X face with `100 N` typed → the record
+   holds exactly `Fixed 1` (ZMax, all axes) and `Force 1` (XMax, total −100 N along the outward
+   normal = 100 N into the face); undo count +1 per step; undo removes only the force.
+2. `golden_dw2_glyphs_follow_their_faces_after_an_upstream_edit`: Fixed, Pin, Force and
+   Pressure glyphs; after an `EditFeature` that moves the box by (5, 0, 3) every anchor and
+   arrow of the box items moves by exactly that (1e-9) and the pin rings stay; text snapshots
+   `tests/golden/sim/fem05_glyphs_{before,after}.txt` (`AMG_BLESS=1` rewrites); drawn
+   primitive count = announced count; nothing drawn outside the workspace.
+3. `dw3_pressure_takes_only_faces_pin_and_bearing_only_cylindrical_faces`: in the app, Pin and
+   Bearing refuse a click on the flat box face (hint shown) and take the tube's cylinder;
+   Pressure takes flat and curved faces; the pick filters of Pressure/Pin/Bearing exclude edges
+   and vertices; `admit` refuses edge, vertex and whole-body items for the face rules, planar
+   faces for the cylinder rule, bodies outside the study.
+4. `dw4_the_browser_marks_a_solved_study_out_of_date_after_a_geometry_edit`: a study with a
+   results header whose `inputs_hash` matches shows "(Solved)"; after a geometry edit the row
+   reads "(Out of date)" and carries the "Out of date: …" mark (kittest query).
+5. `dw5_every_value_takes_unit_expressions`: `0.5 kN + 500 N` → −1000 N force, `2 MPa`,
+   `10 N` bearing, `9.81 m/s^2` → 9810 mm/s²; `10 mm` keeps OK disabled; the form converts
+   `0.01 kN`, `2000 kPa`. New Study and Study Materials have no quantity fields.
+- Also: `items_are_edited_suppressed_and_deleted_from_the_browser`,
+  `the_load_case_switcher_picks_where_items_go_and_what_is_drawn`, unit tests in
+  `sim::{glyphs,browser}`.
+
+**Busy feedback (measured, 1 M-triangle scanned surface without a fitted primitive,
+`timing_ui_thread_work_on_a_1m_triangle_mesh`, asserted < 100 ms under
+`AMG_STRICT_TIMING=1`):** pick admission ≈ 45 ms (surface type + group fingerprint), vertex
+pick ≈ 45 ms, status + pre-check ≈ 7 µs, browser build ≈ 19 µs, opening Study Materials ≈ 0.8
+ms, worst frame while the glyph job ran ≈ 2.5 ms. Glyph computation (analysis surface,
+resolution, placement) always runs in the job with the panel spinner; `busy_audit` passes.
+
+**Deviations.**
+- The S14 note asks the dialogs to take a `&mut LoadCaseDef` and a target filter. The reusable
+  parts are `BcForm` (+ `apply(&mut LoadCaseDef, …)`), `TargetRule` and `admit(rule, …,
+  bodies)`; `BcTool` itself works on the active `fem.study` (reads the case from `SimLayer`,
+  commits a `SetExt`). GEN-13 wraps the form in its own tool, or `BcTool` gains a sink trait
+  then.
+- No `OverlayProvider` type exists in the framework; the glyphs are drawn by a `DocLayer` into
+  `LayerOut::overlays` (the AM-11 pattern).
+- Values are stored as numbers (the `amg-fem` model); the expression text is not kept, so an
+  edited item shows the canonical value with its unit (`250 N`, `2 MPa`).
+- On mesh bodies an edge or vertex pick (Fixed, Force) stands for the face group around it:
+  tessellation edges and vertices are not features.
+- Glyphs are sized in model units (not pixels) so that placement can run in the job.
+
+**Leftovers.**
+- Kittest on B-rep solids (the code path is there: `SimRef::Solid`, surface class from
+  `amg_brep`; the fixtures need the `occt` feature).
+- Unfitted mesh face groups are only classified planar / other: a cylinder needs a fitted
+  primitive (MESH segmentation), so Pin/Bearing refuse unfitted scanned holes.
+- Study Materials lists the design and the built-in library, not the user libraries loaded by
+  the material browser (MAT-03).
+- Pick admission on a 1 M-triangle group costs ≈ 45 ms on the UI thread (fingerprint); fine
+  under the budget, a candidate for caching per group if larger scans appear.
+- Prescribed displacement, remote force, moment, contacts, mesh, solve and results commands:
+  their WPs (FEM-16, FEM-18, FEM-19, …).
+
 ## Interface changes
 Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs".
+### 2026-12-04: FEM-05 (lane F; additive)
+- `amg-ui` (shared crate, lane F module `amg-ui::sim` only): new dependency `amg-fem`
+  (workspace crate, already allowed by the layering test: `amg-ui` may use every domain crate;
+  `Cargo.lock` gains the one edge). No framework code changed: the workspace, toolbar, browser
+  provider, doc layer, panel and dialogs use the existing UI-02..UI-29 extension points.
+- `amg-ui::icons` (UI-24 table, shared file): a `SIM_SET` with 11 `cmd-sim-*` pictograms, and
+  their generator entries in `assets/icons/gen_cmd_icons.py` (new section only; every other
+  generated SVG is byte-identical).
+- `tests/golden/sim/` (new suite): the FEM-05 glyph snapshots.
+
 ### 2026-12-03: FEM-02 (lane F; additive, flagged for the coordinator)
 - New crate `amg-tetwild-sys` (lane F, as planned in Interfaces → Roadmap / S00).
   `crates/amg-testkit/tests/layering.rs` (FND, S00 allow-list): `amg-tetwild-sys` added as a

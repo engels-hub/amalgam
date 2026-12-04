@@ -26,6 +26,8 @@ amg-mesh.workspace = true
 amg-io = { workspace = true, features = ["brep"] }
 # AM-11: the Manufacture workspace (machine library, placement, fit check, slicer hand-off).
 amg-am.workspace = true
+# FEM-05: the Simulation workspace builds and shows `amg-fem` constraints and loads.
+amg-fem.workspace = true
 amg-render.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true

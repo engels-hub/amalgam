@@ -322,6 +322,20 @@ command_icons! {
         AM_SEND_TO_SLICER = "am-send-to-slicer",
         AM_SETTINGS = "am-settings",
     }
+    /// `sim` (Simulation).
+    SIM_SET {
+        SIM_BEARING = "sim-bearing",
+        SIM_FIXED = "sim-fixed",
+        SIM_FORCE = "sim-force",
+        SIM_FRICTIONLESS = "sim-frictionless",
+        SIM_GRAVITY = "sim-gravity",
+        SIM_NEW_LOAD_CASE = "sim-new-load-case",
+        SIM_NEW_STUDY = "sim-new-study",
+        SIM_PIN = "sim-pin",
+        SIM_PRESSURE = "sim-pressure",
+        SIM_STUDY_MATERIALS = "sim-study-materials",
+        SIM_SYMMETRY = "sim-symmetry",
+    }
     /// `assembly`.
     ASSEMBLY_SET {
         ASSEMBLY_ACTIVATE = "assembly-activate",

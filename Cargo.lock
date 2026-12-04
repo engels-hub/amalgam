@@ -634,6 +634,7 @@ dependencies = [
  "amg-core",
  "amg-doc",
  "amg-features",
+ "amg-fem",
  "amg-implicit",
  "amg-io",
  "amg-jobs",
