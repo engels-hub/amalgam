@@ -643,6 +643,9 @@ pub struct GmgOpts {
     pub max_coarse_dofs: u64,                         // 1_000 (CMP-05 measurement; was 50_000)
     pub pre_smooth: u32, pub post_smooth: u32,        // 2, 2 (equal for a symmetric cycle)
     pub smoother: ChebyshevOpts,
+    /// GEN-03 addition: keep each smoother's λmax-estimate buffers (3 vectors per level) between
+    /// `update`s (true, default); false allocates them per build/update level and frees them.
+    pub keep_estimate_buffers: bool,
 }
 /// V-cycle preconditioner in precision `R`; coarsest level solved by CMP-03 Cholesky (f64, CPU,
 /// nested dissection). Each application waits once for the device (coarse readback, solve,
@@ -660,6 +663,9 @@ impl<R: GpuReal> Gmg<R> {
     /// `update`s, smoother re-estimates, coarse refactor on the same analysis. Allocates no GPU
     /// buffer; same preconditioner as a fresh `build`.
     pub fn update(&mut self, cx: &mut ComputeCtx, ctx: &JobCtx) -> ComputeResult<()>;
+    /// GEN-03 addition: drop the bind groups cached for the vectors the cycle was applied to
+    /// (they keep a finished `pcg_gpu`'s vectors alive); the next cycle re-creates them.
+    pub fn release_bindings(&self);
 }
 impl<R: GpuReal> GpuPreconditioner<R> for Gmg<R> {}
 /// Reference operator: variable-coefficient Q1 Poisson (per-cell coefficient), matrix-free
@@ -1678,6 +1684,22 @@ for the golden file. `half` was already in use (CMP-07).
   recorded; GEN-03 to add the H8 pair.
 
 ## Interface changes
+### 2026-12-04: from GEN-03 (lane F; applied, additive)
+Reason: S14 GEN-03 Done-when 3 (8 M voxels in ≤ 1.5 GB of device memory). Measured on the 8 M
+voxel model (RTX 5060 Ti, DX12, f32): 1.99 GB allocated before, 1.25 GB after.
+- **`mg::GmgOpts::keep_estimate_buffers: bool`** (default `true`, the CMP-05 behaviour): with
+  `false`, `Gmg::build` and `Gmg::update` free each level's λmax-estimate buffers after use
+  (crate-private `Chebyshev::release_workspace`). Every existing `GmgOpts` literal uses `..`.
+- **`mg::Gmg::release_bindings(&self)`**: clears the bind groups the smoothers, transfers and
+  zero kernels cached (crate-private `Chebyshev::release_bindings`, `BindCache::clear`).
+  `pcg_gpu` allocates its vectors per call and the caches held the previous solve's alive.
+- **Chebyshev's λmax estimate uses 3 work vectors instead of 5**: the new Lanczos direction
+  goes through the caller's two scratch vectors (the smoother's `q` and `d`, as before for
+  `D^{-1/2} v` and `A D^{-1/2} v`), so `LanczosWork` holds `D^{-1/2}` and two Lanczos vectors.
+  The same operations in the same order: the estimate, and every CMP result, is unchanged
+  (all 284 amg-compute + amg-jobs tests pass on DX12; the 97 GPU/multigrid tests on the Vulkan
+  f64 gate). One ordering subtlety, handled: the start vector is a queue write into a scratch
+  vector the diagonal's kernels just used, so the recorded work is submitted first.
 ### 2026-12-04: from GEN-14 (lane F; applied, additive)
 - **`amg-compute::iter`:** `chebyshev_coefficients(lo, hi, degree) -> Vec<(f64, f64)>` moved
   out of the GPU-only `iter::gpu::precond` (where it was `pub(crate)`) into `iter` as a public,

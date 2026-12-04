@@ -310,7 +310,7 @@ impl<R: GpuReal> Chebyshev<R> {
     }
 
     /// As [`Chebyshev::new`], keeping the buffers of the λmax estimate, so every
-    /// [`Chebyshev::update`] reuses them (no allocation). Costs five more vectors of `dim`.
+    /// [`Chebyshev::update`] reuses them (no allocation). Costs three more vectors of `dim`.
     pub(crate) fn new_keeping_workspace(
         cx: &mut ComputeCtx,
         a: Arc<dyn GpuOperator<R>>,
@@ -382,6 +382,18 @@ impl<R: GpuReal> Chebyshev<R> {
         let result = self.estimate(cx, &work, ctx);
         self.work = Some(work);
         result
+    }
+
+    /// Drops the cached bind groups, which keep the vectors of earlier applications alive
+    /// (GEN-03: `Gmg::release_bindings`).
+    pub(crate) fn release_bindings(&self) {
+        self.binds.clear();
+    }
+
+    /// Drops the λmax-estimate buffers kept by `new_keeping_workspace` or `update`; the next
+    /// `update` allocates them again (GEN-03: `GmgOpts::keep_estimate_buffers`).
+    pub(crate) fn release_workspace(&mut self) {
+        self.work = None;
     }
 
     /// Inverse diagonal, λmax, bounds and coefficients from the current operator values.
@@ -499,13 +511,14 @@ impl<R: GpuReal> GpuPreconditioner<R> for Chebyshev<R> {
     }
 }
 
-/// The buffers and kernels of the λmax estimate: `D^{-1/2}`, three Lanczos vectors, a scratch
-/// vector, the dot partials and the scalars. Created once per instance that keeps it, so
+/// The buffers and kernels of the λmax estimate: `D^{-1/2}`, two Lanczos vectors (the
+/// caller's two scratch vectors hold the rest), the dot partials and the scalars. Created once per instance that keeps it, so
 /// [`Chebyshev::update`] allocates nothing (CMP-05 Done-when 5).
 struct LanczosWork<R: GpuReal> {
     dis: GpuVec<R>,
-    w: GpuVec<R>,
-    vs: [GpuVec<R>; 3],
+    /// The previous and the current Lanczos vector (GEN-03: the new direction goes through
+    /// the caller's scratch vectors, so the estimate costs three vectors, not five).
+    vs: [GpuVec<R>; 2],
     lin_coef: GpuVec<R>,
     part: GpuVec<R>,
     scalar: GpuVec<R>,
@@ -533,12 +546,7 @@ impl<R: GpuReal> LanczosWork<R> {
         let n32 = n as u32;
         Ok(LanczosWork {
             dis: zeroed("lanczos D^-1/2", n)?,
-            w: zeroed("lanczos w", n)?,
-            vs: [
-                zeroed("lanczos v0", n)?,
-                zeroed("lanczos v1", n)?,
-                zeroed("lanczos v2", n)?,
-            ],
+            vs: [zeroed("lanczos v0", n)?, zeroed("lanczos v1", n)?],
             lin_coef: zeroed("lincomb coefficients", 3)?,
             part: zeroed("lanczos dot partials", groups)?,
             scalar: zeroed("lanczos scalar", 1)?,
@@ -652,11 +660,11 @@ impl<R: GpuReal> LanczosWork<R> {
         ctx: &JobCtx,
     ) -> ComputeResult<f64> {
         let gpu = cx.gpu_arc();
-        let (n, vs, w) = (self.n, &self.vs, &self.w);
-        // The diagonal goes through `w`, which is free until the first step.
-        a.diagonal(cx, w)?;
-        self.diag_inverse(cx, w, inv, 0);
-        self.diag_inverse(cx, w, &self.dis, 1);
+        let (n, vs) = (self.n, &self.vs);
+        // The diagonal goes through `u`, which is free until the first step.
+        a.diagonal(cx, u)?;
+        self.diag_inverse(cx, u, inv, 0);
+        self.diag_inverse(cx, u, &self.dis, 1);
         // Start vector: splitmix64 in [0.5, 1.5) (positive, so it is not orthogonal to the
         // dominant smooth modes either).
         let mut state = 0x5eed_cafe_f00d_u64;
@@ -669,40 +677,38 @@ impl<R: GpuReal> LanczosWork<R> {
                 R::from_f64(0.5 + ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64)
             })
             .collect();
-        vs[1].write(&gpu, 0, &start);
+        // A queue write lands before the next submission's commands: submit the diagonal's
+        // use of `u` first.
+        cx.submit();
+        u.write(&gpu, 0, &start);
         drop(start);
-        let norm = self.dot(cx, &vs[1], &vs[1], ctx)?.sqrt();
-        // v = vs[1] / norm into vs[0]; vs[2] = 0 (it may hold an earlier estimate's vector);
-        // then (prev, cur, free) = (2, 0, 1).
-        self.lincomb(cx, [1.0 / norm, 0.0, 0.0], &vs[1], &vs[1], &vs[1], &vs[0]);
-        self.lincomb(cx, [0.0, 0.0, 0.0], &vs[0], &vs[0], &vs[0], &vs[2]);
-        let (mut prev, mut cur, mut free) = (2usize, 0usize, 1usize);
+        let norm = self.dot(cx, u, u, ctx)?.sqrt();
+        // v = start / norm into vs[0]; vs[1] = 0 (it may hold an earlier estimate's vector);
+        // then (prev, cur) = (1, 0).
+        self.lincomb(cx, [1.0 / norm, 0.0, 0.0], u, u, u, &vs[0]);
+        self.lincomb(cx, [0.0, 0.0, 0.0], &vs[0], &vs[0], &vs[0], &vs[1]);
+        let (mut prev, mut cur) = (1usize, 0usize);
         let mut alpha = Vec::new();
         let mut beta: Vec<f64> = Vec::new();
         for _ in 0..steps {
             ctx.checkpoint()?;
+            // w = S v = D^{-1/2} A D^{-1/2} v: `q` holds A D^{-1/2} v, then `u` holds w.
             self.mul.run(cx, &self.dis, &vs[cur], u);
             a.apply(cx, u, q)?;
-            self.mul.run(cx, &self.dis, q, w);
-            let al = self.dot(cx, w, &vs[cur], ctx)?;
+            self.mul.run(cx, &self.dis, q, u);
+            let al = self.dot(cx, u, &vs[cur], ctx)?;
             alpha.push(al);
             let b_prev = beta.last().copied().unwrap_or(0.0);
-            self.lincomb(cx, [1.0, -al, -b_prev], w, &vs[cur], &vs[prev], &vs[free]);
-            let b = self.dot(cx, &vs[free], &vs[free], ctx)?.sqrt();
+            // w − α v − β v_prev into `q`, which is free again.
+            self.lincomb(cx, [1.0, -al, -b_prev], u, &vs[cur], &vs[prev], q);
+            let b = self.dot(cx, q, q, ctx)?.sqrt();
             if b.is_nan() || b <= 1e-10 * al.abs() {
                 break; // invariant subspace: the Ritz values are exact
             }
             beta.push(b);
-            // New v = w / b into `prev` (no longer needed); rotate.
-            self.lincomb(
-                cx,
-                [1.0 / b, 0.0, 0.0],
-                &vs[free],
-                &vs[free],
-                &vs[free],
-                &vs[prev],
-            );
-            (prev, cur, free) = (cur, prev, free);
+            // New v = w / b into `prev` (no longer needed); swap.
+            self.lincomb(cx, [1.0 / b, 0.0, 0.0], q, q, q, &vs[prev]);
+            (prev, cur) = (cur, prev);
         }
         beta.truncate(alpha.len().saturating_sub(1));
         Ok(tridiagonal_max(&alpha, &beta))

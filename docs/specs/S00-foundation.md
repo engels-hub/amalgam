@@ -844,6 +844,7 @@ pub mod gpu {
         pub required_features: wgpu::Features,      // default: empty
         pub optional_features: wgpu::Features,      // default: SHADER_F64 | TIMESTAMP_QUERY
         pub required_limits: wgpu::Limits,          // default: adapter limits (downlevel-safe floor)
+        pub memory_hints: wgpu::MemoryHints,        // default: Performance (GEN-03 addition)
     }
     impl Default for GpuConfig { fn default() -> Self; }
     impl GpuConfig {
@@ -1832,3 +1833,17 @@ Additive only; existing golden behaviour is unchanged.
   `diff_image_marks_mismatches`, `bless_round_trip_and_failure_files`, `warp_only_skips_off_warp`,
   `render_refuses_to_bless_off_warp_or_on_ci`, `diff_dir_is_under_the_target_directory`,
   `case_names_are_plain`, `default_thresholds_are_the_notes`.
+### 2026-12-04 - GEN-03 (`amg-jobs::gpu`, lane F; minimal, flagged S00 interface change)
+Files: `crates/amg-jobs/src/gpu/mod.rs`. Reason: S14 GEN-03 Done-when 3 (8 M voxels in ≤ 1.5 GB
+of device memory).
+- **`GpuConfig::memory_hints: wgpu::MemoryHints`**, passed to `request_device` (was the
+  hard-coded `Performance`). Default `Performance`: no behaviour change for any existing caller
+  (all `GpuConfig` literals use `..GpuConfig::default()` / `from_env()`).
+- Measured (8 M-voxel GEN-03 model, RTX 5060 Ti, DX12, f32): the buffers take 1.25 GB in both
+  cases; the allocator's reserved blocks are 1.27 GB with `MemoryUsage` (8–64 MiB blocks) and
+  1.68 GB with `Performance` (256 MiB blocks hold two 98 MB vectors each).
+- **Request (not applied; lane E / S11 app wiring, coordinator 2026-12-04):** the device a
+  generative study computes on should be created with `MemoryHints::MemoryUsage` for large
+  grids, so the app gets the 1.27 GB figure. `Gpu` is one shared render + compute device today,
+  so this is either the shared device's setting (render impact not measured) or a separate
+  compute device for studies; lane E decides.

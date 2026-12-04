@@ -6,15 +6,21 @@
 //! [`Backend::Cpu`] — a matrix-free node-wise operator `P K P + d (I − P)` with per-node
 //! constraint projectors (note §5.4), preconditioned by a geometric-multigrid V-cycle
 //! (re-discretised coarse levels, trilinear transfers, Chebyshev–Jacobi, CMP-03 Cholesky on the
-//! coarsest level) inside CMP-08's `pcg_cpu`. GEN-03 adds the GPU backend behind the same API.
+//! coarsest level) inside CMP-08's `pcg_cpu`. GEN-03 adds [`Backend::Gpu`] behind the same
+//! API: the same operator as a WGSL matrix-free kernel (generic over the device precision),
+//! CMP-05's `Gmg` V-cycle and CMP-08's `pcg_gpu`, sharing the host model (levels, constraints,
+//! loads, result queries) with the reference.
 //!
 //! Units: mm, N, MPa, t; displacements mm, compliance mJ (N·mm).
 
 mod cpu;
+mod gpu;
 mod h8;
+mod model;
 
 use std::sync::Arc;
 
+use amg_compute::precision::{Precision, PrecisionPolicy};
 use amg_jobs::JobCtx;
 use amg_jobs::gpu::Gpu;
 use serde::{Deserialize, Serialize};
@@ -66,17 +72,21 @@ pub struct SolveInfo {
     pub seconds: f64,
 }
 
-/// DOF vectors the solver keeps: PCG (u, r, z, p, Kp) plus two per level for the smoother and
-/// the transfers; the coarse levels add about 1/7 of the fine level (note §5.6), so 7 × 8/7.
-const SOLVER_VECTORS: u64 = 8;
+/// DOF-vector equivalents of the GPU solver at its peak (measured by GEN-03, note §5.6): on
+/// the fine level the displacement, the load, the multigrid's fixed mask, residual and the
+/// smoother's inverse diagonal and two work vectors (7), PCG's p, q, r, z during a solve (4),
+/// the coarse levels' copies (about 1/7 more) and the per-cell moduli and per-node projector
+/// indices: 12.8 at 8 M voxels in f32, rounded up.
+const SOLVER_VECTORS: u64 = 13;
 /// Per-element buffers: densities (x, x̃, x̄), sensitivities, filter scratch, constraint
 /// gradients, cell states, variable map; 4 bytes each.
 const ELEM_BUFFERS: u64 = 10;
 
 /// Estimated bytes of the voxel model on its backend (note §5.6): solver vectors in
 /// `real_bytes` precision (4 for f32, 8 for f64), one warm-start displacement per extra load
-/// case, and the per-element optimisation buffers. ≈ 150 MB at 1 M f32 voxels, ≈ 1.2 GB at
-/// 8 M. Saturates instead of overflowing.
+/// case, and the per-element optimisation buffers. ≈ 200 MB at 1 M f32 voxels (160 MB of
+/// them the solver), ≈ 1.6 GB at 8 M (1.27 GB the solver; GEN-03 measured 1.25 GB). Saturates
+/// instead of overflowing.
 pub fn estimate_bytes(g: &GridFrame, cases: usize, real_bytes: u32) -> u64 {
     let dof_vector = dof_vector_bytes(g, real_bytes);
     let extra_cases = u64::try_from(cases.saturating_sub(1)).unwrap_or(u64::MAX);
@@ -139,7 +149,10 @@ impl VoxelMaterial {
 pub enum Backend {
     /// The f64 CPU reference (rayon), always available.
     Cpu,
-    /// A wgpu device (GEN-03; until then [`VoxelFe::new`] refuses it).
+    /// A wgpu device (GEN-03): f64 kernels where the device has `SHADER_F64`, else f32 with
+    /// f64 refinement for tight tolerances; the precision policy comes from
+    /// `AMG_COMPUTE_PRECISION` ([`VoxelFe::new`]) or the caller
+    /// ([`VoxelFe::with_precision`]).
     Gpu(Arc<Gpu>),
 }
 
@@ -168,6 +181,7 @@ pub struct VoxelFe {
 
 enum Engine {
     Cpu(Box<cpu::CpuFe>),
+    Gpu(Box<gpu::GpuFe>),
 }
 
 impl std::fmt::Debug for VoxelFe {
@@ -199,12 +213,39 @@ impl VoxelFe {
     /// inactive node; [`TopoptError::Unconstrained`] for a case without an effective
     /// constraint; [`TopoptError::EmptySpace`] without design or preserve cells;
     /// [`TopoptError::NoConvergence`] when the coarse level is singular (rigid-body motion
-    /// left); [`TopoptError::Gpu`] for [`Backend::Gpu`] (GEN-03); `Cancelled`.
+    /// left); [`TopoptError::Gpu`] when the device fails, is lost, or the precision policy
+    /// cannot be met (an invalid `AMG_COMPUTE_PRECISION`, or `f64` without `SHADER_F64`);
+    /// [`TopoptError::OutOfMemory`] when a vector exceeds the device's binding limit;
+    /// `Cancelled`.
     pub fn new(
         g: &DesignGrid,
         m: VoxelMaterial,
         cases: &[VoxelCase],
         backend: Backend,
+        s: &FeSettings,
+        ctx: &JobCtx,
+    ) -> Result<VoxelFe, TopoptError> {
+        let policy = match backend {
+            Backend::Cpu => PrecisionPolicy::Auto,
+            Backend::Gpu(_) => {
+                PrecisionPolicy::from_env().map_err(|e| TopoptError::Gpu(e.to_string()))?
+            }
+        };
+        Self::with_precision(g, m, cases, backend, policy, s, ctx)
+    }
+
+    /// [`VoxelFe::new`] with an explicit precision policy for [`Backend::Gpu`] instead of
+    /// `AMG_COMPUTE_PRECISION` (ignored by [`Backend::Cpu`], which is always f64). GEN-03
+    /// addition: tests run both precision paths in one process.
+    ///
+    /// # Errors
+    /// As [`VoxelFe::new`].
+    pub fn with_precision(
+        g: &DesignGrid,
+        m: VoxelMaterial,
+        cases: &[VoxelCase],
+        backend: Backend,
+        policy: PrecisionPolicy,
         s: &FeSettings,
         ctx: &JobCtx,
     ) -> Result<VoxelFe, TopoptError> {
@@ -248,12 +289,16 @@ impl VoxelFe {
                 DEFAULT_PENAL,
                 ctx,
             )?)),
-            Backend::Gpu(_) => {
-                return Err(TopoptError::Gpu(
-                    "the GPU voxel solver is not available yet (GEN-03); use Backend::Cpu"
-                        .to_owned(),
-                ));
-            }
+            Backend::Gpu(gpu) => Engine::Gpu(Box::new(gpu::GpuFe::new(
+                g,
+                m,
+                cases,
+                s,
+                DEFAULT_PENAL,
+                gpu,
+                policy,
+                ctx,
+            )?)),
         };
         Ok(VoxelFe {
             frame: f.clone(),
@@ -282,6 +327,7 @@ impl VoxelFe {
     pub fn set_densities(&mut self, xbar: &[f32], penal: f64) -> Result<(), TopoptError> {
         match &mut self.engine {
             Engine::Cpu(c) => c.set_densities(xbar, penal),
+            Engine::Gpu(g) => g.set_densities(xbar, penal),
         }
     }
 
@@ -294,6 +340,7 @@ impl VoxelFe {
     pub fn solve(&mut self, c: usize, tol: f64, ctx: &JobCtx) -> Result<SolveInfo, TopoptError> {
         match &mut self.engine {
             Engine::Cpu(m) => m.solve(c, tol, ctx),
+            Engine::Gpu(m) => m.solve(c, tol, ctx),
         }
     }
 
@@ -328,6 +375,7 @@ impl VoxelFe {
     ) -> Result<Vec<f64>, TopoptError> {
         match &mut self.engine {
             Engine::Cpu(m) => m.solve_adjoint(c, rhs, tol, ctx),
+            Engine::Gpu(m) => m.solve_adjoint(c, rhs, tol, ctx),
         }
     }
 
@@ -349,14 +397,16 @@ impl VoxelFe {
     /// As [`VoxelFe::element_energy`].
     pub fn element_energy_f64(&self, c: usize, out: &mut [f64]) -> Result<(), TopoptError> {
         match &self.engine {
-            Engine::Cpu(m) => m.element_energy(c, out),
+            Engine::Cpu(m) => m.model.element_energy(c, out),
+            Engine::Gpu(m) => m.model.element_energy(c, out),
         }
     }
 
     /// Compliance `fᵀu` of case `c`, mJ (0 before the first solve, NaN for a bad index).
     pub fn compliance(&self, c: usize) -> f64 {
         match &self.engine {
-            Engine::Cpu(m) => m.compliance(c),
+            Engine::Cpu(m) => m.model.compliance(c),
+            Engine::Gpu(m) => m.model.compliance(c),
         }
     }
 
@@ -368,7 +418,8 @@ impl VoxelFe {
     pub fn element_von_mises(&self, c: usize, out: &mut [f32]) -> Result<(), TopoptError> {
         let mut v = vec![0.0; out.len()];
         match &self.engine {
-            Engine::Cpu(m) => m.element_von_mises(c, &mut v)?,
+            Engine::Cpu(m) => m.model.element_von_mises(c, &mut v)?,
+            Engine::Gpu(m) => m.model.element_von_mises(c, &mut v)?,
         }
         to_f32(&v, out);
         Ok(())
@@ -381,7 +432,8 @@ impl VoxelFe {
     /// As [`VoxelFe::element_energy`].
     pub fn element_stress(&self, c: usize, out: &mut [[f64; 6]]) -> Result<(), TopoptError> {
         match &self.engine {
-            Engine::Cpu(m) => m.element_stress(c, out),
+            Engine::Cpu(m) => m.model.element_stress(c, out),
+            Engine::Gpu(m) => m.model.element_stress(c, out),
         }
     }
 
@@ -403,14 +455,16 @@ impl VoxelFe {
     /// As [`VoxelFe::displacement`].
     pub fn displacement_f64(&self, c: usize) -> Result<Vec<f64>, TopoptError> {
         match &self.engine {
-            Engine::Cpu(m) => m.displacement(c),
+            Engine::Cpu(m) => m.model.displacement(c),
+            Engine::Gpu(m) => m.model.displacement(c),
         }
     }
 
     /// Cells per axis of every multigrid level, fine first (the last is factored).
     pub fn level_cells(&self) -> Vec<[u32; 3]> {
         match &self.engine {
-            Engine::Cpu(m) => m.level_cells(),
+            Engine::Cpu(m) => m.model.level_cells(),
+            Engine::Gpu(m) => m.model.level_cells(),
         }
     }
 
@@ -418,13 +472,24 @@ impl VoxelFe {
     pub fn coarse_dofs(&self, c: usize) -> Option<usize> {
         match &self.engine {
             Engine::Cpu(m) => m.coarse_dofs(c),
+            Engine::Gpu(m) => m.coarse_dofs(c),
+        }
+    }
+
+    /// The precision the solver runs in: F64 on the CPU, the resolved device precision on
+    /// the GPU (GEN-03 addition).
+    pub fn precision(&self) -> Precision {
+        match &self.engine {
+            Engine::Cpu(_) => Precision::F64,
+            Engine::Gpu(m) => m.precision(),
         }
     }
 
     /// Number of multigrid hierarchies (distinct constraint sets among the cases).
     pub fn hierarchies(&self) -> usize {
         match &self.engine {
-            Engine::Cpu(m) => m.hierarchies(),
+            Engine::Cpu(m) => m.model.hierarchies(),
+            Engine::Gpu(m) => m.model.hierarchies(),
         }
     }
 }
@@ -464,9 +529,16 @@ mod tests {
         };
         let mb = |b: u64| b / 1_000_000;
         let one = estimate_bytes(&frame(1_000_000), 1, 4);
-        assert!((120..=180).contains(&mb(one)), "{} MB", mb(one));
+        assert!((180..=230).contains(&mb(one)), "{} MB", mb(one));
         let eight = estimate_bytes(&frame(8_000_000), 1, 4);
-        assert!((1000..=1400).contains(&mb(eight)), "{} MB", mb(eight));
+        assert!((1450..=1700).contains(&mb(eight)), "{} MB", mb(eight));
+        // The solver's share against GEN-03's measurement (1 255 MB allocated, 401 × 201 × 101
+        // nodes, f32), scaled to this grid: within 5 %, never below.
+        let solver =
+            |f: &GridFrame| estimate_bytes(f, 1, 4) - f.elem_count_u64() * 4 * ELEM_BUFFERS;
+        let measured = 1_255_538_688.0 * frame(8_000_000).node_count_u64() as f64 / 8_140_701.0;
+        let ratio = solver(&frame(8_000_000)) as f64 / measured;
+        assert!((1.0..=1.05).contains(&ratio), "{ratio}");
         // f64 and more cases cost more.
         assert!(estimate_bytes(&frame(1_000_000), 1, 8) > one);
         assert!(estimate_bytes(&frame(1_000_000), 3, 4) > one);

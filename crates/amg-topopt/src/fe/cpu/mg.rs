@@ -252,10 +252,9 @@ struct Coarse {
     matrix: SymCsr,
 }
 
-/// The multigrid hierarchy of one constraint set: constraints per level, smoothers of all but
-/// the coarsest level, and the coarse factorisation.
+/// The multigrid hierarchy of one constraint set: smoothers of all but the coarsest level and
+/// the coarse factorisation (the constraints per level live in the model).
 pub(crate) struct Hierarchy {
-    pub cons: Vec<Cons>,
     smoothers: Vec<Smoother>,
     coarse: Coarse,
     work: Mutex<Vec<LevelWork>>,
@@ -291,12 +290,8 @@ fn factor(sym: &Arc<SymbolicFactor>, a: &SymCsr, ctx: &JobCtx) -> Result<Cholesk
 }
 
 impl Hierarchy {
-    /// Builds the hierarchy for `levels` with fine constraints `fine`.
-    pub fn new(levels: &[Level], fine: Cons, ctx: &JobCtx) -> Result<Hierarchy, TopoptError> {
-        let mut cons = vec![fine];
-        for l in 1..levels.len() {
-            cons.push(cons[l - 1].coarsen(&levels[l - 1], &levels[l]));
-        }
+    /// Builds the hierarchy for `levels` with constraints `cons` (one per level).
+    pub fn new(levels: &[Level], cons: &[Cons], ctx: &JobCtx) -> Result<Hierarchy, TopoptError> {
         let last = levels.len() - 1;
         let smoothers = (0..last)
             .map(|l| Smoother::new(&levels[l], &cons[l], ctx))
@@ -321,7 +316,6 @@ impl Hierarchy {
             })
             .collect();
         Ok(Hierarchy {
-            cons,
             smoothers,
             coarse: Coarse { chol, matrix },
             work: Mutex::new(work),
@@ -330,12 +324,17 @@ impl Hierarchy {
 
     /// Refreshes the smoothers and refactors the coarsest level after the moduli of `levels`
     /// changed (same symbolic analysis: the pattern depends on the constraints only).
-    pub fn update(&mut self, levels: &[Level], ctx: &JobCtx) -> Result<(), TopoptError> {
+    pub fn update(
+        &mut self,
+        levels: &[Level],
+        cons: &[Cons],
+        ctx: &JobCtx,
+    ) -> Result<(), TopoptError> {
         let last = levels.len() - 1;
-        for ((s, level), cons) in self.smoothers.iter_mut().zip(levels).zip(&self.cons) {
+        for ((s, level), cons) in self.smoothers.iter_mut().zip(levels).zip(cons) {
             *s = Smoother::new(level, cons, ctx)?;
         }
-        let matrix = levels[last].assemble(&self.cons[last])?;
+        let matrix = levels[last].assemble(&cons[last])?;
         let sym = Arc::clone(self.coarse.chol.symbolic());
         debug_assert!(matrix.same_pattern(&self.coarse.matrix));
         self.coarse.chol = factor(&sym, &matrix, ctx)?;
@@ -352,6 +351,7 @@ impl Hierarchy {
 /// The V-cycle of a hierarchy as an amg-compute `CpuPreconditioner` (one V-cycle from zero).
 pub(crate) struct Vcycle<'a> {
     pub levels: &'a [Level],
+    pub cons: &'a [Cons],
     pub hierarchy: &'a Hierarchy,
     pub sweeps: u32,
 }
@@ -370,7 +370,7 @@ impl Vcycle<'_> {
         };
         let op = LevelOp {
             level: &self.levels[l],
-            cons: &h.cons[l],
+            cons: &self.cons[l],
         };
         let s = &h.smoothers[l];
         if self.sweeps == 0 {
@@ -384,9 +384,9 @@ impl Vcycle<'_> {
         let next = &mut rest[0];
         restrict(
             &self.levels[l],
-            &h.cons[l],
+            &self.cons[l],
             &self.levels[l + 1],
-            &h.cons[l + 1],
+            &self.cons[l + 1],
             &w.ax,
             &mut next.rhs,
         );
@@ -395,9 +395,9 @@ impl Vcycle<'_> {
         self.cycle(l + 1, &rhs, &mut sol, rest);
         prolong_add(
             &self.levels[l],
-            &h.cons[l],
+            &self.cons[l],
             &self.levels[l + 1],
-            &h.cons[l + 1],
+            &self.cons[l + 1],
             &sol,
             x,
         );
