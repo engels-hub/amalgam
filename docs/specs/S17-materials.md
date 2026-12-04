@@ -578,7 +578,7 @@ S01.
 | MAT-07 | `LibrarySet`: user library directory (load, create, skip-and-report bad files), `library_mut` + `upsert`/`remove` with revision bump, `search`, `match_name` (3MF/STEP import), `drift` | MAT-01 | P0 | Done | Tests pass. (a) A temp dir with 3 valid files and 1 broken file loads 3 libraries and returns exactly one error naming the broken file. (b) Editing a value via `upsert_material` bumps `revision` by 1; an unchanged upsert does not. (c) `save` with a simulated crash between write and rename (test hook) leaves the old file intact. (d) `match_name("PLA")`, `("pla")` and `("PETG Basic")` (via `slicer_type`/family) return the expected built-ins; a user material with the same name wins. (e) `drift` returns each of the 4 variants in a fixture. (f) `search` over 5000 materials < 1 ms median (criterion). (g) The built-in library rejects `library_mut`. |
 | MAT-06 | Document integration (additive `amg-doc` change, flagged): `Design` material/appearance tables, 4 commands + 2 events, `body_material`/`body_appearance`/`material_users`, `assign_material`/`assign_appearance`/`remove_unused_materials`, "Update from library" command builder, `default_material` preference read by mass-property callers; minimal Phase 1 assignment (Python/CLI command + body context-menu combo if UI-07 is done, else deferred to MAT-03) | MAT-07, DOC-05, DOC-07 | P0 | Done | Tests pass. (a) `assign_material` of a built-in to 3 bodies applied as one transaction; one undo restores both the props and the table. (b) Save→load→save of the `.amg` keeps byte-identical `design.json` including materials. Loading with an empty `LibrarySet` resolves all body materials. (c) `RemoveMaterial` of a referenced material gives `CommandError::InUse`; `remove_unused_materials` removes exactly the unreferenced ones. (d) Bumping the library revision gives `Drift::LibraryNewer`, and the update command replaces the copy, undoable. (e) `BodyPropsChanged`/`MaterialChanged` events fire minimally (no `BodyGeometryChanged`). (f) A `Design` with 100 materials clones in < 1 µs (persistent map). |
 | MAT-02 | Full appearance: emissive, transmission/IOR, clearcoat, `TextureSet` refs; appearance library entries; `to_3mf`/`from_3mf` incl. `pbmetallic` and `translucent`; per-face appearance overrides (`BodyProps.face_appearances`, additive S01 request) for solids (`EntityRef`) and meshes (face groups); render adapter conversion in `amg-ui::materials` | MAT-06, DOC-06 | P1 | Todo | Tests pass. (a) MAT-01 appearance files still load unchanged. (b) `to_3mf`→`from_3mf` round-trips colour exactly and metallic/roughness within 1/255. (c) A per-face override on a fillet face survives an upstream sketch edit (DOC-06 resolution) in a golden test. (d) The mesh face-group override survives save/load. (e) The adapter output for a fixture appearance matches expected linear floats within 1e-6. |
-| MAT-03 | Material browser (`amg-ui::materials`): "In this design" / built-in / user sections, search + filters, property sheet in display units with provenance tooltips and `estimate` warnings, drift badge + update, assign to selection, drag-drop onto browser-tree bodies and viewport bodies | UI-01, UI-04, UI-07, MAT-06 | P1 | Todo | Manual test script (in the PR) passes: assign PLA to 2 selected bodies, drag Ti-6Al-4V onto a third in the viewport, undo/redo each, and drift badge appears after editing the library file. The panel draws in < 2 ms per frame with 5000 materials (search runs only on input change). Every action goes through `Command`s (verified by an undo test). |
+| MAT-03 | Material browser (`amg-ui::materials`): "In this design" / built-in / user sections, search + filters, property sheet in display units with provenance tooltips and `estimate` warnings, drift badge + update, assign to selection, drag-drop onto browser-tree bodies and viewport bodies | UI-01, UI-04, UI-07, MAT-06 | P1 | Review | Manual test script (in the PR) passes: assign PLA to 2 selected bodies, drag Ti-6Al-4V onto a third in the viewport, undo/redo each, and drift badge appears after editing the library file. The panel draws in < 2 ms per frame with 5000 materials (search runs only on input change). Every action goes through `Command`s (verified by an undo test). |
 | MAT-08 | Material and appearance editor + user library management UI: duplicate to user library, edit with unit-aware fields (FND-10 parse/format) and live validation, provenance fields, colour picker, create/rename user libraries | MAT-03, MAT-07 | P1 | Todo | Manual test script passes: duplicate `petg.fff` into a new user library, change E in GPa, see validation reject ν = 0.6, save, restart, and the edited value is shown with `revision` 2. The library file diff contains only the changed lines. Invalid input never reaches `Library::upsert_*` (unit test on the form model). |
 | MAT-04 | Anisotropic printed-material models: `compliance_voigt`/`stiffness_voigt` for all three models, `rotate_stiffness` (Bond transformation), `isotropic_equivalent`, `Strength::tsai_wu`; upgrade FFF built-ins to `TransverselyIsotropic` (Z modulus from TDS, ν_pt/G_pt from cited literature, revision bump); CalculiX `*ELASTIC, TYPE=ENGINEERING CONSTANTS` line export for S13 cross-checks | MAT-01, MAT-05 | P2 | Todo | Tests pass. (a) `C · S = I` within 1e-12 (relative) for random admissible materials (proptest). (b) Isotropic `C` equals the Lamé form. (c) A transversely isotropic `C` is invariant under rotation about axis 3; a 90° rotation about axis 1 swaps E2/E3 in `engineering_constants` of the rotated compliance. (d) Tsai-Wu gives failure index 1 at uniaxial `Xt`, `Xc`, `Zt`, `Zc` and `S`. (e) Every FFF built-in has `e_t ≤ e_p` and passes admissibility. (f) The exported CalculiX line matches a hand-checked fixture. S13 consumes it (FEM orthotropic WP). |
 
@@ -881,6 +881,103 @@ Leftovers:
 - Body context-menu combo: UI-07 is `Todo`, so it moves to MAT-03.
 - Storing `MaterialPrefs` in the application preference file (app shell).
 
+### 2026-12-03 - MAT-03 material browser (lane G; status Review)
+What landed (`amg-ui::materials`, small additive `amg-materials` additions):
+- **Command and panel.** "Physical Material" (`materials.physical_material`, own pictogram
+  `materials-physical`) in Design ▸ Solid ▸ Modify and Mesh ▸ Modify, in command search
+  (keywords material, physical, density, …) and on the context menu of a body (viewport pick or
+  browser body row; this is MAT-06's deferred body context-menu entry). It opens the right-dock
+  panel `materials.browser`, available in every workspace.
+- **Panel** (`materials::panel::MaterialBrowser`), modelled on Fusion's Physical Material
+  dialog: search field (with clear button) and category / process / family filters (only the
+  values present in the loaded libraries); "Assign to selection" with the selected-body count
+  and the reason it is disabled; "Reload libraries" (a spinner, `busy::spinner_labeled`, while
+  the job runs); collapsible sections "In this design" (body counts, "unused"), "Built-in" and
+  one per user library, virtualised with `ScrollArea::show_rows`; a resizable property sheet of
+  the selected material below.
+- **Property sheet** (`materials::sheet`): General / Mechanical / Thermal / Additive
+  manufacturing groups. Values are in display units by the design's length unit (mm/cm/m:
+  g/cm³, GPa, MPa, °C; in/ft: g/cm³, ksi, °F; W/(m·K), J/(kg·K), ppm/K, % unchanged), through
+  `amg_core::units::format_quantity`. Directional strengths show as "(XY)" / "(Z)" rows. Each
+  value has a provenance tooltip (source title, publisher and version, quality, specimen
+  orientation, standard, note); `estimate` values carry a ⚠ glyph (accessible label
+  "Estimate: <property>") and a tooltip line.
+- **Drift.** Design rows show a badge from `LibrarySet::drift`: "⚠ Update" (library newer) or
+  "⚠ Edited" (local changes; accessible label "Update from library: <name>"). Update for a newer
+  library entry is one click; for a locally modified copy the sheet asks first ("Discard changes
+  and update"). Libraries reload on "Reload libraries" and whenever the window regains focus
+  (so editing the library file in another program and coming back shows the badge).
+- **Assign.** "Assign to selection", the row context menu, a drag from a row onto a viewport
+  body, or a drop on a browser-tree body row (mesh and solid bodies). Every action is one
+  `CommitBatch` (one undo step) built with `assign_material_in` / `update_from_library` /
+  `RemoveMaterial` / `remove_unused_materials`; labels "Physical Material: <name>",
+  "Update from library: <name>", "Remove material", "Remove unused materials".
+- **Drag and drop** (`materials::drop`): the row puts a `MaterialDrag` into
+  `egui::DragAndDrop`; a chip follows the pointer ("Drop to assign" over a body, "Drop on a
+  body" elsewhere). Viewport: the router's hover pick (`CmdEnv::hovered`) highlights the body
+  under the pointer during the drag and the panel assigns on release. Browser tree: the new
+  additive `BrowserProvider::{accepts_drop, on_drop}` hook (S11 Interface changes 2026-12-03 -
+  MAT-03) outlines the row and highlights its body.
+- **Appearance colours** (`materials::tint`): a per-document layer sets `LayerOut::body_tints`
+  to each body's appearance base colour, so an assignment shows in the viewport at once. INS-10
+  "Display Component Colours" wins while it is on. Rebuilt only on document changes.
+- **User library folder** (`materials::libs`): `<config dir>/Amalgam/materials` (override with
+  `set_user_library_dir`, used by tests). A missing folder is not created; files that fail to
+  load are listed in one warning toast.
+- `amg-materials`: `Category::ALL`, `AmProcess::ALL`, `MaterialQuery::{is_empty, matches}` (the
+  same filter `LibrarySet::search` uses, for the design section).
+
+Done-when evidence (`crates/amg-ui/tests/material_browser.rs`, 17 kittests on the real app,
+one of them needs the `occt` feature):
+- Manual test script as kittests: `assign_pla_to_two_selected_bodies_is_one_undo_step`,
+  `drag_ti6al4v_onto_a_body_in_the_viewport_is_one_undo_step` (real pointer drag from the row
+  to the third cube's screen position), `occt_solid::drag_ti6al4v_onto_an_occt_solid_in_the_viewport_is_one_undo_step`
+  (the same drag onto a real OCCT box from Solid ▸ Box, `--features testing,occt`), `the_drift_badge_appears_after_the_library_file_changed_and_update_is_undoable`
+  (edits the library file on disk, reload button and window refocus), plus
+  `dropping_on_browser_tree_body_rows_assigns_mesh_and_solid_bodies`,
+  `a_locally_modified_copy_asks_before_update`, `remove_unused_materials_is_one_undo_step`.
+  Each compares the material tables and body properties before an action with the state after
+  undo, and after redo with the state after the action.
+- 5000 materials: `timing_panel_frame_with_5000_materials` (5021 rows, sheet shown, 320 × 900 pt,
+  test profile) median 0.15 ms, p95 0.20–0.35 ms, max 0.4–0.6 ms over runs (budget 2 ms,
+  asserted on the median under `AMG_STRICT_TIMING=1`). A frame that also searches (a
+  keystroke) takes 1.54 ms median, 2.5 ms max. `search_runs_only_on_input_change_with_5000_materials`
+  checks that idle frames, pointer moves, selection and document edits do not search, one typed
+  string is one search and clearing is one more. Criterion bench
+  `amg-ui/benches/materials.rs` (`material_browser_5000/{steady_frame, search_frame}`).
+- BUSY FEEDBACK: loading a 5000-material user library takes 158 ms, so it runs as the
+  Background job "Loading material libraries" with a spinner in the panel. Everything else the
+  panel does on the UI thread stays under 3 ms (above).
+- Also: provenance tooltip, estimate glyph, inch design in ksi / °F, filters, appearance colours
+  vs component colours, the command's placements and context menus, and
+  `the_panel_fits_the_window` (no widget past the window edge). The UI-25 audit
+  (`hit_targets`) walks the panel too.
+
+Manual test script (owner GUI check):
+1. Create or import three bodies. Select two, open Physical Material (Modify menu, body context
+   menu or search), click "PLA (FFF printed)", "Assign to selection". Both bodies turn PLA's
+   colour; "In this design" lists PLA with "2 bodies". Undo removes it, redo brings it back.
+2. Search "Ti-6", drag "Ti-6Al-4V (LPBF)" onto the third body in the viewport (the body
+   highlights under the pointer). Undo / redo.
+3. Duplicate a built-in into a user library file in `%APPDATA%/Amalgam/materials/` (by hand
+   until MAT-08), assign it, edit a value and bump `revision` in the file, switch back to
+   Amalgam: the row shows "⚠ Update"; click it; undo brings the badge back.
+
+Deviations:
+- Libraries reload on window focus and on the button; there is no file watcher (no new
+  dependency; editing happens outside the app until MAT-08).
+- The panel's appearance colours are flat base colours through the INS-10 tint hook, not the
+  MAT-02 PBR adapter.
+
+Leftovers:
+- Preferences page for the user library folder and `default_material` (MAT-08 / app shell).
+- Full PBR appearance in the viewport (MAT-02).
+- The browser-tree right-click does not select the clicked body first, so "Assign to selection"
+  from there needs the body selected (UI-07 behaviour, unchanged).
+- Lane D note: the dock hosts panels inside a two-way scroll area, so a panel whose content is
+  wider than its slot scrolls sideways instead of shrinking. The browser sizes its filters to
+  the slot and lays the list and sheet out in the visible part only.
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -905,3 +1002,10 @@ the S00 spec's Interface changes (2026-11-09 - MAT-01).
 Material/appearance tables, 4 commands, 2 events and the builders are in `amg-doc`, as
 requested above under Interfaces, with the deviations of the Refinement log (2026-11-15 -
 MAT-06). Details are in the S01 spec's Interface changes (2026-11-15 - MAT-06).
+
+### 2026-12-03: MAT-03 landed (additive)
+- `amg-materials`: `Category::ALL`, `AmProcess::ALL` (declaration order),
+  `MaterialQuery::is_empty`, `MaterialQuery::matches(&Material)` (the filter of
+  `LibrarySet::search`, for lists that are not a `LibrarySet`).
+- `amg-ui` framework (lane D): `BrowserProvider::{accepts_drop, on_drop}` default methods,
+  `icons::cmd::MATERIALS_SET`; details in S11 Interface changes (2026-12-03 - MAT-03).

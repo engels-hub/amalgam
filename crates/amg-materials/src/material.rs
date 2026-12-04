@@ -31,6 +31,17 @@ pub enum Category {
 }
 
 impl Category {
+    /// Every category, in declaration order (filters in the material browser, MAT-03).
+    pub const ALL: [Category; 7] = [
+        Category::Polymer,
+        Category::PolymerComposite,
+        Category::Elastomer,
+        Category::Photopolymer,
+        Category::Metal,
+        Category::Ceramic,
+        Category::Other,
+    ];
+
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Category::Polymer => "polymer",
@@ -275,6 +286,17 @@ pub enum AmProcess {
 }
 
 impl AmProcess {
+    /// Every process, in declaration order (filters in the material browser, MAT-03).
+    pub const ALL: [AmProcess; 7] = [
+        AmProcess::MaterialExtrusion,
+        AmProcess::VatPhotopolymerization,
+        AmProcess::PowderBedFusionPolymer,
+        AmProcess::PowderBedFusionMetal,
+        AmProcess::MaterialJetting,
+        AmProcess::BinderJetting,
+        AmProcess::DirectedEnergyDeposition,
+    ];
+
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             AmProcess::MaterialExtrusion => "material_extrusion",

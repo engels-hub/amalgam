@@ -25,6 +25,24 @@ pub struct MaterialQuery {
     pub family: Option<MaterialFamily>,
 }
 
+impl MaterialQuery {
+    /// True if no filter is set (everything matches).
+    pub fn is_empty(&self) -> bool {
+        self.text.as_deref().is_none_or(|t| t.trim().is_empty())
+            && self.category.is_none()
+            && self.process.is_none()
+            && self.family.is_none()
+    }
+
+    /// Whether `m` matches, with the rules of [`LibrarySet::search`] (the material browser
+    /// filters a design's own copies with it, MAT-03).
+    pub fn matches(&self, m: &Material) -> bool {
+        let needle = self.text.as_deref().map(str::to_ascii_lowercase);
+        let needle = needle.as_deref().filter(|n| !n.is_empty());
+        matches_query(m, self, needle)
+    }
+}
+
 /// How a document's material copy relates to the library entry with the same id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drift {

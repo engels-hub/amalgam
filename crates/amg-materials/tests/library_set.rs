@@ -358,6 +358,63 @@ fn search_filters_and_orders() {
     assert_eq!(names(&q), ["PETG (FFF printed)"]);
 }
 
+/// MAT-03 addition: `MaterialQuery::matches` (the browser filters a design's own copies with
+/// it) agrees with `search` on every material for every filter, and `is_empty` is true only
+/// without filters.
+#[test]
+fn query_matches_agrees_with_search() {
+    let set = LibrarySet::builtin_only();
+    let all: Vec<_> = set.search(&MaterialQuery::default());
+    let mut queries = vec![MaterialQuery::default()];
+    for t in ["pla", "FFF", "ti6al4v", "  ", "", "zz-nothing"] {
+        queries.push(MaterialQuery {
+            text: Some(t.into()),
+            ..Default::default()
+        });
+    }
+    queries.extend(Category::ALL.iter().map(|&c| MaterialQuery {
+        category: Some(c),
+        ..Default::default()
+    }));
+    queries.extend(AmProcess::ALL.iter().map(|&p| MaterialQuery {
+        process: Some(p),
+        ..Default::default()
+    }));
+    queries.push(MaterialQuery {
+        family: Some(MaterialFamily::Pla),
+        ..Default::default()
+    });
+    for q in &queries {
+        let found: Vec<_> = set.search(q).iter().map(|m| m.id.clone()).collect();
+        let matched: Vec<_> = all
+            .iter()
+            .filter(|m| q.matches(m))
+            .map(|m| m.id.clone())
+            .collect();
+        assert_eq!(found, matched, "{q:?}");
+    }
+    assert!(MaterialQuery::default().is_empty());
+    assert!(
+        MaterialQuery {
+            text: Some("  ".into()),
+            ..Default::default()
+        }
+        .is_empty()
+    );
+    assert!(
+        !MaterialQuery {
+            process: Some(AmProcess::MaterialExtrusion),
+            ..Default::default()
+        }
+        .is_empty()
+    );
+    // The lists hold every variant once.
+    let cats: std::collections::HashSet<_> = Category::ALL.iter().collect();
+    assert_eq!(cats.len(), Category::ALL.len());
+    let procs: std::collections::HashSet<_> = AmProcess::ALL.iter().collect();
+    assert_eq!(procs.len(), AmProcess::ALL.len());
+}
+
 #[test]
 fn f_search_5000_materials_budget() {
     let mut set = LibrarySet::builtin_only();

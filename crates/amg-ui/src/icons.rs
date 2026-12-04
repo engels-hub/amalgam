@@ -276,6 +276,10 @@ command_icons! {
         INSPECT_SECTION = "inspect-section",
         INSPECT_SECTION_STATS = "inspect-section-stats",
     }
+    /// `materials` (MAT-03).
+    MATERIALS_SET {
+        MATERIALS_PHYSICAL = "materials-physical",
+    }
     /// `params`.
     PARAMS_SET {
         PARAMS_SHOW = "params-show",
