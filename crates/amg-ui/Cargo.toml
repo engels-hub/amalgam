@@ -84,5 +84,10 @@ harness = false
 name = "params"
 harness = false
 
+# MAT-03: the material browser frame with 5000 materials.
+[[bench]]
+name = "materials"
+harness = false
+
 [lints]
 workspace = true

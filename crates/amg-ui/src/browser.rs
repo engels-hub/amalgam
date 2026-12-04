@@ -186,6 +186,19 @@ pub trait BrowserProvider: 'static {
     /// Context-menu entries for any row, whichever provider built it (after the owner's
     /// [`context_menu`](Self::context_menu); additive, ASM-10).
     fn row_menu(&self, _node: &NodeKey, _ui: &mut egui::Ui, _cx: &mut AppCx<'_>) {}
+    /// Whether this provider takes what is being dragged (an [`egui::DragAndDrop`] payload)
+    /// onto the row of `node`, whichever provider built it (additive, MAT-03: materials
+    /// dropped on bodies). Called while a payload is held over a row in view, so it must be
+    /// cheap. The first provider that accepts gets the drop; the row is outlined and its
+    /// target highlighted meanwhile.
+    fn accepts_drop(&self, _ctx: &egui::Context, _env: &CmdEnv<'_>, _node: &BrowserNode) -> bool {
+        false
+    }
+    /// The payload was released over the row of `node` after [`accepts_drop`] said yes; take
+    /// it with [`egui::DragAndDrop::take_payload`] (additive, MAT-03).
+    ///
+    /// [`accepts_drop`]: Self::accepts_drop
+    fn on_drop(&self, _ctx: &egui::Context, _node: &BrowserNode, _cx: &mut AppCx<'_>) {}
 }
 
 /// What providers add to one drawn row ([`BrowserProvider::decorate`]; additive, ASM-10).
@@ -536,13 +549,33 @@ impl BrowserState {
             .target
             .as_ref()
             .is_some_and(|t| selected.contains(&t.entity));
-        let (rect, _) = ui.allocate_exact_size(
+        let (rect, row_resp) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), ROW_HEIGHT),
             egui::Sense::hover(),
         );
         if is_selected {
             ui.painter()
                 .rect_filled(rect, 2.0, ui.visuals().selection.bg_fill);
+        }
+        // A payload held over the row (additive, MAT-03): the first provider that accepts it
+        // outlines the row, highlights its target and gets the drop on release.
+        if row_resp.contains_pointer() && egui::DragAndDrop::has_any_payload(ui.ctx()) {
+            let taker = {
+                let env = cx.env();
+                ps.iter().position(|p| p.accepts_drop(ui.ctx(), &env, node))
+            };
+            if let Some(pi) = taker {
+                ui.painter().rect_stroke(
+                    rect,
+                    2.0,
+                    egui::Stroke::new(2.0, ui.visuals().selection.stroke.color),
+                    egui::StrokeKind::Inside,
+                );
+                hover.clone_from(&node.target);
+                if ui.input(|i| i.pointer.any_released()) {
+                    ps[pi].on_drop(ui.ctx(), node, cx);
+                }
+            }
         }
         let mut row = ui.new_child(
             egui::UiBuilder::new()

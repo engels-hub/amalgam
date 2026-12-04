@@ -4043,3 +4043,23 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
   for Inspect ▸ Interference (`inspect.interference`). No other framework change: the dialog
   uses `DialogFrame`, `SelectionField`, `widgets::toggle`, `busy::spinner`, the `Tool::overlay`
   hook and `AppCx::apply_document`.
+
+### 2026-12-03 - MAT-03 (lane G, S17 material browser) - additive
+- **Browser drop hook.** `BrowserProvider` gains two default methods: `accepts_drop(&self, ctx,
+  env, node) -> bool` (default `false`) and `on_drop(&self, ctx, node, cx)` (default no-op). While
+  an `egui::DragAndDrop` payload is held over a row in view, the browser asks the providers in
+  order; the first that accepts outlines the row (selection stroke), puts the row's target on
+  the Hover layer, and gets `on_drop` when the pointer is released over the row (it takes the
+  payload with `DragAndDrop::take_payload`). Without a payload, or when no provider accepts,
+  nothing changes (no extra work per row: the check runs only while a payload exists).
+  `amg-ui::materials` registers a provider without nodes that accepts its `MaterialDrag` over
+  body rows (mesh and solid).
+- `icons::cmd::MATERIALS_SET` (new) with `MATERIALS_PHYSICAL` ("materials-physical", a material
+  ball with its shaded lower half on a plinth) for `materials.physical_material`; generator line
+  in `assets/icons/gen_cmd_icons.py` (a generator run into a temporary folder gave every other
+  icon byte-identical, so only the new SVG was copied).
+- `benches/materials.rs` (new bench target in `amg-ui/Cargo.toml`).
+- No other framework change: the panel is a `PanelDef`, the viewport drop reads the router's
+  hover pick (`CmdEnv::hovered`) on the release frame, the appearance colours use the INS-10
+  `LayerOut::body_tints` hook (set only when no earlier layer set it), and the context-menu entry
+  is a `ContextMenuProvider`.

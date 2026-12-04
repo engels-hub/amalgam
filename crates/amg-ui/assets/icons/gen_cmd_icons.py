@@ -209,6 +209,11 @@ icon("inspect-interference", poly([(3, 8), (14, 8), (14, 19), (3, 19)]),
 icon("inspect-component-colors", box(2, 12, 8, 8, 3, RES, RES, RES), box(11, 12, 8, 8, 3),
      box(7, 4, 6, 5, 2, SOLID))
 
+# ============================ materials ===================================================
+# MAT-03: Physical Material (a material ball with its shaded lower half, on a plinth).
+icon("materials-physical", circle(12, 10, 7.5), P("M19.5 10a7.5 7.5 0 0 1-15 0a7.5 3 0 0 0 15 0z", RES),
+     P("M8.2 7.2a4.5 4.5 0 0 1 3.3-2.2", THIN), poly([(9, 17.2), (15, 17.2), (16.5, 21), (7.5, 21)]))
+
 # ============================ params ======================================================
 icon("params-show", P("M3 6h18M3 12h18", THIN), circle(8, 6, 2, RES), circle(15, 12, 2, RES),
      line(3, 16, 3, 21, THIN), line(21, 16, 21, 21, THIN), arrow(5, 18.5, 19, 18.5, both=True, s=2.2))
