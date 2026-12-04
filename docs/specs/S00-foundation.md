@@ -1774,3 +1774,61 @@ behaviour change:
   `the_drop_wait_is_bounded_by_the_drop_timeout`,
   `a_job_dropping_the_last_handle_does_not_wait_for_itself`,
   `begin_shutdown_cancels_without_waiting_and_counts_hidden_jobs`.
+
+### 2026-12-04 - RND-09 (lane D; `amg-testkit` is lane E: additive, flagged S00 interface change)
+Files: `crates/amg-testkit/src/{image_golden.rs,lib.rs,env.rs}`, `crates/amg-testkit/Cargo.toml`.
+Reason: S10 RND-09 asks for `assert_render_golden!` over `tests/golden/render/` with the
+testkit's golden-dir and bless conventions (thresholds of `docs/notes/viewport-rendering.md`
+§15). The testkit cannot depend on `amg-render`, so the image goldens take plain RGBA8 buffers.
+Additive only; existing golden behaviour is unchanged.
+- New dependency `png = "0.18.1"` (already in `Cargo.lock`; THIRD_PARTY.md row updated).
+- `env::WGPU_BACKEND` is no longer behind the `gpu` feature (the image goldens read it).
+- New API (module `image_golden`, re-exported at the crate root):
+  ```rust
+  pub const RENDER_SUITE: &str = "render";
+  #[derive(Clone, Copy, Debug, PartialEq)]
+  pub struct ImageThresholds { pub channel_tolerance: u8 /* 3 */, pub max_mismatch_fraction: f64 /* 0.001 */,
+                               pub max_channel_diff: u8 /* 48 */ }
+  #[derive(Clone, Copy, Debug)]
+  pub struct RgbaRef<'a> { pub size: [u32; 2], pub pixels: &'a [u8] }   // RGBA8, rows top to bottom
+  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+  pub struct ImageComparison { pub pixels: u64, pub mismatched: u64, pub max_channel_diff: u8 }
+  impl ImageComparison { pub fn mismatch_fraction(&self) -> f64; pub fn passes(&self, t: &ImageThresholds) -> bool; }
+  pub fn compare_images(expected: RgbaRef<'_>, actual: RgbaRef<'_>, t: &ImageThresholds) -> ImageComparison;
+  pub fn diff_image(expected: RgbaRef<'_>, actual: RgbaRef<'_>, t: &ImageThresholds) -> Vec<u8>;
+  pub fn encode_png(img: RgbaRef<'_>) -> Vec<u8>;
+  pub fn decode_png(bytes: &[u8]) -> Result<([u32; 2], Vec<u8>), String>;
+  /// <target>/render-diff (from the test binary's path, else CARGO_TARGET_DIR, else <workspace>/target).
+  pub fn render_diff_dir() -> PathBuf;
+  #[derive(Clone, Debug, PartialEq)]
+  pub enum ImageOutcome { Matched(ImageComparison), Blessed(PathBuf), Skipped(String) }
+  #[derive(Clone, Debug)]
+  pub struct ImageGolden { /* dir, diff dir, bless, thresholds, warp_only */ }
+  impl ImageGolden {
+      /// tests/golden/render from the environment: AMG_BLESS=1 blesses, refused (panic) when CI is
+      /// set or AMG_WGPU_BACKEND is not `warp`.
+      pub fn render() -> ImageGolden;
+      pub fn new(dir: impl Into<PathBuf>, diff_dir: impl Into<PathBuf>) -> ImageGolden; // explicit, no bless
+      pub fn with_bless(self, bless: bool) -> ImageGolden;
+      pub fn with_thresholds(self, t: ImageThresholds) -> ImageGolden;
+      pub fn with_diff_dir(self, diff_dir: impl Into<PathBuf>) -> ImageGolden;
+      /// Compare only when AMG_WGPU_BACKEND=warp (note §15 `warp_only`).
+      pub fn warp_only(self) -> ImageGolden;
+      pub fn dir(&self) -> &Path; pub fn diff_dir(&self) -> &Path; pub fn thresholds(&self) -> &ImageThresholds;
+      pub fn golden_path(&self, case: &str) -> PathBuf;   // <dir>/<case>.png
+      pub fn actual_path(&self, case: &str) -> PathBuf;   // <diff_dir>/<case>_actual.png
+      pub fn diff_path(&self, case: &str) -> PathBuf;     // <diff_dir>/<case>_diff.png
+      /// Writes actual + diff PNGs on failure; removes stale ones on a pass or bless.
+      pub fn check(&self, case: &str, img: RgbaRef<'_>) -> Result<ImageOutcome, GoldenMismatch>;
+  }
+  pub fn check_render_golden(case: &str, img: RgbaRef<'_>) -> Result<ImageOutcome, GoldenMismatch>;
+  /// `$image` has fields `size: [u32; 2]` and `pixels` (e.g. amg_render::RgbaImage).
+  #[macro_export] macro_rules! assert_render_golden {
+      ($case:expr, $image:expr) => { .. }; ($case:expr, $image:expr, warp_only) => { .. };
+      ($case:expr, $image:expr, $golden:expr /* an ImageGolden */) => { .. };
+  }
+  ```
+- Tests (unit, no GPU): `thresholds_are_applied_as_in_the_note`, `png_round_trips`,
+  `diff_image_marks_mismatches`, `bless_round_trip_and_failure_files`, `warp_only_skips_off_warp`,
+  `render_refuses_to_bless_off_warp_or_on_ci`, `diff_dir_is_under_the_target_directory`,
+  `case_names_are_plain`, `default_thresholds_are_the_notes`.

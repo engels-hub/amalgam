@@ -481,11 +481,16 @@ the instance-less `PickId` the adapter registered for it.
   - A pixel mismatches if any channel differs by > 3.
   - The test fails if > 0.1 % of pixels mismatch or any pixel differs by > 48.
   - On failure, `<case>_actual.png` and `<case>_diff.png` are written under
-    `target/render-diff/`.
+    `<target>/render-diff/`.
+  - Blessing needs `AMG_WGPU_BACKEND=warp` (and no `CI`), so every golden is a WARP render;
+    locally that is the CI-pinned WARP DLL next to the test binaries (RND-09,
+    `tests/golden/render/README.md`). The harness is `amg_testkit::assert_render_golden!`.
   - Local DX12 runs compare with the same thresholds and are expected to pass for the
     deliberately simple scenes. If one doesn't, the case is marked `warp_only`.
-- **Thumbnail.** `thumbnail(scene, size)` fits the Home view and returns PNG bytes (DOC-07
-  `thumbnail.png`, `amg-cli`).
+- **Thumbnail.** `Renderer::thumbnail(size)` fits the Home view and returns PNG bytes (DOC-07
+  `thumbnail.png`, `amg-cli`). It renders into a temporary view: model layer only, no sections,
+  scene overlays or highlights by default (`ThumbnailOptions`); `begin_thumbnail` is the
+  non-blocking start for the UI thread.
 
 ## 16. Shader compilation and start-up
 - wgpu 30's default DX12 compiler is **FXC**, which the docs call "old, slow and unmaintained".

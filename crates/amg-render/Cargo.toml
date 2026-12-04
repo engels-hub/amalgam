@@ -11,6 +11,8 @@ publish.workspace = true
 amg-core.workspace = true
 amg-jobs.workspace = true
 bytemuck.workspace = true
+# PNG encode/decode of captures and thumbnails (RND-09).
+png = "0.18.1"
 thiserror.workspace = true
 tracing.workspace = true
 wgpu.workspace = true
@@ -28,7 +30,6 @@ static-dxc = ["wgpu/static-dxc"]
 amg-testkit.workspace = true
 eframe.workspace = true
 log = "0.4.34"
-png = "0.18.1"
 criterion.workspace = true
 
 [[bench]]
@@ -45,6 +46,10 @@ harness = false
 
 [[bench]]
 name = "ground_grid"
+harness = false
+
+[[bench]]
+name = "thumbnail"
 harness = false
 
 [[example]]

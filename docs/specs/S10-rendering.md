@@ -205,6 +205,7 @@ pub enum RenderError {
     #[error("invalid mesh data: {0}")] InvalidData(String),   // index out of range, NaN position, …
     #[error("unknown {0} key")] UnknownKey(&'static str),
     #[error(transparent)] Cancelled(#[from] Cancelled),
+    #[error("invalid image: {0}")] Image(String),             // RND-09: PNG encode/decode
 }
 impl amg_core::Diagnostic for RenderError { /* hints: update driver, AMG_WGPU_BACKEND */ }
 
@@ -289,6 +290,36 @@ impl Capture {
 pub struct RgbaImage { pub size: [u32; 2], pub pixels: Vec<u8> /* sRGB RGBA8, tightly packed */ }
 impl RgbaImage { pub fn to_png(&self) -> Vec<u8>; pub fn from_png(bytes: &[u8]) -> Result<RgbaImage, RenderError>; }
 
+// ===== thumbnails (RND-09) =====
+/// Model layer from the Home view, fitted; no sections, scene overlays or highlights by default.
+#[derive(Clone, Debug)]
+pub struct ThumbnailOptions {
+    pub size: [u32; 2], pub style: ViewStyle /* default minus ground grid */,
+    pub layers: LayerMask /* Model */, pub view: nav::StandardView /* Home */,
+    pub projection: Projection /* perspective 45° */,
+    pub sections: bool, pub overlays: bool, pub highlights: bool,   // all false
+}
+impl ThumbnailOptions { pub fn new(size: [u32; 2]) -> ThumbnailOptions; }
+#[derive(Debug)]
+pub struct PendingThumbnail { /* Capture */ }
+impl PendingThumbnail {
+    pub fn try_get(&mut self) -> Option<Result<Vec<u8>, RenderError>>;      // PNG; non-blocking
+    pub fn try_get_image(&mut self) -> Option<Result<RgbaImage, RenderError>>;
+    pub fn wait(self) -> Result<Vec<u8>, RenderError>;                      // job/test threads only
+    pub fn wait_image(self) -> Result<RgbaImage, RenderError>;
+}
+impl Renderer {
+    /// The fitted camera a thumbnail uses (nav fit of `visible_bounds_in(opts.layers)`).
+    pub fn thumbnail_camera(&self, opts: &ThumbnailOptions) -> Camera;
+    /// Temporary view, encode + submit + read-back start; never blocks (variants may fall back).
+    pub fn begin_thumbnail(&mut self, opts: &ThumbnailOptions) -> Result<PendingThumbnail, RenderError>;
+    /// PNG bytes; builds the variants first and blocks: job/test/headless threads only.
+    pub fn thumbnail(&mut self, size: [u32; 2]) -> Result<Vec<u8>, RenderError>;
+    pub fn thumbnail_with(&mut self, opts: &ThumbnailOptions) -> Result<Vec<u8>, RenderError>;
+}
+// Golden images: `amg_testkit::assert_render_golden!(case, image[, warp_only])` over
+// tests/golden/render/<case>.png (S00 Interface changes 2026-12-04).
+
 // ===== upload (job threads; all inputs are plain data, no amg-mesh/amg-brep types) =====
 /// Positions are f32 relative to `origin` (S07 `RenderBuffers` maps 1:1).
 #[derive(Clone, Debug, Default)]
@@ -358,6 +389,7 @@ impl RenderScene {
     /// Immediate-mode overlays: cleared by `begin_overlays`, refilled by the active tool each frame.
     pub fn begin_overlays(&mut self) -> &mut OverlayList;
     pub fn visible_bounds(&self) -> Aabb3;
+    pub fn visible_bounds_in(&self, layers: LayerMask) -> Aabb3;   // RND-09
     pub fn gpu_bytes(&self) -> u64;
     pub fn vram(&self) -> SceneVram;                       // RND-13: gpu_bytes by category
     pub fn revision(&self) -> u64;
@@ -486,7 +518,8 @@ pub struct CameraUniform {
 }
 #[derive(Clone, Debug)]
 pub struct View { pub camera: Camera, pub style: ViewStyle, pub sections_enabled: bool, pub show_view_cube: bool,
-                  pub view_cube: nav::ViewCube /* RND-11 */ }
+                  pub view_cube: nav::ViewCube /* RND-11 */,
+                  pub scene_overlays: bool /* RND-09: draw the scene overlay list; default true */ }
 impl View { pub fn size_px(&self) -> [u32; 2]; }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewStyle { pub visual: VisualStyle, pub xray: bool, pub silhouettes: bool, pub fxaa: bool,
@@ -685,7 +718,7 @@ pub mod egui_glue {
 | RND-06 | Section planes: up to 6 planes, `discard` in every `clipped` model/edge/pick pipeline, back-face ray–plane caps with `frag_depth`, per-instance `cap_color`, screen-constant hatching, `closed` gating, cap picking (`CAP_SUB`). | RND-02, RND-03 | P0 | Done | 1. Closed sphere r = 10 cut by z = 0, viewed from +Z: every pixel inside the projected circle shrunk by 1 px is cap or hatch colour, and none is background (watertight). 2. A cube cut by 2 orthogonal planes gives an L-shaped cap; pixel test against analytic polygons. 3. An open mesh draws no cap. 4. Hatch spacing is 8 ± 1 px at zooms 0.01×–100×. 5. Picking a clipped-away region returns the geometry behind it; picking a cap returns `CAP_SUB` with a world point on the plane (≤ 1e-6 mm). 6. Overhead ≤ 1 ms at 5 M tris (owner bench). |
 | RND-07 | Overlay layer: `OverlayList` (polylines, arrows, rings, triads, plane quads, adaptive grid, image planes, points, sprites, pickable handles), constant pixel size, `DepthMode` incl. x-ray dimming, own overlay depth, `project_labels` + `egui_glue::paint_labels` (egui text), view-cube rendering hook for RND-11. | RND-12, RND-03 | P0 | Done | 1. Labels: projected anchors match `Camera::project` within 0.5 px for 20 random cameras, and text is egui-rasterised (crisp at every zoom by construction). 2. Arrow and ring sizes stay within ±1 px of the requested size across view distances 1e-2..1e5 mm. 3. Handle picking returns `SubKind::Handle` with the handle id. 4. Grid minor lines are never closer than 8 px. 5. An image plane shows a test PNG with correct orientation (corner-pixel test). 6. Overlays cost ≤ 0.5 ms GPU with 1000 primitives. |
 | RND-08 | Analyses and fields: `Shading::{Field, Analysis}`, zebra, draft and overhang shaders (note §11), scalar-field colormaps (Viridis, Turbo, Rainbow, BlueWhiteRed, Grey; LUT texture array), bands, isolines, out-of-range handling, `legend`, `colormap_rgb`, vector-field deformation with `Animation`. | RND-02, RND-03 | P0 | Done | 1. A test-mode readback of a per-pixel class target: overhang classification on an icosphere matches the note §11 CPU formula for 100 % of pixels whose normal is > 0.5° from the threshold or plate band. 2. Zebra on a sphere shows N ± 1 stripes along the profile. 3. Draft sign is correct on a ±10° drafted prism. 4. LUT bytes equal the embedded reference tables, and `colormap_rgb` agrees with the shader within 1/255. 5. `legend` gives nice ticks (table test). 6. Deformed positions (test readback) match the CPU `p + s·A·d` within 1e-4 relative. 7. Switching shading never re-uploads geometry (counter). 8. A 5 M-tri mesh with field shading stays inside the RND-02 budget (bench). |
-| RND-09 | Headless and visual regression: `assert_render_golden!` over `tests/golden/render/` (amg-testkit golden dir, `AMG_BLESS=1`), WARP-generated goldens, thresholds per note §15, diff and actual PNGs on failure, `thumbnail(scene, size) -> png bytes` with a Home-view fit. | RND-02 | P1 | Todo | 1. ≥ 10 golden scenes (6 visual styles, a section, a field, an analysis, overlays) pass in CI on WARP. 2. A deliberate 1-px camera shift fails with diff images written. 3. Bless round-trip works. 4. A 256² thumbnail of a 1 M-tri scene takes < 100 ms on the owner GPU. |
+| RND-09 | Headless and visual regression: `assert_render_golden!` over `tests/golden/render/` (amg-testkit golden dir, `AMG_BLESS=1`), WARP-generated goldens, thresholds per note §15, diff and actual PNGs on failure, `thumbnail(scene, size) -> png bytes` with a Home-view fit. | RND-02 | P1 | Review | 1. ≥ 10 golden scenes (6 visual styles, a section, a field, an analysis, overlays) pass in CI on WARP. 2. A deliberate 1-px camera shift fails with diff images written. 3. Bless round-trip works. 4. A 256² thumbnail of a 1 M-tri scene takes < 100 ms on the owner GPU. |
 | RND-10 | Appearance materials: PBR textures (base, normal, roughness/metal), image-based environment lighting (prefiltered cube, BRDF LUT), mapping from S17 appearances | RND-02, MAT-02 | P2 | Todo | 1. A material-ball scene matches its golden image. 2. Assigning an S17 appearance changes the rendering with no geometry re-upload. 3. With IBL on, the 5 M-tri budget holds. |
 | RND-11 | Navigation and view cube: `nav` module (orbit free/constrained about pivot, zoom-to-cursor, pan with grabbed point, fit, standard views, `look_at_plane`, projection switch, 300 ms transitions, near-plane policy), view-cube inset rendering (via RND-07) + `view_cube_hit` + face labels, `egui_glue::{view_cube, nav_bar}` emitting `CameraAction`. | RND-03, RND-07 | P0 | Done | Unit tests (no GPU): 1. Orbit keeps the pivot pixel fixed (≤ 1e-6 px). 2. Zoom-to-cursor keeps the anchor pixel fixed (≤ 1e-6 px), perspective and ortho, over 1e-3..1e5 mm distances. 3. Pan keeps the grabbed point under the cursor (≤ 1e-6 px). 4. Fit: all 8 bound corners are inside the view, and the bounding sphere spans ≥ 90 % of the smaller viewport dimension. 5. Projection switch keeps apparent size at the target within 0.1 %. 6. Table test of all 26 cube regions + Home. 7. `look_at_plane` puts plane x to screen right and the normal toward the viewer (±1e-9). 8. Widget test (headless `egui::Context`): a click on each cube face region emits the matching `CameraAction`. 9. Headless (WARP): a 0.01 mm feature 1e4 mm from the origin, zoomed to fill the view, is stable within 0.5 px over a 360° orbit. |
 | RND-12 | Line and point renderer: segment-quad lines with capsule SDF (width, AA, round joins), dashes, view-space depth offset, hidden-edge pass, point sprites, silhouettes post pass, edge-based visual styles (all six) using `POLYGON_MODE_LINE` for mesh wireframe with feature-edge fallback. | RND-02, RND-03 | P0 | Done | 1. 1-px and 3-px polylines with 170° turns have no gaps (pixel connectivity test). 2. Edges on their own faces are visible for ≥ 99 % of edge pixels at view distances 1e-2..1e5 mm, and an edge 0.5 mm behind a face is hidden. 3. Hidden-edge styles show dashes at a known occluded edge. 4. Cylinder silhouettes are present (pixel test). 5. The RND-02 bench with 5 M tris + 100 k edge segments in ShadedVisibleEdges has GPU p99 ≤ 12 ms and wall p99 ≤ 16.6 ms on the owner GPU (**vision budget**). |
@@ -2167,7 +2200,95 @@ tooltip and default cursor, as before.
 - No new dependency; THIRD_PARTY.md unchanged. No operation on the UI thread longer than before:
   the new pipelines are built by the existing lazy variant jobs.
 
+### 2026-12-04 - RND-09 headless thumbnails and visual regression
+
+*Landed (status `Review`):*
+- **Golden images.** `amg_testkit::assert_render_golden!(case, image[, warp_only])` compares a
+  rendered image with `tests/golden/render/<case>.png` using the note §15 thresholds (a pixel
+  mismatches above 3 per channel; fail above 0.1 % mismatching pixels or any channel above 48,
+  or a size change). On failure `<case>_actual.png` and `<case>_diff.png` go to
+  `<target>/render-diff/` (diff: mismatches red, above 48 yellow, matches dimmed); a later pass
+  or bless removes them. `AMG_BLESS=1` writes the golden and is refused unless
+  `AMG_WGPU_BACKEND=warp` and `CI` is unset. The harness is `amg_testkit::ImageGolden`
+  (S00 Interface changes 2026-12-04).
+- **17 golden scenes** (`crates/amg-render/tests/golden.rs`, tests `gpu_golden_*`, 240x180,
+  248 kB of PNGs in total, plain git binaries since `.gitattributes` keeps PNG out of LFS): the
+  six visual styles on a block with a cylindrical boss (B-rep-like edges and vertices), a
+  hatched section through both bodies (RND-06), a banded scalar field with isolines (RND-08),
+  zebra, overhang and draft analyses (RND-08), overlays (triad, arrow, ring, plane quad, sketch
+  polyline and points, polygon, x-ray line, grid; RND-07), x-ray and the ghost layer with a
+  translucent body (RND-05 / UI-31), a selection plus a face-range hover highlight (RND-04),
+  silhouettes with the ground grid and a view cube (RND-12 / RND-17 / RND-11), and the Home
+  thumbnail.
+- **Thumbnails** (`src/thumbnail.rs`): `Renderer::thumbnail(size) -> Result<Vec<u8>>` (PNG) and
+  `thumbnail_with(&ThumbnailOptions)`, blocking (variants built first; job, test and headless
+  threads), and `begin_thumbnail` → `PendingThumbnail::{try_get, wait}` for a non-blocking
+  start. The thumbnail renders into a temporary view (removed after submit), so user views are
+  untouched; it fits the visible model-layer bounds from `StandardView::Home` with the
+  viewport's `NavController::set_view` fit, and by default leaves out other layers, section
+  planes, the scene overlay list and the highlight layers (emptied for that frame and restored).
+- `RgbaImage::{to_png, from_png}` (from the Interfaces; `png` is now a normal dependency of
+  `amg-render`), `RenderError::Image`, `RenderScene::visible_bounds_in(LayerMask)`,
+  `View::scene_overlays` (default true).
+- Bench `benches/thumbnail.rs`.
+
+*Done-when evidence:*
+1. 17 golden scenes pass on WARP (the CI-pinned `Microsoft.Direct3D.WARP` 1.0.20, installed
+   next to the test binaries as CI does): every case 0 mismatching pixels, largest channel
+   difference 0. On the RTX 5060 Ti (DX12) with the same thresholds all pass too: 16 cases with
+   no pixel beyond 3 (largest channel difference 1-3), `section_caps` 4 pixels (0.009 %, largest
+   33), so no case is `warp_only` today.
+2. `gpu_golden_camera_shift_fails_with_diff_images`: the `style_shaded_visible_edges` scene with
+   the camera moved by exactly one pixel at the target (checked by projection) fails against the
+   committed golden: 2005 of 43 200 pixels (4.64 %) beyond 3, largest difference 191 (WARP;
+   1999 px on DX12); the test reads back the actual PNG (equal to the render) and the diff PNG
+   (> 100 marked pixels).
+3. `gpu_render_bless_round_trip`: blessing a render into a temporary directory writes a PNG
+   equal to the render; a fresh renderer then matches with 0 mismatching pixels; a changed style
+   fails with actual and diff images; re-blessing makes it pass and clears them. Unit tests in
+   the testkit cover the thresholds at their limits (5 vs 6 of 5000 pixels, 48 vs 49), missing
+   goldens, size changes and the bless refusal.
+4. `cargo bench -p amg-render --bench thumbnail` on the RTX 5060 Ti, 1 002 528-triangle sphere,
+   256x256, 4x MSAA, 100 runs: whole `Renderer::thumbnail` call p50 1.0-1.2 ms, p99 1.5-2.4 ms,
+   max 2.5 ms (two runs); split: `begin_thumbnail` p50 0.6 ms, GPU + read-back p50 0.1-0.35 ms,
+   PNG encode p50 0.2 ms; PNG 17.9 kB. The first call, which also builds the thumbnail style's
+   pipeline variants, took 187 ms. Asserted < 100 ms under `AMG_STRICT_TIMING=1`;
+   `-- --test` runs on WARP. `gpu_thumbnail_fits_home_view_and_leaves_the_views_alone` checks
+   the fit (bounds centre projects to the image centre, content inside the image, filling
+   > 150 of 256 px), the Home direction, that preview bodies, sections, overlays and highlights
+   are left out, and that the user's view, the highlight layers and the view-target VRAM are
+   unchanged; `gpu_thumbnail_begin_and_poll` the non-blocking path and `overlays: true`.
+
+*Deviations:*
+- The macro is in `amg-testkit` (as the WP text says "amg-testkit golden dir"), not in
+  `amg-render`: the testkit cannot depend on `amg-render`, so it takes any value with `size` and
+  `pixels` fields. Blessing additionally requires `AMG_WGPU_BACKEND=warp`, so goldens are always
+  WARP renders.
+- `thumbnail(scene, size)` is `Renderer::thumbnail(size)`: the renderer owns the scene. Size is
+  `[u32; 2]` (non-square thumbnails for 3MF / DOC-07 callers).
+
+*Leftovers:*
+- Nothing calls the thumbnail yet: DOC-07 `thumbnail.png` on save (S01 / S11), IO-15 3MF
+  thumbnails (S12) and `amg-cli` (S18) wire it in their own WPs. A save job calls
+  `thumbnail_with` on its job thread, or the UI thread calls `begin_thumbnail` (< 1 ms) and
+  polls; the cold first call (187 ms, pipeline builds) must not run on the UI thread (busy
+  feedback rule).
+- egui-painted labels (overlay labels, view-cube letters) are not in captures, so not in the
+  goldens or thumbnails.
+- The triangle wireframe of mesh bodies (`POLYGON_MODE_LINE`, native 1-px lines) has no golden;
+  add one if WARP and hardware agree.
+- CI's `golden` job has not run these yet (no CI run from this worktree); the local WARP is the
+  CI-pinned DLL.
+
 ## Interface changes
+
+### 2026-12-04: RND-09 (additive; lane D, plus `amg-testkit`)
+`amg-render`: `RgbaImage::{to_png, from_png}` (already in the Interfaces), `RenderError::Image`,
+`ThumbnailOptions`, `PendingThumbnail`, `Renderer::{thumbnail, thumbnail_with, begin_thumbnail,
+thumbnail_camera}`, `RenderScene::visible_bounds_in`, `View::scene_overlays` (default true, so
+existing views draw overlays as before); `png` moved from dev- to normal dependency.
+`amg-testkit` (lane E): image goldens and `assert_render_golden!`, recorded in S00 Interface
+changes 2026-12-04.
 
 ### 2026-11-29: RND-17 (additive, lane D only)
 No other lane's code changes. `amg-render`: `ViewStyle::{ground_grid, ground_grid_color}`,

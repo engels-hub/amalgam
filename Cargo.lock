@@ -593,6 +593,7 @@ version = "0.1.0"
 dependencies = [
  "amg-core",
  "criterion 0.8.2",
+ "png 0.18.1",
  "pollster 1.0.1",
  "rayon",
  "serde",

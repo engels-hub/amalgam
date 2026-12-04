@@ -22,7 +22,8 @@ use crate::lines::{
 };
 use crate::nav::ViewCube;
 use crate::overlay::{
-    HandleHighlights, LayerDraws, OverlayGpu, OverlayInset, ProjectedLabel, Tessellator, TriDraw,
+    HandleHighlights, LayerDraws, OverlayGpu, OverlayInset, OverlayList, ProjectedLabel,
+    Tessellator, TriDraw,
 };
 use crate::pick::{
     InFlight, MAP_DONE, MAP_FAILED, MAP_PENDING, OwnerSizes, PickBackend, PickFilter, PickRegion,
@@ -236,6 +237,76 @@ impl RgbaImage {
             self.pixels[i + 3],
         ]
     }
+
+    /// Encodes the image as an 8-bit RGBA PNG (fast compression; RND-09 thumbnails).
+    ///
+    /// # Panics
+    /// If `pixels` is not `4 * width * height` bytes.
+    pub fn to_png(&self) -> Vec<u8> {
+        self.encode_png(png::Compression::Fast)
+    }
+
+    /// [`RgbaImage::to_png`] with another compression level.
+    pub(crate) fn encode_png(&self, compression: png::Compression) -> Vec<u8> {
+        let [w, h] = self.size;
+        assert_eq!(
+            self.pixels.len(),
+            w as usize * h as usize * 4,
+            "RgbaImage pixels do not match its size"
+        );
+        let mut bytes = Vec::with_capacity(self.pixels.len() / 4 + 64);
+        let mut enc = png::Encoder::new(&mut bytes, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(compression);
+        // A Vec sink and a buffer of the declared size cannot fail.
+        #[allow(clippy::expect_used, reason = "in-memory encode of a checked buffer")]
+        {
+            let mut writer = enc.write_header().expect("PNG header");
+            writer.write_image_data(&self.pixels).expect("PNG data");
+            writer.finish().expect("PNG end");
+        }
+        bytes
+    }
+
+    /// Decodes an 8-bit RGBA or RGB PNG.
+    ///
+    /// # Errors
+    /// [`RenderError::Image`] for an unreadable PNG, another colour type or bit depth, or an
+    /// empty image.
+    pub fn from_png(bytes: &[u8]) -> Result<RgbaImage, RenderError> {
+        let err = |e: &dyn std::fmt::Display| RenderError::Image(e.to_string());
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .map_err(|e| err(&e))?;
+        let len = reader
+            .output_buffer_size()
+            .ok_or_else(|| err(&"PNG too large"))?;
+        let mut buf = vec![0; len];
+        let info = reader.next_frame(&mut buf).map_err(|e| err(&e))?;
+        buf.truncate(info.buffer_size());
+        if info.bit_depth != png::BitDepth::Eight {
+            return Err(err(&format!(
+                "{:?}-bit PNG, expected 8-bit",
+                info.bit_depth
+            )));
+        }
+        let pixels = match info.color_type {
+            png::ColorType::Rgba => buf,
+            png::ColorType::Rgb => buf
+                .chunks_exact(3)
+                .flat_map(|c| [c[0], c[1], c[2], 255])
+                .collect(),
+            other => return Err(err(&format!("{other:?} PNG, expected RGBA or RGB"))),
+        };
+        if info.width == 0 || info.height == 0 {
+            return Err(err(&"empty PNG"));
+        }
+        Ok(RgbaImage {
+            size: [info.width, info.height],
+            pixels,
+        })
+    }
 }
 
 /// A [`Renderer::capture`] in flight.
@@ -377,6 +448,9 @@ pub struct View {
     pub layers: LayerMask,
     /// Apply the scene's section planes (RND-06). Default true.
     pub sections_enabled: bool,
+    /// Draw the scene's overlay list ([`RenderScene::begin_overlays`], RND-07). Default true;
+    /// thumbnails (RND-09) turn it off. The view's `insets` are drawn either way.
+    pub scene_overlays: bool,
     /// Overlay lists drawn in sub-rectangles with their own cameras, over everything (RND-07):
     /// the rendering hook of the view cube (RND-11). Default empty.
     pub insets: Vec<OverlayInset>,
@@ -1493,12 +1567,13 @@ impl Renderer {
             return Vec::new();
         };
         let mut out = Vec::new();
-        self.scene.overlays().project_labels(
-            &slot.view.camera,
-            slot.view.size_px,
-            [0.0, 0.0],
-            &mut out,
-        );
+        let none = OverlayList::new();
+        let scene_overlays = if slot.view.scene_overlays {
+            self.scene.overlays()
+        } else {
+            &none
+        };
+        scene_overlays.project_labels(&slot.view.camera, slot.view.size_px, [0.0, 0.0], &mut out);
         for inset in slot.view.all_insets().iter() {
             let [x, y, w, h] = inset.rect_px;
             inset.overlays.project_labels(
@@ -1648,6 +1723,7 @@ impl Renderer {
                 style: ViewStyle::default(),
                 layers: LayerMask::ALL,
                 sections_enabled: true,
+                scene_overlays: true,
                 insets: Vec::new(),
                 show_view_cube: false,
                 view_cube: ViewCube::default(),
@@ -1956,8 +2032,14 @@ impl Renderer {
         let insets = slot.view.all_insets();
         // RND-07: once a view draws overlays its depth target stays sampleable (the overlay
         // pass reads it for the depth modes), so a tool starting or stopping never rebuilds it.
+        let none = OverlayList::new();
+        let scene_overlays = if slot.view.scene_overlays {
+            scene.overlays()
+        } else {
+            &none
+        };
         let has_overlays =
-            !scene.overlays().is_empty() || insets.iter().any(|i| !i.overlays.is_empty());
+            !scene_overlays.is_empty() || insets.iter().any(|i| !i.overlays.is_empty());
         // RND-17: the ground grid reads the depth the same way.
         slot.overlay.sampled_depth |= has_overlays || slot.view.style.ground_grid;
 
@@ -1991,7 +2073,7 @@ impl Renderer {
                 },
                 image_ok: &image_ok,
             };
-            tess.layer(scene.overlays(), &camera, size, false);
+            tess.layer(scene_overlays, &camera, size, false);
             for inset in insets.iter() {
                 let [_, _, w, h] = inset.rect_px;
                 tess.layer(&inset.overlays, &inset.camera, [w.max(1), h.max(1)], true);

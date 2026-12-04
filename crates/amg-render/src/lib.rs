@@ -70,6 +70,12 @@
 //! for instances whose opacity (`Material::base_color[3]`) is below 1, the [`Layer::Ghost`] layer
 //! ([`GHOST_ALPHA`]) and the x-ray style ([`ViewStyle::xray`]: model bodies at [`XRAY_ALPHA`],
 //! their hidden edges at [`XRAY_EDGE_ALPHA`]). Nothing is recorded when nothing is translucent.
+//!
+//! RND-09 adds headless thumbnails and visual regression: [`Renderer::thumbnail`] (PNG bytes of
+//! the model from the Home view, fitted, in a temporary view; [`Renderer::begin_thumbnail`] for
+//! the non-blocking start), [`RgbaImage::to_png`] / [`RgbaImage::from_png`], and the golden
+//! images under `tests/golden/render/` checked with `amg_testkit::assert_render_golden!`
+//! (blessed on WARP, thresholds of design note §15).
 //! The remaining S10 API arrives with the later work packages.
 
 #![warn(missing_docs)]
@@ -91,6 +97,7 @@ mod renderer;
 mod scene;
 mod section;
 mod shading;
+mod thumbnail;
 mod transparency;
 mod upload;
 
@@ -132,6 +139,7 @@ pub use scene::{
 };
 pub use section::{Hatch, MAX_SECTIONS, SectionPlane, section_cap_point};
 pub use shading::{Lighting, oct_decode, oct_encode, shade_reference};
+pub use thumbnail::{PendingThumbnail, ThumbnailOptions};
 pub use transparency::{GHOST_ALPHA, XRAY_ALPHA, XRAY_EDGE_ALPHA, wboit_weight};
 pub use upload::{
     FaceRange, GpuMesh, MeshData, UNASSIGNED_FACE, geometry_bytes_uploaded, upload_mesh,

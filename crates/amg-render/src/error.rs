@@ -40,6 +40,9 @@ pub enum RenderError {
     /// The operation was cancelled.
     #[error(transparent)]
     Cancelled(#[from] Cancelled),
+    /// A PNG could not be encoded or decoded (RND-09: [`crate::RgbaImage::from_png`]).
+    #[error("invalid image: {0}")]
+    Image(String),
 }
 
 impl Diagnostic for RenderError {

@@ -9,6 +9,9 @@
 //! - [`metrics`], [`signed_volume`], [`area`] and [`hausdorff`] measure a soup.
 //! - [`assert_golden!`] / [`check_golden`] compare against `tests/golden/<suite>/<case>.toml`;
 //!   `AMG_BLESS=1` rewrites the file instead.
+//! - [`assert_render_golden!`] / [`check_render_golden`] compare rendered images against
+//!   `tests/golden/render/<case>.png` with the thresholds of the rendering note §15
+//!   ([`ImageGolden`]); `AMG_BLESS=1 AMG_WGPU_BACKEND=warp` rewrites them (S10 RND-09).
 //! - [`testdata`] resolves files in the git-LFS corpus under `testdata/` and skips on
 //!   un-fetched pointer files; [`external_testdata`] resolves files under `AMG_TESTDATA_DIR`.
 //! - [`gpu_available`] decides whether a GPU test runs.
@@ -28,6 +31,7 @@ mod env;
 mod golden;
 mod gpu;
 mod hausdorff;
+mod image_golden;
 mod metrics;
 pub mod shapes;
 mod stl;
@@ -36,6 +40,10 @@ mod testdata;
 pub use golden::{GoldenMismatch, GoldenTolerances, check_golden, golden_dir};
 pub use gpu::gpu_available;
 pub use hausdorff::{hausdorff, one_sided_hausdorff};
+pub use image_golden::{
+    ImageComparison, ImageGolden, ImageOutcome, ImageThresholds, RENDER_SUITE, RgbaRef,
+    check_render_golden, compare_images, decode_png, diff_image, encode_png, render_diff_dir,
+};
 pub use metrics::{MeshMetrics, area, metrics, signed_volume};
 pub use shapes::TriMesh;
 pub use testdata::{external_testdata, testdata, testdata_dir};
@@ -82,6 +90,41 @@ macro_rules! assert_golden {
             ::std::panic!("{e}");
         }
     };
+}
+
+/// Compares a rendered image against `tests/golden/render/<$case>.png` (thresholds of the
+/// rendering note §15) and panics with the differences, after writing `<$case>_actual.png` and
+/// `<$case>_diff.png` to [`render_diff_dir`]. With `AMG_BLESS=1` (and `AMG_WGPU_BACKEND=warp`)
+/// it writes the golden instead.
+///
+/// `$image` is anything with the fields `size: [u32; 2]` and `pixels` (RGBA8, rows top to
+/// bottom), such as `amg_render::RgbaImage`. A third argument picks the configuration:
+/// `warp_only` (compare only on WARP), or an [`ImageGolden`] expression.
+///
+/// ```no_run
+/// # struct Img { size: [u32; 2], pixels: Vec<u8> }
+/// # let image = Img { size: [1, 1], pixels: vec![0, 0, 0, 255] };
+/// amg_testkit::assert_render_golden!("box_shaded", &image);
+/// amg_testkit::assert_render_golden!("box_xray", &image, warp_only);
+/// ```
+#[macro_export]
+macro_rules! assert_render_golden {
+    ($case:expr, $image:expr, warp_only $(,)?) => {
+        $crate::assert_render_golden!($case, $image, $crate::ImageGolden::render().warp_only())
+    };
+    ($case:expr, $image:expr $(,)?) => {
+        $crate::assert_render_golden!($case, $image, $crate::ImageGolden::render())
+    };
+    ($case:expr, $image:expr, $golden:expr $(,)?) => {{
+        let image = &$image;
+        let rgba = $crate::RgbaRef {
+            size: image.size,
+            pixels: &image.pixels[..],
+        };
+        if let ::std::result::Result::Err(e) = ($golden).check($case, rgba) {
+            ::std::panic!("{e}");
+        }
+    }};
 }
 
 /// Workspace root (two levels above this crate's manifest).

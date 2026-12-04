@@ -11,6 +11,7 @@ publish.workspace = true
 # crate (they dev-depend on it); geometry comes in as a borrowed `TriSoup`.
 [dependencies]
 amg-core.workspace = true
+png = "0.18.1"
 pollster = { workspace = true, optional = true }
 rayon.workspace = true
 serde.workspace = true

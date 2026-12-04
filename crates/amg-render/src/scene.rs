@@ -972,8 +972,19 @@ impl RenderScene {
 
     /// World bounds of the visible instances (meshes, edges and points).
     pub fn visible_bounds(&self) -> Aabb3 {
+        self.visible_bounds_in(LayerMask::ALL)
+    }
+
+    /// World bounds of the visible instances in `layers` (RND-09: a thumbnail fits the model
+    /// layer only).
+    pub fn visible_bounds_in(&self, layers: LayerMask) -> Aabb3 {
         let mut out = Aabb3::EMPTY;
-        for inst in self.table.instances().iter().filter(|i| i.visible) {
+        for inst in self
+            .table
+            .instances()
+            .iter()
+            .filter(|i| i.visible && layers.contains(i.layer))
+        {
             let g = self.geometry(inst);
             let Some(b) = [g.mesh, g.edges, g.points]
                 .into_iter()
