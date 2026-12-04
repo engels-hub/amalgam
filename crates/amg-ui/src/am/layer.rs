@@ -37,6 +37,7 @@ use amg_am::place::{
     BuildVolumeGeometry, FIT_TOLERANCE, FitReport, Placement, build_volume_geometry, check_fit,
     effective_transform,
 };
+use amg_am::supports::Unsupported;
 use amg_core::{Point3, Transform};
 use amg_doc::{BodyId, ExtKey};
 use amg_features::am::{ItemGeom, ItemId, PrintSetup, UnresolvedReason, resolve_plate};
@@ -47,6 +48,7 @@ use amg_render::{DepthMode, LabelStyle, LineStyle, PointStyle};
 use super::overhang::{self, OverhangState, Quality, Want};
 use super::printability::{self, PrintabilityState};
 use super::resin::{self, ResinState};
+use super::supports::{self, SupportsState};
 use super::{AM, OUT_OF_VOLUME_TINT, active_setup, output};
 use crate::app::AppCx;
 use crate::layer::{DocLayer, LayerOut};
@@ -174,6 +176,8 @@ pub struct AmLayer {
     pub(crate) printability: PrintabilityState,
     /// Resin checks and their jobs (AM-15).
     pub(crate) resin: ResinState,
+    /// Support previews and their jobs (AM-08).
+    pub(crate) supports: SupportsState,
 }
 
 impl std::fmt::Debug for AmLayer {
@@ -221,6 +225,7 @@ impl AmLayer {
             shown_settings: None,
             printability: PrintabilityState::default(),
             resin: ResinState::default(),
+            supports: SupportsState::default(),
         }
     }
 
@@ -245,6 +250,12 @@ impl AmLayer {
             || self.overhang.busy()
             || self.printability.busy()
             || self.resin.busy()
+            || self.supports.busy()
+    }
+
+    /// The support previews of the plate (AM-08).
+    pub fn supports(&self) -> &SupportsState {
+        &self.supports
     }
 
     /// The resin checks of the plate (AM-15).
@@ -409,6 +420,7 @@ impl AmLayer {
             self.overhang.suspend();
             self.printability.suspend();
             self.resin.suspend();
+            self.supports.suspend();
             return;
         }
         self.poll_pending();
@@ -424,6 +436,7 @@ impl AmLayer {
             self.overhang.reset();
             self.printability.reset();
             self.resin.reset();
+            self.supports.reset();
             return;
         };
         if self.evals_for.as_ref() != Some(&key) {
@@ -432,6 +445,7 @@ impl AmLayer {
             self.overhang.reset();
             self.printability.reset();
             self.resin.reset();
+            self.supports.reset();
             self.evals_for = Some(key.clone());
         }
         self.shown = Some(key);
@@ -476,6 +490,13 @@ impl AmLayer {
         } else {
             self.resin.suspend();
         }
+        let supports_on = supports::preview_enabled();
+        if supports_on {
+            self.supports
+                .update(cx.jobs(), &wants, &setup.machine, &settings);
+        } else {
+            self.supports.suspend();
+        }
         let opts = overhang::analysis_opts(&settings, &setup.machine, Quality::Fine);
         self.shown_settings = Some(settings);
         let bodies: BTreeMap<BodyId, BodyView> = self
@@ -516,6 +537,9 @@ impl AmLayer {
         }
         if resin_on {
             self.draw_resin(&wants, out);
+        }
+        if supports_on {
+            self.draw_supports(&wants, out);
         }
         if !self.fitted {
             self.fitted = true;
@@ -744,6 +768,76 @@ impl AmLayer {
                 }
             }
         }
+    }
+
+    /// Support trees of the items previewed at their shown placement: shaded geometry (depth
+    /// tested, like the part) or axis lines for very large trees, and markers where support is
+    /// missing (always on top).
+    fn draw_supports(&self, wants: &[Want], out: &mut LayerOut<'_>) {
+        for (_, r) in self.supports_shown_for(wants) {
+            let o = &mut *out.overlays;
+            let v = &r.view;
+            for (fill, m) in &v.bands {
+                o.polygon(&m.positions, &m.tris, *fill, DepthMode::Test, None);
+            }
+            if !v.lines.is_empty() {
+                let style = LineStyle {
+                    width_px: 2.0,
+                    color: supports::LINE_COLOR,
+                    dash: None,
+                    depth: DepthMode::Test,
+                };
+                for pair in v.lines.chunks_exact(2) {
+                    o.polyline(pair, style, None);
+                }
+            }
+            for (reason, color) in [
+                (Unsupported::NoRoomForTip, supports::NO_ROOM_COLOR),
+                (Unsupported::Blocked, supports::BLOCKED_COLOR),
+            ] {
+                let pts: Vec<Point3> = v
+                    .missing
+                    .iter()
+                    .filter(|m| m.1 == reason)
+                    .map(|m| m.0)
+                    .collect();
+                if pts.is_empty() {
+                    continue;
+                }
+                o.points(
+                    &pts,
+                    PointStyle {
+                        size_px: supports::MISSING_PX,
+                        color,
+                        depth: DepthMode::AlwaysOnTop,
+                    },
+                    None,
+                );
+            }
+        }
+    }
+
+    fn supports_shown_for(&self, wants: &[Want]) -> Vec<(ItemId, supports::ItemSupports)> {
+        wants
+            .iter()
+            .filter(|w| self.supports.is_current(w.item, &w.mesh, &w.placement))
+            .filter_map(|w| Some((w.item, self.supports.result(w.item)?.clone())))
+            .collect()
+    }
+
+    /// The support previews drawn in the last frame (items previewed at their shown
+    /// placement), for tests, the panel and the export.
+    pub fn supports_shown(&self) -> Vec<(ItemId, supports::ItemSupports)> {
+        let wants: Vec<Want> = self
+            .evals
+            .iter()
+            .map(|(id, e)| Want {
+                item: *id,
+                mesh: Arc::clone(&e.mesh),
+                placement: self.shown_placement(*id, e.placement),
+            })
+            .collect();
+        self.supports_shown_for(&wants)
     }
 
     fn resin_shown_for(&self, wants: &[Want]) -> Vec<(ItemId, resin::ItemResin)> {

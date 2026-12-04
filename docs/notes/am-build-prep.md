@@ -157,6 +157,73 @@ per-face terms with no visibility), and it is only used when columns are ill-def
 - **Cube balanced on an edge** (45° about X): the two lower faces are at exactly ψ = 45°. At
   α = 45° they are `Supported` (strict rule); at α = 46° they are `Overhang`. `stable = false`.
 
+### 3.4 Tree supports (AM-08)
+Prior art:
+- Vaněk, Galicia & Beneš (2014), "Clever Support": support points on overhangs, then a
+  top-down sweep that joins neighbouring points where their downward cones meet, so branches
+  share material.
+- Schmidt & Umetani (2014), "Branching support structures": the same cone-intersection merge,
+  posed as a minimum-length tree.
+- Slicers: PrusaSlicer organic and OrcaSlicer tree supports (FFF), and the Lychee and Chitubox
+  resin trees (contact tip → branch → base on a raft). Their visual vocabulary (thin tips that
+  widen into branches, joints as spheres, a raft under resin parts) is what the preview copies.
+
+Method (`amg_am::supports`, plate frame, after `effective_transform`):
+1. **Points.** Faces that need support are the AM-02 `Overhang` faces, plus (elevated items,
+   resin) the bottom faces steeper than α, which AM-02 calls `Contact` on a lifted part. Each
+   face is rasterised on a plate-aligned grid of pitch `spacing` (cell centres inside the
+   face's xy projection, deduplicated per cell and height), so stacked overhangs each get
+   points. Faces and strips narrower than a cell get extra points from a Poisson-disk fill of
+   the face centroids at 0.75 × spacing. Islands (§1.2) get one point at the lowest vertex.
+   Points lower than `min_height` (1 mm) above the plate or raft are dropped: they print on the
+   first layers. The spacing grows when the count would pass `max_points`.
+2. **Tips.** A frustum from `tip_radius` at the contact to `branch_radius` at the node, along
+   the face normal (within α of vertical by the overhang rule; islands straight down), ending
+   `contact_gap` short of the part. Fallbacks in order: half length, vertical, a thin branch
+   (tip radius), and near the ground a short tip on a vertical foot. Every candidate is checked
+   triangle by triangle against the part (exact segment–triangle distance). A point with no
+   fitting tip is reported as **no room**.
+3. **Sweep.** Nodes are processed highest first (ties by id). A node merges with the lower node
+   that gives the highest meeting point inside both downward cones of half-angle
+   β = min(α, 50°): `z_m = (z_a + z_b − d / tan β) / 2`, with the xy split by height so both
+   legs have the same slope. A merge must save material (the shared vertical run is longer than
+   the extra length of the slanted legs) and both legs must clear the part as capsules of their
+   radius plus `clearance`. Up to 4 candidates within `max_merge_distance` are tried. Otherwise
+   the node steps down (a vertical capsule check), lands on the plate (base cone) or on an
+   upward part face whose normal is within β of vertical (with a foot tip pushed into it), or
+   steps sideways at β around an obstacle, at most 12 times per lineage, in 16 directions
+   starting away from the nearest surface. A node with no way down is **blocked**: its points are
+   reported and its branch is dropped. Radii grow as `r₀ √n` with the number of tips carried.
+4. **Raft (resin).** When the item is lifted at least the raft thickness plus clearance, a slab
+   from z = 0 to its thickness covers the convex hull of the plate feet grown by
+   `base_radius + margin`. Branches stand on its top. Lower items get no raft
+   (`raft_skipped`).
+5. **Mesh.** One closed frustum per segment (straight vertical runs of equal radius are joined),
+   a base cone per plate foot, a sphere at each bend or multi-way joint, and the raft prism.
+   The volume counts frustums and raft, not the joint spheres. The export mesh is the same with
+   the tips pushed `contact_depth` into the part.
+
+Defaults:
+
+| | Resin (Lychee/Chitubox medium) | FFF (Orca/Prusa organic) |
+|---|---|---|
+| Spacing | 2.5 mm | 3.0 mm |
+| Tip radius / length | 0.2 / 2.0 mm | 0.4 / 1.5 mm |
+| Contact gap / depth | 0.02 / 0.2 mm | layer height / 0 |
+| Branch radius (max) | 0.5 (1.5) mm | 1.0 (4.0) mm |
+| Base radius / height | 1.5 / 1.0 mm | 2.5 / 0.6 mm |
+| Clearance (xy distance) | 0.5 mm | 0.4 mm (Orca `support_object_xy_distance` 0.35) |
+| Raft | 1.0 mm, margin 1.5 mm | none |
+
+**Volume versus AM-02.** A tree is sparse: its material is 0.03–0.7× the AM-02 column volume on
+the test set, which is the right behaviour (AM-02 fills every column under an overhang). The
+comparable number is the tree's **envelope**: the AM-02 column integral restricted to the same
+faces and sampled at the tree's points, where each `Overhang` face gives its projected area to
+the nearest support point and each point contributes that area × its drop to the first surface
+below. On the test set the envelope is within 0.95–1.72× of AM-02 for FFF and within 0.99–1.11×
+for resin (only the faces AM-02 counts, see the AM-02 gap in S16). The material volume is shown
+next to the estimate in the Plate panel.
+
 ---
 
 ## 4. Placement (AM-03)

@@ -7,6 +7,7 @@ use super::layer::AmLayer;
 use super::overhang::{self, Quality};
 use super::printability;
 use super::resin;
+use super::supports;
 use super::{
     ADD_BODIES, CENTRE, DROP, EXPORT_3MF, MOVE_ROTATE, NEW_SETUP, OVERHANG_SETTINGS,
     PLACE_FACE_DOWN, SEND_TO_SLICER, SETTINGS, active_setup, dialogs::machine_summary,
@@ -287,6 +288,65 @@ impl PlatePanel {
         }
     }
 
+    /// The Supports section (AM-08): toggle, progress, a block per item, the resin export
+    /// option and the marker legend.
+    fn supports_ui(&mut self, ui: &mut egui::Ui, cx: &mut AppCx<'_>, resin_machine: bool) {
+        let mut on = supports::preview_enabled();
+        if ui.checkbox(&mut on, "Support Preview").changed() {
+            supports::set_preview_enabled(on);
+        }
+        if resin_machine {
+            let mut export = supports::export_with_supports();
+            if ui
+                .checkbox(&mut export, "Export with supports")
+                .on_hover_text(
+                    "Send to Slicer and Export 3MF write each item's support tree and raft into its object",
+                )
+                .changed()
+            {
+                supports::set_export_with_supports(export);
+            }
+        }
+        if !supports::preview_enabled() {
+            return;
+        }
+        let Some(l) = cx.doc_layer::<AmLayer>() else {
+            return;
+        };
+        let st = l.supports();
+        if let Some(f) = st.progress() {
+            ui.horizontal(|ui| {
+                crate::busy::spinner_labeled(ui, "Generating supports");
+                ui.label(format!("Generating supports… {:.0} %", f * 100.0));
+            });
+        }
+        if let Some(e) = st.error() {
+            ui.colored_label(ui.visuals().error_fg_color, e.to_owned());
+        }
+        let status = l.status().to_vec();
+        let mut any_missing = false;
+        let mut any_lines = false;
+        for (k, s) in status.iter().enumerate() {
+            if s.unresolved.is_some() {
+                continue;
+            }
+            ui.label(egui::RichText::new(&s.name).strong());
+            let Some(r) = st.result(s.item) else {
+                ui.weak("Waiting for the item to hold still…");
+                continue;
+            };
+            rows_grid(ui, &format!("am.supports.{k}"), &supports::report_rows(r));
+            any_missing |= r.tree.stats.unsupported > 0;
+            any_lines |= !r.view.lines.is_empty();
+        }
+        if any_lines {
+            ui.weak("Large tree: drawn as axis lines.");
+        }
+        if any_missing {
+            ui.weak("Markers: red = no room for a contact tip, orange = no way down to the plate or part.");
+        }
+    }
+
     /// The Overhang section: toggle, settings, metrics.
     fn overhang_ui(&mut self, ui: &mut egui::Ui, cx: &mut AppCx<'_>) {
         ui.horizontal(|ui| {
@@ -464,6 +524,8 @@ impl Panel for PlatePanel {
         });
         ui.separator();
         self.overhang_ui(ui, cx);
+        ui.separator();
+        self.supports_ui(ui, cx, supports::export_applies(&s.machine));
         ui.separator();
         self.printability_ui(ui, cx);
         if let Some(o) = cx

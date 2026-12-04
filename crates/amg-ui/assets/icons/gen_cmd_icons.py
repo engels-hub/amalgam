@@ -276,6 +276,8 @@ icon("am-export-3mf", plate(), box(6, 11, 6, 6, 3, RES), arrow(14, 10, 22, 2, s=
 icon("am-printability", plate(), poly([(4, 18), (8, 18), (8, 7), (4, 7)]), poly([(16, 18), (20, 18), (20, 7), (16, 7)]),
      poly([(8, 7), (16, 7), (16, 10), (8, 10)], RES), P("M4 10.5h4M4 14h4M16 10.5h4M16 14h4", THIN),
      line(8, 4, 16, 4, THIN, DASH))
+icon("am-supports", plate(), poly([(4, 4), (20, 4), (20, 8), (4, 8)], RES),
+     P("M6.5 8l3.5 5 3.5-5M17.5 8l-2.5 6M10 13l2 3 3-2M12 16v3"))
 icon("am-settings", P("M3 21V3h12v18"), line(3, 7, 15, 7), poly([(7, 7), (11, 7), (9, 10)], RES),
      circle(18, 17, 2.2), *[line(*apt(18, 17, 3.2, a), *apt(18, 17, 4.6, a)) for a in range(0, 360, 60)])
 

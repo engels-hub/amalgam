@@ -13,6 +13,8 @@
 //! Fibonacci candidates, pattern-search refinement, score presets and guards; CPU reference).
 //! AM-05 adds [`arrange`] (2D plate packing: convex footprints, spacing, no-fit-polygon
 //! bottom-left fill over yaw steps, overflow to new plates).
+//! AM-08 adds [`supports`] (tree support preview: support points, downward merging within the
+//! α cone, resin tips and raft, preview mesh, volume and contact count, export geometry).
 
 pub mod arrange;
 mod error;
@@ -24,5 +26,6 @@ pub mod overhang;
 pub mod place;
 pub mod printability;
 pub mod resin;
+pub mod supports;
 
 pub use error::AmError;
