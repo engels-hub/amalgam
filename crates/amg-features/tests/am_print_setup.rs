@@ -238,3 +238,25 @@ fn next_setup_key_never_reuses_a_deleted_key() {
         record: None,
     };
 }
+
+/// AM-05: arrange overflow moves items between plates with their id and data.
+#[test]
+fn move_item_keeps_id_and_data() {
+    let mut s = sample();
+    let (p1, p2) = (s.plates[0].id, s.plates[1].id);
+    let a = s.plates[0].items[0].clone();
+    assert!(s.move_item(a.id, p2));
+    assert_eq!(s.plates[0].items.len(), 1);
+    assert_eq!(s.plates[1].items.last(), Some(&a));
+    // Already there: no change.
+    let before = s.clone();
+    assert!(s.move_item(a.id, p2));
+    assert_eq!(s, before);
+    // Unknown item or plate.
+    assert!(!s.move_item(amg_features::am::ItemId(999), p1));
+    assert!(!s.move_item(a.id, amg_features::am::PlateId(999)));
+    assert_eq!(s, before);
+    // Ids are not reallocated: the next item gets a fresh id.
+    let next = s.add_body(p1, body(9), a.placement);
+    assert!(next.0 > a.id.0);
+}

@@ -419,7 +419,7 @@ fn hull_edge_count(n: usize) -> usize {
 }
 
 /// How far the footprint hull leaves the bed, mm.
-fn outside_bed(v: &BuildVolume, poly: &[DVec2], hull: &[DVec2]) -> f64 {
+pub(crate) fn outside_bed(v: &BuildVolume, poly: &[DVec2], hull: &[DVec2]) -> f64 {
     if hull.is_empty() {
         return 0.0;
     }

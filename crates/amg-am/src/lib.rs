@@ -11,7 +11,10 @@
 //! drain-hole suggestions, the per-layer cross-section area and islands at the pixel grid).
 //! AM-04 adds [`orient`] (build-orientation optimisation: stable hull poses, normal clusters,
 //! Fibonacci candidates, pattern-search refinement, score presets and guards; CPU reference).
+//! AM-05 adds [`arrange`] (2D plate packing: convex footprints, spacing, no-fit-polygon
+//! bottom-left fill over yaw steps, overflow to new plates).
 
+pub mod arrange;
 mod error;
 pub mod handoff;
 pub mod import;

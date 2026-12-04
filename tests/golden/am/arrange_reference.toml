@@ -1,0 +1,65 @@
+# AM-05 arrange reference (S16 Done-when 1). Written by the ignored test
+# arrange_reference_best_of_1000_random_orders in crates/amg-am/tests/arrange.rs
+# with AMG_BLESS=1; read by fifty_random_corpus_items_on_the_ke_bed.
+# The same 50 corpus items (seeded orientation, scale and start position) on the
+# Ender-3 V3 KE bed with the machine defaults (6 mm spacing, 15° yaw steps, overflow,
+# centred), packed in 1 000 random orders (ArrangeOrder::Given).
+# Utilisation = footprint area / (full plates x bed area + bounding box of the last plate).
+orders = 1000
+best_utilisation = 0.6159798093130361
+best_plates = 2
+mean_utilisation = 0.5744626399185457
+area_descending_utilisation = 0.6148966326903992
+area_descending_plates = 2
+items = [
+  "thingi10k-52863#0",
+  "thingi10k-94479#1",
+  "thingi10k-85799#2",
+  "thingi10k-237181#3",
+  "thingi10k-134637#4",
+  "thingi10k-96954#5",
+  "thingi10k-49333#6",
+  "thingi10k-68434#7",
+  "thingi10k-69172#8",
+  "thingi10k-66129#9",
+  "thingi10k-69171#10",
+  "thingi10k-87863#11",
+  "thingi10k-41928#12",
+  "thingi10k-42636#13",
+  "thingi10k-112855#14",
+  "thingi10k-239185#15",
+  "thingi10k-49162#16",
+  "thingi10k-82055#17",
+  "thingi10k-153966#18",
+  "thingi10k-52310#19",
+  "thingi10k-125947#20",
+  "thingi10k-204953#21",
+  "thingi10k-128911#22",
+  "thingi10k-83715#23",
+  "thingi10k-99899#24",
+  "thingi10k-1750623#25",
+  "thingi10k-94736#26",
+  "thingi10k-346288#27",
+  "thingi10k-112777#28",
+  "thingi10k-80442#29",
+  "thingi10k-1181082#30",
+  "thingi10k-124375#31",
+  "thingi10k-100029#32",
+  "thingi10k-180689#33",
+  "thingi10k-503409#34",
+  "thingi10k-36371#35",
+  "thingi10k-50272#36",
+  "thingi10k-475828#37",
+  "thingi10k-46245#38",
+  "thingi10k-135460#39",
+  "thingi10k-135456#40",
+  "thingi10k-38096#41",
+  "thingi10k-42733#42",
+  "thingi10k-472091#43",
+  "thingi10k-130443#44",
+  "thingi10k-90225#45",
+  "thingi10k-1582375#46",
+  "thingi10k-240292#47",
+  "thingi10k-47979#48",
+  "thingi10k-259180#49",
+]
