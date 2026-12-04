@@ -1,0 +1,147 @@
+{
+  "kind": "am.print_setup",
+  "version": 1,
+  "data": {
+    "active_plate": 2,
+    "machine": {
+      "default_critical_angle": 0.7853981633974483,
+      "key": "builtin:creality/ender-3-v3-ke-kcm",
+      "min_feature": 0.4,
+      "model": "Ender-3 V3 KE KCM",
+      "name": "Creality Ender-3 V3 KE - Connected KCM",
+      "process": {
+        "filament_slots": 4,
+        "first_layer_height": 0.2,
+        "kind": "fff",
+        "layer_height": 0.2,
+        "layer_height_range": [
+          0.1,
+          0.35
+        ],
+        "nozzle_diameters": [
+          0.4
+        ]
+      },
+      "slicer": "orca_slicer",
+      "source": {
+        "type": "builtin"
+      },
+      "technology": "fff",
+      "vendor": "Creality",
+      "volume": {
+        "bed": {
+          "shape": "rect",
+          "size": [
+            220.0,
+            220.0
+          ]
+        },
+        "exclude": [],
+        "height": 240.0,
+        "slicer_origin": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "name": "Test setup",
+    "next_item_id": 4,
+    "next_plate_id": 3,
+    "plates": [
+      {
+        "id": 1,
+        "items": [
+          {
+            "body": {
+              "origin": 2,
+              "slot": 0
+            },
+            "filament": 2,
+            "id": 1,
+            "placement": {
+              "rotation": [
+                0.0916432938695913,
+                0.1832865877391826,
+                0.2749298816087739,
+                0.9393727128473789
+              ],
+              "xy": [
+                110.1,
+                90.3
+              ],
+              "z": {
+                "OnPlate": {
+                  "elevation": 0.0
+                }
+              }
+            }
+          },
+          {
+            "body": {
+              "origin": 3,
+              "slot": 0
+            },
+            "filament": null,
+            "id": 2,
+            "placement": {
+              "rotation": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ],
+              "xy": [
+                30.0,
+                40.0
+              ],
+              "z": {
+                "OnPlate": {
+                  "elevation": 0.0
+                }
+              }
+            }
+          }
+        ],
+        "name": "Plate 1"
+      },
+      {
+        "id": 2,
+        "items": [
+          {
+            "body": {
+              "origin": 4,
+              "slot": 0
+            },
+            "filament": 3,
+            "id": 3,
+            "placement": {
+              "rotation": [
+                0.0916432938695913,
+                0.1832865877391826,
+                0.2749298816087739,
+                0.9393727128473789
+              ],
+              "xy": [
+                0.3333333333333333,
+                2.0
+              ],
+              "z": {
+                "OnPlate": {
+                  "elevation": 0.0
+                }
+              }
+            }
+          }
+        ],
+        "name": "Plate 2"
+      }
+    ],
+    "settings": {
+      "contact_tolerance": null,
+      "critical_angle": 0.7853981633974483,
+      "max_rays": 262144,
+      "support_cell": 0.5
+    }
+  },
+  "blobs": []
+}

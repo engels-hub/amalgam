@@ -38,7 +38,7 @@ pub const LINEAR_GUARD: f64 = 1e-9;
 /// |c| at or below this counts as a vertical wall for the ray walk (neither entry nor exit).
 const FACING_EPS: f64 = 1e-12;
 /// Faces per parallel chunk; sums are taken per chunk and then added in order.
-const CHUNK: usize = 8192;
+pub(crate) const CHUNK: usize = 8192;
 /// Offset of the centroid-fallback ray origin below its face, mm.
 const RAY_OFFSET: f64 = 1e-6;
 
@@ -227,14 +227,14 @@ pub struct OverhangShaderParams {
 
 /// Plate height of body-local points: `z = row·p + tz`, plus the unit build direction.
 #[derive(Clone, Copy)]
-struct Frame {
-    row: DVec3,
-    tz: f64,
-    d: DVec3,
+pub(crate) struct Frame {
+    pub(crate) row: DVec3,
+    pub(crate) tz: f64,
+    pub(crate) d: DVec3,
 }
 
 impl Frame {
-    fn new(t: &Transform) -> Self {
+    pub(crate) fn new(t: &Transform) -> Self {
         let m = t.matrix3;
         let row = DVec3::new(m.x_axis.z, m.y_axis.z, m.z_axis.z);
         Frame {
@@ -245,7 +245,7 @@ impl Frame {
     }
 
     #[inline]
-    fn z(&self, p: DVec3) -> f64 {
+    pub(crate) fn z(&self, p: DVec3) -> f64 {
         self.row.dot(p) + self.tz
     }
 }
@@ -283,21 +283,21 @@ fn down_angle_of(normal: DVec3, d: DVec3) -> f64 {
 
 /// Unit normal as `IndexedMesh::face_normal` computes it, from the corner indices.
 #[inline]
-fn normal_of(m: &IndexedMesh, t: &[u32; 3]) -> (DVec3, f64) {
+pub(crate) fn normal_of(m: &IndexedMesh, t: &[u32; 3]) -> (DVec3, f64) {
     let [a, b, c] = t.map(|i| m.positions[i as usize]);
     let raw = (b - a).cross(c - a);
     (raw.normalize_or_zero(), 0.5 * raw.length())
 }
 
-struct Classified {
-    class: Vec<FaceClass>,
-    psi: Vec<f64>,
-    z: Vec<f64>,
-    z_min: f64,
-    z_max: f64,
+pub(crate) struct Classified {
+    pub(crate) class: Vec<FaceClass>,
+    pub(crate) psi: Vec<f64>,
+    pub(crate) z: Vec<f64>,
+    pub(crate) z_min: f64,
+    pub(crate) z_max: f64,
 }
 
-fn min_max(z: &[f64]) -> (f64, f64) {
+pub(crate) fn min_max(z: &[f64]) -> (f64, f64) {
     let fold = |c: &[f64]| {
         c.iter()
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
@@ -509,12 +509,12 @@ pub fn analyze_overhang(
 
 /// Per-face sums: areas and the volume moments (about the first vertex).
 #[derive(Clone, Copy, Default)]
-struct Sums {
-    overhang_area: f64,
-    overhang_projected: f64,
-    contact_area: f64,
-    vol6: f64,
-    moment: DVec3,
+pub(crate) struct Sums {
+    pub(crate) overhang_area: f64,
+    pub(crate) overhang_projected: f64,
+    pub(crate) contact_area: f64,
+    pub(crate) vol6: f64,
+    pub(crate) moment: DVec3,
 }
 
 impl Sums {
@@ -528,7 +528,7 @@ impl Sums {
     }
 
     /// Volume centroid, body-local (meaningful for closed meshes with `vol6 > 0`).
-    fn centroid(&self, m: &IndexedMesh) -> DVec3 {
+    pub(crate) fn centroid(&self, m: &IndexedMesh) -> DVec3 {
         let o = m.positions.first().copied().unwrap_or(DVec3::ZERO);
         if self.vol6 > 0.0 {
             o + self.moment / (4.0 * self.vol6)
@@ -538,7 +538,7 @@ impl Sums {
     }
 }
 
-fn face_sums(
+pub(crate) fn face_sums(
     m: &IndexedMesh,
     class: &[FaceClass],
     d: DVec3,
@@ -578,7 +578,7 @@ fn face_sums(
 /// Closed and consistently oriented: every directed edge is unique and has its opposite.
 /// Counting sort of the 3·F edges by lower vertex, then a per-vertex check.
 /// (Non-manifold vertices are not checked; they do not affect the column walk.)
-fn closed_oriented(m: &IndexedMesh) -> bool {
+pub(crate) fn closed_oriented(m: &IndexedMesh) -> bool {
     if m.tris.is_empty() || m.positions.len() >= 1 << 31 || 3 * m.tris.len() >= u32::MAX as usize {
         return !m.tris.is_empty() && closed_oriented_wide(m);
     }
@@ -744,7 +744,7 @@ fn islands(m: &IndexedMesh, z: &[f64], z_min: f64, tol: f64) -> Vec<VertexId> {
 }
 
 /// Stability of the centroid's plate xy over the hull of the contact points.
-fn stability(centroid: DVec2, pts: Vec<DVec2>) -> (Option<bool>, Option<f64>) {
+pub(crate) fn stability(centroid: DVec2, pts: Vec<DVec2>) -> (Option<bool>, Option<f64>) {
     let hull = monotone_chain(pts);
     match hull.len() {
         0 => (None, None),
@@ -816,17 +816,29 @@ fn facing(m: &IndexedMesh, f: FaceId, d: DVec3) -> f64 {
 /// Up-facing (exit) plate heights of one column's hits, ascending. Coincident hits are
 /// grouped; a group with both entry and exit faces (a grazing ray) is skipped, and exits at
 /// or below the plate are ignored.
-fn column_exits(hits: &[RayHit], z0: f64, m: &IndexedMesh, d: DVec3, out: &mut Vec<f64>) {
+/// With `faces`, the first exit face of each recorded group is pushed there too.
+fn column_exits(
+    hits: &[RayHit],
+    z0: f64,
+    m: &IndexedMesh,
+    d: DVec3,
+    out: &mut Vec<f64>,
+    mut faces: Option<&mut Vec<u32>>,
+) {
     let mut i = 0;
     while i < hits.len() {
         let t0 = hits[i].t;
         let (mut entry, mut exit) = (false, false);
+        let mut exit_face = 0;
         let mut j = i;
         while j < hits.len() && hits[j].t - t0 <= LINEAR_GUARD {
             let c = facing(m, hits[j].face, d);
             if c > FACING_EPS {
                 entry = true;
             } else if c < -FACING_EPS {
+                if !exit {
+                    exit_face = hits[j].face.0;
+                }
                 exit = true;
             }
             j += 1;
@@ -834,6 +846,9 @@ fn column_exits(hits: &[RayHit], z0: f64, m: &IndexedMesh, d: DVec3, out: &mut V
         let z = z0 + t0;
         if exit && !entry && z > LINEAR_GUARD {
             out.push(z);
+            if let Some(f) = faces.as_deref_mut() {
+                f.push(exit_face);
+            }
         }
         i = j;
     }
@@ -887,6 +902,21 @@ fn support_columns(
     so: &SupportOpts,
     ctx: &JobCtx,
 ) -> Result<SupportEstimate, AmError> {
+    Ok(support_columns_ext(s, t, fr, cl, so, None, ctx)?.0)
+}
+
+/// [`support_columns`] that also returns the projected area of support standing on faces
+/// flagged in `cosmetic` (indexed by face; AM-04). Without `cosmetic` that area is 0 and the
+/// estimate is the same as [`support_columns`]'s.
+pub(crate) fn support_columns_ext(
+    s: &MeshSpatial,
+    t: &Transform,
+    fr: &Frame,
+    cl: &Classified,
+    so: &SupportOpts,
+    cosmetic: Option<&[bool]>,
+    ctx: &JobCtx,
+) -> Result<(SupportEstimate, f64), AmError> {
     let m: &IndexedMesh = s.mesh();
     let (lo, hi) = xy_bounds(m, t);
     let (cell, nx, ny) = grid(hi - lo, so.cell, so.max_rays);
@@ -896,12 +926,13 @@ fn support_columns(
     let t_max = cl.z_max - z0 + 1.0;
 
     // Exit heights per cell (CSR, row-major).
-    let rows: Vec<(Vec<u32>, Vec<f64>)> = (0..ny)
+    type Row = (Vec<u32>, Vec<f64>, Vec<u32>);
+    let rows: Vec<Row> = (0..ny)
         .into_par_iter()
         .map(|j| {
             ctx.checkpoint()?;
             let mut hits = Vec::new();
-            let (mut counts, mut zs) = (Vec::with_capacity(nx), Vec::new());
+            let (mut counts, mut zs, mut fs) = (Vec::with_capacity(nx), Vec::new(), Vec::new());
             let y = lo.y + (j as f64 + 0.5) * cell;
             for i in 0..nx {
                 let x = lo.x + (i as f64 + 0.5) * cell;
@@ -909,21 +940,24 @@ fn support_columns(
                 hits.clear();
                 s.ray_cast_all(&Ray3 { origin, dir }, t_max, &mut hits);
                 let before = zs.len();
-                column_exits(&hits, z0, m, fr.d, &mut zs);
+                let faces = cosmetic.is_some().then_some(&mut fs);
+                column_exits(&hits, z0, m, fr.d, &mut zs, faces);
                 counts.push(u32::try_from(zs.len() - before).unwrap_or(u32::MAX));
             }
-            Ok((counts, zs))
+            Ok((counts, zs, fs))
         })
         .collect::<Result<_, amg_core::Cancelled>>()?;
     let mut offs = Vec::with_capacity(nx * ny + 1);
     offs.push(0usize);
     let mut exits = Vec::new();
-    for (counts, zs) in rows {
+    let mut exit_faces = Vec::new();
+    for (counts, zs, fs) in rows {
         for c in counts {
             let last = offs[offs.len() - 1];
             offs.push(last + c as usize);
         }
         exits.extend_from_slice(&zs);
+        exit_faces.extend_from_slice(&fs);
     }
     ctx.progress(0.7);
 
@@ -931,11 +965,11 @@ fn support_columns(
         .into_par_iter()
         .filter(|&f| cl.class[f as usize] == FaceClass::Overhang)
         .collect();
-    let parts: Vec<(f64, f64, Vec<u32>)> = faces
+    let parts: Vec<(f64, f64, f64, Vec<u32>)> = faces
         .par_chunks(1024)
         .map(|chunk| {
             ctx.checkpoint()?;
-            let (mut vol, mut part, mut cells) = (0.0, 0.0, Vec::new());
+            let (mut vol, mut part, mut cos_area, mut cells) = (0.0, 0.0, 0.0, Vec::new());
             let (mut buf_a, mut buf_b) = (Vec::with_capacity(8), Vec::with_capacity(8));
             for &f in chunk {
                 let p = m.tris[f as usize].map(|i| t.transform_point3(m.positions[i as usize]));
@@ -975,44 +1009,54 @@ fn support_columns(
                         }
                         let zf = a * cen.x + b * cen.y + c;
                         let k = j * nx + i;
-                        let base = exits[offs[k]..offs[k + 1]]
-                            .iter()
-                            .rev()
-                            .find(|&&z| z < zf - LINEAR_GUARD)
-                            .copied();
+                        let column = &exits[offs[k]..offs[k + 1]];
+                        let at = column.iter().rposition(|&z| z < zf - LINEAR_GUARD);
+                        let base = at.map(|a| column[a]);
                         let gap = zf - base.unwrap_or(0.0);
                         if gap > 0.0 {
                             vol += area * gap;
                             if base.is_some() {
                                 part += area * gap;
                             }
+                            if let (Some(cos), Some(a)) = (cosmetic, at)
+                                && cos
+                                    .get(exit_faces[offs[k] + a] as usize)
+                                    .copied()
+                                    .unwrap_or(false)
+                            {
+                                cos_area += area;
+                            }
                             cells.push(k as u32);
                         }
                     }
                 }
             }
-            Ok((vol, part, cells))
+            Ok((vol, part, cos_area, cells))
         })
         .collect::<Result<_, amg_core::Cancelled>>()?;
-    let (mut vol, mut part) = (0.0, 0.0);
+    let (mut vol, mut part, mut cos_area) = (0.0, 0.0, 0.0);
     let mut counted = vec![false; nx * ny];
-    for (v, p, cells) in parts {
+    for (v, p, c, cells) in parts {
         vol += v;
         part += p;
+        cos_area += c;
         for k in cells {
             counted[k as usize] = true;
         }
     }
     let n_cells = counted.iter().filter(|&&b| b).count();
-    Ok(SupportEstimate {
-        volume: vol,
-        on_plate_volume: vol - part,
-        on_part_volume: part,
-        footprint_area: n_cells as f64 * cell * cell,
-        cell,
-        rays: u32::try_from(nx * ny).unwrap_or(u32::MAX),
-        method: SupportMethod::Columns,
-    })
+    Ok((
+        SupportEstimate {
+            volume: vol,
+            on_plate_volume: vol - part,
+            on_part_volume: part,
+            footprint_area: n_cells as f64 * cell * cell,
+            cell,
+            rays: u32::try_from(nx * ny).unwrap_or(u32::MAX),
+            method: SupportMethod::Columns,
+        },
+        cos_area,
+    ))
 }
 
 /// Subdivisions per edge of a face of `area` at cell `s` (faces larger than `4 s²` are
@@ -1032,6 +1076,19 @@ fn support_centroids(
     so: &SupportOpts,
     ctx: &JobCtx,
 ) -> Result<SupportEstimate, AmError> {
+    Ok(support_centroids_ext(s, fr, cl, so, None, ctx)?.0)
+}
+
+/// [`support_centroids`] that also returns the projected area of support samples landing on
+/// faces flagged in `cosmetic` (AM-04).
+pub(crate) fn support_centroids_ext(
+    s: &MeshSpatial,
+    fr: &Frame,
+    cl: &Classified,
+    so: &SupportOpts,
+    cosmetic: Option<&[bool]>,
+    ctx: &JobCtx,
+) -> Result<(SupportEstimate, f64), AmError> {
     let m: &IndexedMesh = s.mesh();
     let faces: Vec<(usize, f64)> = cl
         .class
@@ -1054,11 +1111,12 @@ fn support_centroids(
         cell *= 1.25;
     }
     let down = Dir3::new_unchecked(-fr.d);
-    let parts: Vec<(f64, f64, f64, u64)> = faces
+    let parts: Vec<(f64, f64, f64, u64, f64)> = faces
         .par_chunks(1024)
         .map(|chunk| {
             ctx.checkpoint()?;
             let (mut vol, mut part, mut foot, mut rays) = (0.0, 0.0, 0.0, 0u64);
+            let mut cos_area = 0.0;
             for &(f, area) in chunk {
                 let tri = m.tris[f];
                 let [a, b, c] = tri.map(|i| m.positions[i as usize]);
@@ -1076,6 +1134,12 @@ fn support_centroids(
                             let g = (h.t + RAY_OFFSET) * w;
                             vol += g;
                             part += g;
+                            if cosmetic
+                                .and_then(|c| c.get(h.face.0 as usize).copied())
+                                .unwrap_or(false)
+                            {
+                                cos_area += w;
+                            }
                         }
                         None => vol += fr.z(p).max(0.0) * w,
                     }
@@ -1090,25 +1154,30 @@ fn support_centroids(
                     }
                 }
             }
-            Ok((vol, part, foot, rays))
+            Ok((vol, part, foot, rays, cos_area))
         })
         .collect::<Result<_, amg_core::Cancelled>>()?;
     let (mut vol, mut part, mut foot, mut rays) = (0.0, 0.0, 0.0, 0u64);
-    for (v, p, f, r) in parts {
+    let mut cos_area = 0.0;
+    for (v, p, f, r, c) in parts {
         vol += v;
         part += p;
         foot += f;
         rays += r;
+        cos_area += c;
     }
-    Ok(SupportEstimate {
-        volume: vol,
-        on_plate_volume: vol - part,
-        on_part_volume: part,
-        footprint_area: foot,
-        cell,
-        rays: u32::try_from(rays).unwrap_or(u32::MAX),
-        method: SupportMethod::FaceCentroids,
-    })
+    Ok((
+        SupportEstimate {
+            volume: vol,
+            on_plate_volume: vol - part,
+            on_part_volume: part,
+            footprint_area: foot,
+            cell,
+            rays: u32::try_from(rays).unwrap_or(u32::MAX),
+            method: SupportMethod::FaceCentroids,
+        },
+        cos_area,
+    ))
 }
 
 #[cfg(test)]

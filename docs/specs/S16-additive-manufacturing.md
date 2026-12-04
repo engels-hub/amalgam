@@ -155,7 +155,8 @@ Conventions, the math and the prior-art comparison are in the design note
 ### Print setup (AM-01)
 ```
 PrintSetup { name, machine: Machine (snapshot), settings: AnalysisSettings,
-             plates: [Plate { id, name, items: [PlateItem { id, body: BodyId, placement, filament }] }],
+             plates: [Plate { id, name, items: [PlateItem { id, body: BodyId, placement, filament,
+                                                           cosmetic: [MeshEntityRef] /* v2 */ }] }],
              active_plate, next_item_id }
 ```
 A design can hold several setups (`ExtKey { kind: "am.print_setup", id }`). `PlateId` and
@@ -611,16 +612,23 @@ pub fn resin_orientation_terms(s: &MeshSpatial, rotation: DQuat, elevation: f64,
 
 // ───────────────────────── amg_am::orient (AM-04, AM-13) ─────────────────────────
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct OrientWeights { pub support_volume: f64, pub overhang_area: f64, pub height: f64, pub contact: f64, pub cosmetic: f64, pub staircase: f64 }
+pub struct OrientWeights { pub support_volume: f64, pub overhang_area: f64, pub height: f64, pub contact: f64, pub cosmetic: f64, pub staircase: f64,
+                           #[serde(default)] pub peel: f64, #[serde(default)] pub suction: f64, #[serde(default)] pub trapped: f64 } // AM-04: AM-15 resin terms
 #[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum OrientPreset { MinSupport, MinHeight, SurfaceQuality, Resin }
-impl OrientPreset { pub fn weights(self) -> OrientWeights; }
+impl OrientPreset {
+    pub const ALL: [OrientPreset; 4];
+    pub fn weights(self) -> OrientWeights;
+    pub fn label(self) -> &'static str;                     // "Minimise supports", …
+    pub fn description(self) -> &'static str;
+    pub fn default_for(m: &Machine) -> OrientPreset;        // Resin on resin machines, else MinSupport
+}
 
 #[derive(Clone, Debug)]
 pub struct OrientOpts {
     pub weights: OrientWeights,
     pub analysis: OverhangOpts,              // support: Some(..) required
-    pub sphere_samples: u32,                 // 1024
+    pub sphere_samples: u32,                 // 1024 (4096 "thorough")
     pub hull_poses: bool,                    // true for on-plate technologies
     pub normal_clusters: u32,                // 10
     pub refine_top_k: u32,                   // 8
@@ -629,15 +637,52 @@ pub struct OrientOpts {
     pub cosmetic_faces: Vec<FaceId>,
     pub volume: Option<BuildVolume>,         // fit guard
     pub elevated: bool,                      // resin: no stable-pose restriction
-    pub backend: ComputeBackend,             // Cpu until AM-13
+    pub backend: ComputeBackend,             // Cpu until AM-13 (Gpu → InvalidOption)
+    pub elevation: f64,                      // AM-04: lowest point above the plate (resin supports)
+    pub resin: Option<ResinOpts>,            // AM-04: options of the peel/suction/trapped terms
 }
-#[derive(Clone, Debug, PartialEq)]
-pub struct OrientTerms { pub support: f64, pub overhang: f64, pub height: f64, pub contact: f64, pub cosmetic: f64, pub staircase: f64, pub guards: f64 }
+impl OrientOpts {
+    pub fn new(preset: OrientPreset, analysis: OverhangOpts) -> Self;
+    /// On-plate → hull poses; resin → elevated at the default elevation, `resin` set for the Resin preset; volume = Some.
+    pub fn for_machine(m: &Machine, settings: &AnalysisSettings, preset: OrientPreset) -> Self;
+    pub fn thorough(self) -> Self;                          // 4096 sphere samples
+}
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct OrientTerms { pub support: f64, pub overhang: f64, pub height: f64, pub contact: f64, pub cosmetic: f64, pub staircase: f64, pub guards: f64,
+                         pub peel: f64, pub suction: f64, pub trapped: f64 }
+impl OrientTerms {
+    pub fn weighted(&self, w: &OrientWeights) -> f64;       // the score
+    pub fn breakdown(&self, w: &OrientWeights) -> Vec<(&'static str, f64)>; // weighted parts for the UI
+}
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CandidateSource { Axis, StablePose, NormalCluster, Sphere, Refined, Given }
 #[derive(Clone, Debug)]
-pub struct OrientResult { pub rotation: DQuat, pub score: f64, pub terms: OrientTerms, pub metrics: OverhangMetrics }
+pub struct OrientResult { pub rotation: DQuat, pub score: f64, pub terms: OrientTerms, pub metrics: OverhangMetrics,
+                          pub build_dir: DVec3 /* body-local, up */, pub source: CandidateSource }
 /// Results sorted by score (best first), distinct by ≥ 2°. Deterministic.
 pub fn optimize_orientation(s: &MeshSpatial, opts: &OrientOpts, gpu: Option<&Gpu>, ctx: &JobCtx) -> Result<Vec<OrientResult>, AmError>;
+/// Scores `rotation` as given (bit-identical AM-02 metrics to `analyze_overhang` at the same placement).
 pub fn score_orientation(s: &MeshSpatial, rotation: DQuat, opts: &OrientOpts, ctx: &JobCtx) -> Result<OrientResult, AmError>;
+// helpers (AM-04)
+pub fn rotation_for(d_local: DVec3) -> DQuat;               // shortest arc d → +Z
+pub fn rotation_keeping_yaw(current: DQuat, d_local: DVec3) -> DQuat; // UI apply: shortest turn from `current`
+pub fn build_dir_of(rotation: DQuat) -> DVec3;              // R⁻¹·Z
+pub fn axis_directions() -> [DVec3; 6];
+pub fn resin_search_opts(o: &ResinOpts) -> ResinOpts;       // 4× layer and cell during the search
+pub mod sphere { pub fn fibonacci_sphere(n: u32) -> Vec<DVec3>; }
+/// Mesh data prepared once for many directions (tests, benches, brute-force references).
+pub struct OrientScorer<'a>;
+impl<'a> OrientScorer<'a> {
+    pub fn new(s: &'a MeshSpatial, opts: &OrientOpts, ctx: &JobCtx) -> Result<Self, AmError>;
+    pub fn closed(&self) -> bool; pub fn reference_volume(&self) -> f64; pub fn reference_contact_area(&self) -> f64;
+    pub fn stable_pose_dirs(&self, max: usize) -> Vec<DVec3>;
+    pub fn placement(&self, rotation: DQuat) -> Placement;
+    pub fn score_dir(&self, d: DVec3, ctx: &JobCtx) -> Result<(f64, OrientTerms), AmError>;           // full resolution, no resin terms
+    pub fn score_dir_bounded(&self, d: DVec3, bound: f64, ctx: &JobCtx) -> Result<(f64, bool), AmError>; // false: ≥ bound, support pass skipped
+}
+pub const GUARD_PENALTY: f64 = 100.0; pub const MIN_CONTACT_AREA: f64 = 1.0; pub const STAIR_RANGE: (f64, f64) = (0.02, 0.999);
+pub const SCREEN_RAYS: u32 = 4096; pub const MAX_HULL_POSES: usize = 64; pub const RESIN_COVERAGE: u32 = 64;
+pub const SEED_SEPARATION: f64 /* 10° */; pub const RESULT_SEPARATION: f64 /* 2° */; pub const REFINE_START_STEP: f64 /* 4° */;
 
 // ───────────────────────── amg_am::handoff (AM-06) ─────────────────────────
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -692,7 +737,7 @@ use amg_doc::{BodyId, Command, Design, Evaluated, ExtKey, ExtRecord, ExtRegistra
 use amg_am::{machine::Machine, place::Placement, overhang::AnalysisSettings};
 
 pub const PRINT_SETUP_KIND: &str = "am.print_setup";
-pub const PRINT_SETUP_VERSION: u32 = 1;                     // 2 after AM-04 (cosmetic groups)
+pub const PRINT_SETUP_VERSION: u32 = 2;                     // 2 since AM-04 (cosmetic groups)
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct PlateId(pub u32);
@@ -700,7 +745,11 @@ pub struct PlateId(pub u32);
 pub struct ItemId(pub u32);
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct PlateItem { pub id: ItemId, pub body: BodyId, pub placement: Placement, pub filament: Option<u8> }
+pub struct PlateItem { pub id: ItemId, pub body: BodyId, pub placement: Placement, pub filament: Option<u8>,
+                       #[serde(default)] pub cosmetic: Vec<amg_features::mesh::MeshEntityRef> /* v2, AM-04 */ }
+/// AM-04: the faces of the item's cosmetic groups (by group id, else fingerprint) and how many references only resolved by fingerprint / not at all.
+pub fn resolve_cosmetic(item: &PlateItem, mesh: &IndexedMesh) -> CosmeticFaces;
+pub struct CosmeticFaces { pub faces: Vec<FaceId>, pub by_fingerprint: usize, pub unresolved: usize }
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Plate { pub id: PlateId, pub name: String, pub items: Vec<PlateItem> }
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -745,7 +794,7 @@ pub enum AmFeatureError {
     #[error(transparent)] Am(#[from] amg_am::AmError),
 }
 inventory::submit! { ExtRegistration { kind: PRINT_SETUP_KIND, version: PRINT_SETUP_VERSION, migrate: migrate_print_setup } }
-fn migrate_print_setup(from: u32, v: serde_json::Value) -> Result<serde_json::Value, MigrationError>;
+pub fn migrate_print_setup(from: u32, v: serde_json::Value) -> Result<serde_json::Value, MigrationError>; // v1→v2: items gain `cosmetic: []`
 ```
 
 `amg-ui::am` exposes no API to other crates. It registers commands `am.new_setup`,
@@ -804,7 +853,7 @@ Testing).
 | AM-11 | `amg-ui::am` workspace (Phase 1): Manufacture workspace, setup browser, machine picker (library + user dir), add/remove bodies, plate scene with build-volume helper geometry, Place-on-plate face pick, Drop, Move/Rotate numeric dialog, Centre, out-of-volume tint + message, settings dialog (slicer path, hand-off dir), Send to Slicer / Export 3MF buttons | AM-01, AM-03, AM-06, UI-02, UI-03, UI-04, UI-10, RND-03, RND-07 | P0 | Done (Done-when 5 Orca GUI check pending owner) | 1. Every command listed under Interfaces is reachable from the toolbar and S-key search, and each edit is one undo entry. 2. Picking a face of an imported STL puts it on the plate. 3. An item moved out of the volume turns red with a size message. 4. No frame > 16 ms in the tracing profile while placing a 1 M-tri body. 5. A manual Phase 1 script (open STL → new setup on Ender-3 V3 KE KCM → place face down → Send to Slicer) passes on 3 corpus models. |
 | AM-12 | `amg-ui::am` overhang overlay + metrics panel: RND-08 overhang mode driven by `shader_params`, coarse/fine CPU analysis jobs with cancel-and-supersede, per-face class buffer after the fine job, island markers, per-item/plate metrics, α/contact settings in the setup | AM-02, AM-11, RND-08 | P0 | Done (GUI screenshot check pending owner) | 1. Rotating a 1 M-tri item (numeric dialog with live preview) keeps the overlay in sync every frame. Coarse metrics update ≥ 10 Hz, fine metrics arrive < 500 ms after release, and no frame > 16 ms. 2. The overlay and the CPU class buffer agree on ≥ 99.9 % of faces of the test set (headless comparison once RND-09 exists; until then a screenshot in the PR). 3. With the overlay on, a 5 M-tri mesh orbits at ≥ 60 fps (vision budget, S10 bench). 4. Changing α updates colours immediately and metrics within 500 ms. |
 | AM-10 | Profile import: `SlicerDataDirs::discover`, Orca JSON with `inherits` chain (user/system/install roots), Chitubox `.cfgx`, PrusaSlicer INI; `orca_process_critical_angle`; "save as user profile" in the AM-11 machine picker | AM-01, AM-11 | P1 | Done | 1. Fixture copies of the Orca system + user KE/KCM presets (committed under `testdata/am/profiles/`, values only, no personal G-code) resolve to 220 × 220 × 240 (user override) and 4 filament slots. 2. Abstract presets (`instantiation: false`) are not listed; a cycle and a missing parent each give an `Inherits` warning. 3. The Chitubox fixture gives the Mars 3 Pro values (143.43 × 89.60 × 175, 4098 × 2560). 4. A Prusa INI fixture parses `bed_shape`/`max_print_height`. 5. On the owner's machine `discover()` finds all three dirs (manual, PR). |
-| AM-04 | Orientation optimisation, CPU reference: stable hull poses, normal clusters, Fibonacci candidates, pattern-search refine, score terms + presets, fit guard, cosmetic face groups (setup record v2 + migration), Auto-Orient dialog in `amg-ui::am` showing the top 5 | AM-02, AM-12, MESH-16 | P1 | Todo | On the test set (≥ 25 models: synthetic brackets/bridges/mushrooms/T/L/overhang ladders + corpus models): 1. The chosen score is ≤ the best of the 6 axis-aligned orientations ("manual" baseline) on 100 % of models and ≥ 10 % lower on ≥ 40 %. 2. Within 2 % of a brute-force 16 384-direction optimum on ≥ 90 %. 3. Deterministic (same output across runs and thread counts). 4. 100 k tris < 2 s, 1 M tris < 20 s (CPU, Min-support preset). 5. v1 setup records migrate to v2 on load. |
+| AM-04 | Orientation optimisation, CPU reference: stable hull poses, normal clusters, Fibonacci candidates, pattern-search refine, score terms + presets, fit guard, cosmetic face groups (setup record v2 + migration), Auto-Orient dialog in `amg-ui::am` showing the top 5 | AM-02, AM-12, MESH-16 | P1 | Review | On the test set (≥ 25 models: synthetic brackets/bridges/mushrooms/T/L/overhang ladders + corpus models): 1. The chosen score is ≤ the best of the 6 axis-aligned orientations ("manual" baseline) on 100 % of models and ≥ 10 % lower on ≥ 40 %. 2. Within 2 % of a brute-force 16 384-direction optimum on ≥ 90 %. 3. Deterministic (same output across runs and thread counts). 4. 100 k tris < 2 s, 1 M tris < 20 s (CPU, Min-support preset). 5. v1 setup records migrate to v2 on load. |
 | AM-13 | Orientation GPU scoring: per-direction classification dispatch, A-buffer support-volume pass, CMP-01 reductions; `ComputeBackend::Gpu/Auto` | AM-04, CMP-01, FND-09 | P1 | Todo | GPU support volume within 1 % of CPU at equal cell size on the test set, and the same best orientation on ≥ 95 % (ties within 0.5 % excepted). 1 M tris, 1 024 candidates + refine < 5 s on the RTX 5060 Ti. CPU fallback is used when there is no adapter (WARP test in CI). |
 | AM-05 | Arrange (2D): convex-hull footprints + spacing, convex NFP bottom-left-fill with 15° yaw steps, overflow to new plates, "Arrange" command | AM-03, AM-11 | P1 | Todo | 1. 50 random corpus items on the KE bed: no overlaps (SAT, spacing ≥ requested − 1e-6), all inside the volume, and plate utilisation within 15 % of an offline best-of-1000-random-orders reference. 2. Deterministic. 3. 100 items < 2 s. |
 | AM-07 | Printability FFF/general: thin walls (MESH-11 vs nozzle/min feature), small features, layer islands and max bridge from a sliced preview (`section` per layer), report + overlay | AM-02, MESH-11, MESH-09 | P1 | Done | Synthetic cases: a 0.6 mm wall on a 0.4 mm nozzle profile (k = 2) is flagged and a 1 mm wall is not; a floating island at 10 mm is reported at the right layer ± 1; a 30 mm bridge measures 30 ± layer width. A 1 M-tri model at 0.2 mm layers < 10 s as a cancellable job. |
@@ -1559,6 +1608,95 @@ Status `Review`. Every Done-when item has a test, with the measured numbers belo
 - **Leftovers (no new WPs):** wiring the terms into the Resin preset (AM-04); a "drill the
   suggested hole" action (needs a mesh boolean, S07); the owner's screenshot check.
 
+### 2026-12-04 - AM-04 orientation optimisation, CPU reference (amg-am::orient, amg-ui::am)
+Status `Review` (new UI). Every Done-when item has a test; evidence with all tables in
+`D:/coding/amalgam-handoff/AM-04.md`. Method: note §5.
+- **Landed:** `crates/amg-am/src/orient/` (`mod.rs` search, `eval.rs` scorer, `hull.rs`,
+  `sphere.rs`), `amg-features::am` record v2 (`PlateItem::cosmetic`, `resolve_cosmetic`, the
+  v1→v2 migration) and the Auto-Orient dialog (`amg-ui::am::orient`, command
+  `am.auto_orient` enabled). Bench `crates/amg-am/benches/orient.rs`.
+- **Search** (deterministic: ordered parallel collects, chunked sums, ties by candidate index,
+  no RNG):
+  1. Candidates in a fixed order: the 6 axis directions; ≤ 64 stable hull poses (quickhull,
+     coplanar facets merged within 0.5°, a facet is stable when the centroid projects inside
+     it); 10 normal clusters (area-weighted, icosphere level 4); the Fibonacci sphere (1 024,
+     4 096 thorough).
+  2. Screening at 2× the support cell (≤ 4 096 rays). Sphere samples run branch-and-bound
+     against the 2k-th best fixed candidate: once the cheap terms reach the bound, the support
+     pass is skipped.
+  3. Pattern search (4 directions in the tangent plane, 4° → 0.25°, strict improvement) on the
+     best 8 seeds ≥ 10° apart, at full resolution. It runs when the item is elevated or has no
+     stable pose; on-plate items with stable poses already sit on exact optima (flat on a
+     facet).
+  4. Final full-resolution rescoring of the refined results, the best 2k screened candidates and
+     the 6 axis directions. The result is therefore never worse than the best axis
+     orientation, by construction. Results are distinct by 2°, best 5.
+- **Score:** note §5.3 terms on precomputed face normals and areas. Support uses the AM-02
+  column estimate (`support_columns_ext`, the same code as `analyze_overhang`). Cosmetic is
+  overhang area on cosmetic faces plus support landing on them, divided by the cosmetic area.
+  Stair-stepping is Σ A·|n·d| over 0.02 < |n·d| < 0.999, divided by the total area. Guards add
+  +100 each: contact < 1 mm² (on-plate), **tips over** (on-plate, added: a pose that falls
+  over is not a usable orientation), and does not fit the build volume in any yaw.
+  `score_orientation` reproduces `analyze_overhang` metrics bit for bit.
+- **Fit guard approximations:** height (+ elevation) against the volume; footprint as the hull
+  of the projected vertices, tried at every hull-edge yaw plus a 1° sweep on rectangular beds,
+  the enclosing radius on circular beds, the bounding rectangle of polygon beds. Keep-out areas
+  are ignored (AM-05 places around them).
+- **Resin preset:** the AM-15 terms (`resin_orientation_terms`, weights 0.5 / 2 / 1) are too
+  expensive for every candidate (≈ 80 ms each at the given resolution on a small cup). They are
+  scored at `resin_search_opts` (4× layer and cell, ≈ 6× cheaper, same terms within 0.1 % on the
+  cup) on a diverse pool: the best 2k screened candidates ≥ 10° apart, 64 Fibonacci directions
+  scored without a bound, and the axes. Seeds and refinement use the full score; the final
+  ranking rescoring uses the given resin options. Without the pool the search never reached the
+  sideways cup (the screened ranking ignores cups).
+- **Test set** (`crates/amg-am/tests/orient.rs`, 48 models): 19 synthetic shapes (L and gusset
+  brackets, T, shelf, bridge, mushroom, overhang ladder, arch, hook, leaning arm, wedge, frame,
+  stairs, cup, cone, sphere, cylinder, tetrahedron, octahedron), each also in a seeded random
+  rotation (an imported STL rarely arrives in its best pose), plus 10 closed corpus models
+  (≤ 20 000 faces, scaled to ≤ 120 mm; parts under 20 mm, e.g. files in inches, scaled to
+  40 mm). The brute force scores `fibonacci_sphere(16 384)` with the same scorer, bounded at
+  best/1.02, so a direction is computed exactly whenever it could beat ours by more than 2 %.
+- **Measured** (test profile):
+
+  | Preset, machine | ≤ best axis | ≥ 10 % lower | within 2 % of brute force |
+  |---|---|---|---|
+  | Min supports, FFF (KCM) | 48/48 | 25/48 (52 %) | 47/48 (98 %) |
+  | Min supports, elevated (Mars 3 Pro) | 48/48 | 24/48 (50 %) | 48/48 (100 %) |
+  | Surface quality, FFF (KCM) | 48/48 | 24/48 (50 %) | 47/48 (98 %) |
+
+  On the as-built models alone (CAD parts are mostly already axis-optimal), ≥ 10 % lower holds
+  on 5–6 of 29; the rotated copies carry criterion 1b. The miss in both FFF rows is
+  thingi10k-129924: the optimum is 1.7° off a stable pose (2.2 % / 7.9 % worse), and on-plate
+  items are not refined off their poses.
+  Determinism: 5 models, Min supports FFF and (on 2 models) Resin, rayon pools of 1, 4, 16 and
+  16 threads, bitwise-identical results. Timing (benchmark sphere, Min supports FFF, index
+  built beforehand): test profile 100 820 tris **1.25 s**, 1 003 520 tris **12.1 s**; release
+  bench (median) **1.07 s** and **11.06 s**; the Resin preset at 100 k **5.66 s** (no budget).
+- **UI:** the dialog runs the search and scores the current orientation in one `amg-jobs` job
+  (index build, progress bar with the stage message and percentage, *Stop*, OK reads
+  "Computing…" while it runs). It ranks 5 results with the score, the change against the
+  current orientation, the candidate source, a bar per weighted term and the AM-02 metrics, and
+  previews the chosen one through `AmLayer::preview`. OK applies the chosen result
+  (`rotation_keeping_yaw`: the shortest turn from the current rotation, position and elevation
+  kept) and the cosmetic groups as one `SetExt` "Auto-Orient". Cosmetic faces are marked from
+  the selection (faces or face groups of the item's body). Kittests in
+  `crates/amg-ui/tests/am_orient.rs`.
+- **Deviations / choices:**
+  1. Added guard: tipping over (on-plate, the AM-02 stability check), so that a pose that would
+     fall over cannot win on low support.
+  2. The axis directions are candidates and are always rescored at full resolution, which makes
+     Done-when 1a hold by construction.
+  3. Additive API beyond the Interfaces sketch: `OrientWeights::{peel, suction, trapped}`,
+     `OrientOpts::{elevation, resin}`, `OrientTerms::{peel, suction, trapped}`,
+     `OrientResult::{build_dir, source}`, `OrientScorer`, `CandidateSource`, the rotation helpers
+     and `resin_search_opts`.
+  4. The dialog works on one item (like Move/Rotate). Applying keeps the yaw that is not involved
+     in the turn; the fit guard only proves that *some* yaw fits, so after apply the plate's
+     fit check can still flag the item until it is turned or arranged (AM-05).
+- **Leftovers (no new WPs):** multi-item Auto-Orient (orient all selected items in one job);
+  refining on-plate items off their stable poses (the thingi10k-129924 case); the owner's
+  screenshot check of the dialog.
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -1649,3 +1787,16 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   `AmLayer::resin_shown`.
 - For AM-04 (lane G): the Resin preset adds `RESIN_PRESET_WEIGHTS · resin_orientation_terms`
   to its score (note §5.3).
+
+### 2026-12-04 - AM-04 orientation (amg-am, amg-features::am, amg-ui::am)
+- Additive in `amg-am`: module `orient` (see Interfaces). Inside the crate, `overhang` makes
+  some helpers `pub(crate)` and gains `support_columns_ext` / `support_centroids_ext`
+  (support landing on cosmetic faces); `support_columns` / `support_centroids` and the AM-02
+  results are unchanged. New bench `orient`. No new dependency.
+- `amg-features::am` (lane G): record **v2**. `PRINT_SETUP_VERSION = 2`,
+  `PlateItem::cosmetic` (`#[serde(default)]`), `migrate_print_setup` 1 → 2, `resolve_cosmetic`
+  and `CosmeticFaces`. Committed v1 fixture `crates/amg-features/tests/am_fixtures/print_setup_v1.json`.
+- `amg-ui::am` (lane G): module `orient` (`AutoOrientDialog`, `OrientOutcome`, label
+  constants). The `am.auto_orient` command is enabled when the setup has items. It is still
+  not pinned on the toolbar, so the toolbar layout is unchanged. No `amg-ui` framework change
+  and no change to `amg-core`, `amg-jobs`, `amg-doc` or `amg-mesh`.

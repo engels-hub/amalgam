@@ -52,3 +52,7 @@ harness = false
 [[bench]]
 name = "resin"
 harness = false
+
+[[bench]]
+name = "orient"
+harness = false
