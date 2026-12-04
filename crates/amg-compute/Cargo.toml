@@ -56,5 +56,9 @@ harness = false
 name = "eigen"
 harness = false
 
+[[bench]]
+name = "iterative"
+harness = false
+
 [lints]
 workspace = true

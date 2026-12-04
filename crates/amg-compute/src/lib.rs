@@ -3,7 +3,8 @@
 //! Spec: S15. Lane: F. Design note: `docs/notes/compute-numerics.md`.
 //!
 //! Today this crate has the GPU layer (CMP-07), the GPU primitives (CMP-01), the grids (CMP-02),
-//! the sparse direct solvers (CMP-03) and the Lanczos eigen solver (CMP-04):
+//! the sparse direct solvers (CMP-03), the Lanczos eigen solver (CMP-04) and the iterative
+//! solvers (CMP-08):
 //! - [`precision`]: which floating-point precision GPU numeric kernels run in on a device.
 //! - [`gpu`] (feature `gpu`): typed buffers, kernels, the dispatch context and the WGSL prelude.
 //! - [`prim`]: reduce, dot, segmented reduce, scan, compaction, radix sort and `AtomicCounter`
@@ -13,7 +14,9 @@
 //! - [`sparse`]: `SymCsr`, symbolic analysis, Cholesky and Bunch–Kaufman LDLᵀ on faer.
 //! - [`eigen`]: thick-restart shift-invert block Lanczos for vibration and buckling pencils,
 //!   with nearest-σ and Sturm-checked band searches (CMP-04).
-//! - [`iter`]: the CPU [`iter::LinearOperator`] (CMP-04; CMP-08 adds the iterative solvers).
+//! - [`iter`]: operators and preconditioners (CPU f64; GPU f32/f64: `GpuCsr`, Jacobi, block
+//!   Jacobi, Chebyshev), `pcg_cpu`, `pcg_gpu`, mixed-precision `refine` and `solve_gpu`, the
+//!   one place that picks the precision path (CMP-08).
 //! - [`testprob`]: structured Q1 Poisson and elasticity problems and a TET10 bracket for tests
 //!   and benches.
 //!

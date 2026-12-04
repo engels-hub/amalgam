@@ -30,6 +30,6 @@ mod ctx;
 mod kernel;
 mod vec;
 
-pub use ctx::{ComputeCtx, UniformSlot};
+pub use ctx::{ComputeCtx, DispatchSpan, UniformSlot};
 pub use kernel::{Kernel, prelude_wgsl};
 pub use vec::GpuVec;

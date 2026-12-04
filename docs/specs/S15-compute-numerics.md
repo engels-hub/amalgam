@@ -212,7 +212,12 @@ impl ComputeCtx {
     pub fn finish(&mut self, ctx: &JobCtx) -> ComputeResult<()>;
     /// GPU time per labelled dispatch since the last call; empty without TIMESTAMP_QUERY.
     pub fn take_timings(&mut self) -> Vec<(String, std::time::Duration)>;
+    /// CMP-08 addition: GPU start and end per dispatch (same timings as `take_timings`).
+    pub fn take_spans(&mut self) -> Vec<DispatchSpan>;
 }
+/// CMP-08 addition. Times from an arbitrary device epoch (gaps between dispatches measurable).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DispatchSpan { pub label: String, pub start: std::time::Duration, pub end: std::time::Duration }
 /// `amg_linear_id(gid, nwg) -> u32`, `WG` override, `alias real = f32;` (or `f64`), shared constants.
 pub fn prelude_wgsl(precision: Precision) -> &'static str;
 
@@ -468,68 +473,106 @@ pub trait LinearOperator: Send + Sync {
     fn apply(&self, x: &[f64], y: &mut [f64]);
 }
 impl LinearOperator for SymCsr { /* spmv */ }
+/// z = M⁻¹ r (SPD for PCG).
 pub trait CpuPreconditioner: Send + Sync { fn apply(&self, r: &[f64], z: &mut [f64]); }
+/// CMP-08 additions (CPU references and test preconditioners).
+pub struct IdentityPreconditioner;                    // Clone, Copy, Debug, Default
+pub struct CpuJacobi { /* inverse diagonal */ }       // Clone, Debug
+impl CpuJacobi { pub fn new(a: &SymCsr) -> Self; pub fn from_diagonal(diag: &[f64]) -> Self; }
+pub struct CpuBlockJacobi3 { /* inverted 3×3 node blocks */ }
+impl CpuBlockJacobi3 { pub fn new(a: &SymCsr) -> ComputeResult<Self>; /* Shape if n % 3 != 0 */ }
+impl CpuPreconditioner for IdentityPreconditioner {} impl CpuPreconditioner for CpuJacobi {}
+impl CpuPreconditioner for CpuBlockJacobi3 {}
 
 /// GPU operator in precision `R` (f32 or f64). `apply` records work into `cx`; it does not submit.
 pub trait GpuOperator<R: GpuReal = f32>: Send + Sync {
     fn dim(&self) -> u64;
     fn apply(&self, cx: &mut ComputeCtx, x: &GpuVec<R>, y: &GpuVec<R>) -> ComputeResult<()>;
-    /// Diagonal (dim) or 3×3 node blocks (9·dim/3, row-major) for block Jacobi.
+    /// Diagonal (dim values).
     fn diagonal(&self, cx: &mut ComputeCtx, out: &GpuVec<R>) -> ComputeResult<()>;
+    /// 3×3 node blocks (9·dim/3 values, row-major, node p at 9p); false = not available.
     fn block_diagonal(&self, _cx: &mut ComputeCtx, _out: &GpuVec<R>) -> ComputeResult<bool> { Ok(false) }
 }
 /// z ≈ A⁻¹ r. S13 plugs its p-multigrid in here; CMP-05 `Gmg` implements it.
 pub trait GpuPreconditioner<R: GpuReal = f32>: Send + Sync {
     fn apply(&self, cx: &mut ComputeCtx, r: &GpuVec<R>, z: &GpuVec<R>) -> ComputeResult<()>;
 }
-/// Full (both triangles) storage: `R` values (rounded from the f64 `SymCsr` for f32), u32 columns.
-pub struct GpuCsr<R: GpuReal = f32> { /* row_ptr: GpuVec<u32>, cols, vals: GpuVec<R>, n, nnz */ }
+/// Full (both triangles) storage: `R` values (rounded from the f64 `SymCsr` for f32), u32
+/// row offsets and columns. SpMV: `lanes()` threads per row (power of two from the mean row
+/// length: 32 for Q1 elasticity, 8 for Q1 Poisson), fixed-order sums, a fixed tree.
+pub struct GpuCsr<R: GpuReal = f32> { /* row_ptr, cols: GpuVec<u32>, vals: GpuVec<R>, kernels, bind cache */ }
 impl<R: GpuReal> GpuCsr<R> {
-    /// `Unsupported` for f64 on a device without `SHADER_F64`.
+    /// `Unsupported` for f64 without `SHADER_F64`; `Shape` past u32 indices; `TooLarge`.
     pub fn upload(gpu: &Gpu, a: &SymCsr) -> ComputeResult<GpuCsr<R>>;
-    /// Overwrites values on the same pattern (Newton steps, SIMP updates).
+    /// Same pattern (checked by n and stored-entry count): Newton steps, SIMP updates.
     pub fn update_values(&self, gpu: &Gpu, a: &SymCsr) -> ComputeResult<()>;
     pub fn bytes(&self) -> u64;
+    pub fn nnz(&self) -> u64;                         // CMP-08 addition: full entries
+    pub fn lanes(&self) -> u32;                       // CMP-08 addition
 }
-impl<R: GpuReal> GpuOperator<R> for GpuCsr<R> { /* ... */ }
+impl<R: GpuReal> GpuOperator<R> for GpuCsr<R> { /* block_diagonal when dim % 3 == 0 */ }
 pub struct Jacobi<R: GpuReal = f32> { /* inverse diagonal */ }
+/// Singular blocks fall back to their inverse diagonal.
 pub struct BlockJacobi3<R: GpuReal = f32> { /* inverted 3×3 blocks */ }
 /// Chebyshev polynomial of degree `degree` in D⁻¹A on [λmax/ratio, 1.1·λmax];
 /// λmax from `estimate_steps` Lanczos steps. Used as smoother (S13 p-MG, CMP-05) or preconditioner.
-pub struct Chebyshev<R: GpuReal = f32> { /* degree, bounds, inv diag */ }
-impl<R: GpuReal> Jacobi<R> { pub fn new(cx: &mut ComputeCtx, a: &dyn GpuOperator<R>) -> ComputeResult<Self>; }
-impl<R: GpuReal> BlockJacobi3<R> { pub fn new(cx: &mut ComputeCtx, a: &dyn GpuOperator<R>) -> ComputeResult<Self>; }
-#[derive(Clone, Copy, Debug)]
+/// Holds two work vectors: one application at a time per instance.
+pub struct Chebyshev<R: GpuReal = f32> { /* operator, inverse diagonal, coefficients, work vectors */ }
+/// Setup is recorded into `cx` and submitted (so another context can use the result).
+impl<R: GpuReal> Jacobi<R> {
+    pub fn new(cx: &mut ComputeCtx, a: &dyn GpuOperator<R>) -> ComputeResult<Self>;
+    pub fn inverse_diagonal(&self) -> &GpuVec<R>;     // CMP-08 addition
+}
+impl<R: GpuReal> BlockJacobi3<R> {
+    /// `Shape` if dim % 3 != 0; without `block_diagonal` the blocks are the diagonal.
+    pub fn new(cx: &mut ComputeCtx, a: &dyn GpuOperator<R>) -> ComputeResult<Self>;
+    pub fn inverse_blocks(&self) -> &GpuVec<R>;       // CMP-08 addition
+}
+#[derive(Clone, Copy, Debug, PartialEq)]              // Default = { 2, 30.0, 10 }
 pub struct ChebyshevOpts { pub degree: u32 /* 2 */, pub ratio: f64 /* 30.0 */, pub estimate_steps: u32 /* 10 */ }
 impl<R: GpuReal> Chebyshev<R> {
+    /// `Config` for degree 0, ratio ≤ 1 or 0 steps; `InvalidMatrix` for a non-positive λmax.
     pub fn new(cx: &mut ComputeCtx, prim: &Primitives, a: std::sync::Arc<dyn GpuOperator<R>>,
                opts: ChebyshevOpts, ctx: &JobCtx) -> ComputeResult<Self>;
     pub fn bounds(&self) -> (f64, f64);
+    pub fn lambda_max(&self) -> f64;                  // CMP-08 addition: the raw estimate
     /// `sweeps` applications as a smoother on x (A·x = b), x updated in place.
     pub fn smooth(&self, cx: &mut ComputeCtx, b: &GpuVec<R>, x: &GpuVec<R>, sweeps: u32) -> ComputeResult<()>;
 }
 impl<R: GpuReal> GpuPreconditioner<R> for Jacobi<R> {}
 impl<R: GpuReal> GpuPreconditioner<R> for BlockJacobi3<R> {}
+/// As a preconditioner: the smoother from z = 0 (degree − 1 applications of A; SPD).
 impl<R: GpuReal> GpuPreconditioner<R> for Chebyshev<R> {}
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]              // Default = { 1e-6, 10_000, 8 }
 pub struct PcgOpts { pub rel_tol: f64 /* 1e-6 */, pub max_iter: u32 /* 10_000 */, pub check_every: u32 /* 8 */ }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
+/// `history`: (iteration, ‖r‖/‖b‖) for every iteration from 0. `converged` false at max_iter
+/// and on a breakdown (p·Ap ≤ 0 or r·z ≤ 0).
 pub struct SolveStats { pub iterations: u32, pub rel_residual: f64, pub converged: bool, pub history: Vec<(u32, f64)> }
 /// `x` holds the initial guess on entry. Returns `converged: false` (not an error) at max_iter.
+/// Errors: `Shape`, `Config` (rel_tol < 0 or NaN), `Cancelled` (checked every iteration).
 pub fn pcg_cpu(a: &dyn LinearOperator, m: &dyn CpuPreconditioner, b: &[f64], x: &mut [f64],
                opts: &PcgOpts, ctx: &JobCtx) -> ComputeResult<SolveStats>;
+/// Scalars stay on the device; the state is read asynchronously every `check_every` iterations
+/// while the next batch runs; iterations recorded after convergence leave x unchanged, so the
+/// result and count are those of the first iteration that met the tolerance (as `pcg_cpu`).
+/// `m` may keep work buffers: one solve at a time per preconditioner. Errors: `Shape`,
+/// `Config`, `Cancelled` (within ms), `Gpu` on device loss (`DeviceLost`, or `Map` when the
+/// backend has not flagged the loss yet), and the errors of `a` and `m`.
 pub fn pcg_gpu<R: GpuReal>(cx: &mut ComputeCtx, prim: &Primitives, a: &dyn GpuOperator<R>,
                            m: &dyn GpuPreconditioner<R>, b: &GpuVec<R>, x: &GpuVec<R>, opts: &PcgOpts,
                            ctx: &JobCtx) -> ComputeResult<SolveStats>;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]              // Default = { 1e-8, 20, 1e-4 }
 pub struct RefineOpts { pub rel_tol: f64 /* 1e-8 */, pub max_outer: u32 /* 20 */, pub inner_rel_tol: f64 /* 1e-4 */ }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RefineStats { pub outer: u32, pub inner_iterations: u32, pub rel_residual: f64, pub converged: bool }
 /// Mixed-precision iterative refinement: r = b − A·x in f64 (CPU), `inner(r) ≈ A⁻¹ r` (any
-/// precision, typically `pcg_gpu`), x += d in f64. Errors with `NotConverged` when the
-/// residual stops decreasing.
+/// precision, typically `pcg_gpu`), x += d in f64. `inner` gets r scaled to unit norm, d
+/// zeroed, and its tolerance `max(inner_rel_tol, ½·rel_tol·‖b‖/‖r‖)`. Errors with
+/// `NotConverged { iterations: outer steps }` when a step does not decrease the residual;
+/// `converged: false` at max_outer.
 pub fn refine(a: &dyn LinearOperator, b: &[f64], x: &mut [f64], opts: &RefineOpts, ctx: &JobCtx,
               inner: &mut dyn FnMut(&[f64], &mut [f64], f64 /* inner tol */) -> ComputeResult<SolveStats>)
               -> ComputeResult<RefineStats>;
@@ -537,18 +580,19 @@ pub fn refine(a: &dyn LinearOperator, b: &[f64], x: &mut [f64], opts: &RefineOpt
 /// An operator and preconditioner in the precision the device resolved to. Callers build it
 /// with `match policy.resolve(gpu)? { Precision::F32 => GpuSystem::F32 { .. }, Precision::F64 =>
 /// GpuSystem::F64 { .. } }`, instantiating their generic operator once per arm.
+#[derive(Clone)]
 pub enum GpuSystem {
     F32 { a: std::sync::Arc<dyn GpuOperator<f32>>, m: std::sync::Arc<dyn GpuPreconditioner<f32>> },
     F64 { a: std::sync::Arc<dyn GpuOperator<f64>>, m: std::sync::Arc<dyn GpuPreconditioner<f64>> },
 }
-impl GpuSystem { pub fn precision(&self) -> Precision; }
-#[derive(Clone, Copy, Debug)]
+impl GpuSystem { pub fn precision(&self) -> Precision; pub fn dim(&self) -> u64 /* CMP-08 addition */; }
+#[derive(Clone, Copy, Debug, PartialEq)]              // Default = { 1e-8, PcgOpts::default(), RefineOpts::default() }
 pub struct GpuSolveOpts {
     pub rel_tol: f64,                                 // 1e-8; on the f64 CPU residual when `cpu_a` is given
     pub pcg: PcgOpts,                                 // max_iter, check_every (its rel_tol is set per path)
     pub refine: RefineOpts,                           // max_outer; inner_rel_tol used on the F32 path only
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GpuSolveStats {
     pub precision: Precision,
     pub outer: u32, pub inner_iterations: u32,
@@ -557,8 +601,9 @@ pub struct GpuSolveStats {
 }
 /// The one place that picks the precision path. `b`, `x` are f64 on the CPU (`x` = initial guess).
 /// With `cpu_a`: `refine` over `cpu_a` with `pcg_gpu::<R>` as the inner solve; the inner tolerance
-/// is `refine.inner_rel_tol` on F32 (several outer steps) and `rel_tol` on F64 (normally one outer
-/// step). Without `cpu_a` (loose solves, e.g. S14 topopt at ≥ 1e-5): one `pcg_gpu::<R>` to `rel_tol`.
+/// is `refine.inner_rel_tol` on F32 (several outer steps) and the remaining reduction on F64
+/// (one outer step), both capped at ½·rel_tol·‖b‖/‖r‖. Without `cpu_a` (loose solves, e.g. S14
+/// topopt at ≥ 1e-5): one `pcg_gpu::<R>` to `rel_tol`.
 pub fn solve_gpu(cx: &mut ComputeCtx, prim: &Primitives, sys: &GpuSystem, cpu_a: Option<&dyn LinearOperator>,
                  b: &[f64], x: &mut [f64], opts: &GpuSolveOpts, ctx: &JobCtx) -> ComputeResult<GpuSolveStats>;
 
@@ -714,7 +759,7 @@ harness; measured numbers go into the Refinement log.
 | CMP-02 | Grids: `DenseGrid<T>`, `BrickGrid<T>` (two-level tree, `BrickLayout::{CELLS, CORNERS}`, fills, aprons, Morton `canonicalize`, `content_hash`), `GpuBrickGrid` (upload/download, deterministic scan-based `allocate`), `brick_grid_wgsl` | CMP-01 | P1 | Done | 1. Sphere r = 50 at cell 0.5 baked as `d / cell` into `BrickGrid<f16>` (`CORNERS`, band ±4 cells, inside tiles Fill1): CPU `trilinear` error vs the analytic distance ≤ 0.01 cell inside the band; sign correct everywhere in the box (fills). 2. A GPU kernel using `bg_trilinear` at 1 M random points equals CPU `trilinear` within 1e-3 cell (WARP and reference GPU). 3. GPU `allocate` from a mask gives buffers bit-identical over 3 runs and the same brick order as CPU `canonicalize`; upload → download round-trips bit-exactly for f16, f32, u8. 4. Grids built in two insertion orders have equal `content_hash` after `canonicalize`. 5. Sphere r = 100 at cell 0.1: index (root + tiles) ≤ 10 % of brick bytes; bytes recorded. 6. Bench: ≥ 0.5 G `bg_trilinear` samples/s at random in-band points on the reference GPU. 7. A box needing > 2²⁴ root tiles returns `Shape`. |
 | CMP-03 | Sparse direct: `SymCsr` (upper CSR, validation, deterministic `spmv`, `add_scaled`), `TripletBuilder`, `SymbolicFactor` (reusable, `estimate`), `Cholesky` and `Ldlt` (faer, LBLᵀ) with multi-RHS, `PivotReport`, `Inertia`; `testprob` generators | FND-03, FND-04 | P1 | Done | (1–3 narrowed by the owner, 2026-11-11: measurements recorded, no bar; the 20 s / 1 M targets move to CMP-10 + FEM-08, see Refinement log.) 1. `q1_elasticity(55, Clamped)` (499 125 DOF): analyse + factor + solve time recorded for AMD and for a geometric nested-dissection ordering, relative residual ≤ 1e-10. 2. `q1_elasticity(70, Clamped)` (1 029 000 DOF): `SymbolicFactor::estimate()` recorded from the analysis alone (AMD and ND); factored only where the estimate fits in RAM. 3. `solve_many` with 6 RHS vs one `solve_in_place`: ratio recorded. 4. `q1_elasticity(_, Free)` gives `NotPositiveDefinite` with a row, or a `PivotReport` with `below_threshold`; never a panic. 5. `Ldlt::inertia` on random diagonal-plus-low-rank matrices equals the dense eigenvalue sign count (proptest). 6. Re-factoring with new values on the same pattern skips analysis (counter). 7. Factor and solve are bit-identical over 2 runs; `spmv` bit-identical across 1, 4, 16 threads. 8. `from_raw` rejects unsorted, lower or out-of-range input with `InvalidMatrix`. |
 | CMP-04 | Eigen: thick-restart shift-invert Lanczos (`lanczos`) with full B-reorthogonalisation, `EigenMode::{Vibration, Buckling}`, `Which::{Nearest, Band}` with Sturm check and re-shift, `ShiftInvert` callback, `CholeskyShift`, `LdltShift` | CMP-03 | P1 | Review | 1. 50 random sparse SPD pencils (n ≤ 3 000): the 10 eigenvalues nearest σ match faer's dense generalised solver within 1e-10 relative; ‖ΦᵀBΦ − I‖∞ ≤ 1e-10. 2. Free-free `q1_elasticity(20, Free)` with σ < 0: exactly 6 values with \|λ\| ≤ 1e-8·λ₇, then the next 4 within 1e-9 of dense. 3. Band mode finds every eigenvalue in [lo, hi] on 20 pencils (vs dense), `sturm_checked` true; a band with more than `max` values returns the `max` lowest and says so. 4. Buckling mode on a pencil with known eigenvalues (indefinite K_G) within 1e-9. 5. (Narrowed 2026-12-03 by the coordinator, owner precedent CMP-03 2026-11-11; see Refinement log.) Guard bench: `q1_elasticity(45, Clamped)` (273 375 DOF), 8 modes, including the factorisation, ≤ 40 s. `q1_elasticity(55, Clamped)` (499 125 DOF) is a recorded measurement (84.6 s); larger modal problems go to GPU LOBPCG (CMP-09) / the FEM-08 iterative route (FEM-07 budget 60 s). 6. Cancel during iterations returns `Cancelled` within 1 s after the factorisation ends. |
-| CMP-08 | Iterative core: `LinearOperator`, `CpuPreconditioner`, `GpuOperator<R>`, `GpuPreconditioner<R>`; `GpuCsr<R>` (full storage, `update_values`); `Jacobi`, `BlockJacobi3`, `Chebyshev` (Lanczos bounds, `smooth`), all generic over f32/f64; `pcg_cpu`, `pcg_gpu<R>` (async convergence checks) on a crate-private `VectorBackend`; `refine`; `GpuSystem` + `solve_gpu` (precision-path selection) | CMP-01, CMP-03 | P1 | Todo | 1. `pcg_gpu` and `pcg_cpu` on `q1_poisson(65)` and `q1_elasticity(40)` reach 1e-5 relative residual with iteration counts within 2 % of each other: f32 on WARP and the reference GPU (DX12), f64 on the f64 gate. 2. `solve_gpu` with `BlockJacobi3` on `q1_elasticity(70)` reaches ‖r‖/‖b‖ ≤ 1e-8 (f64 CPU residual) on both paths, and both solutions match CMP-03 Cholesky within 1e-7 in relative energy norm: the F32 path on the reference GPU (DX12) and the F64 path on the f64 gate, where it needs exactly one outer step; on the same Vulkan device with `ForceF32` the F32 path meets the same bounds (both paths on one device). 3. Bench: `q1_elasticity(70)` with `BlockJacobi3` ≥ 250 PCG iterations/s on the F32 path on the default (DX12) reference device (the budget bar); GPU idle between submissions ≤ 10 % (timestamps). F64-path iterations/s and total `solve_gpu` time on Vulkan recorded next to the F32 numbers (no bar; input to open question 8). 4. Iteration counts and results bit-identical over 3 runs, on each path. 5. `Chebyshev` λmax estimate within 5 % of the dense value on a 3 000-DOF problem (both precisions). 6. Cancel returns `Cancelled` within 100 ms; device loss returns an error. 7. A `GpuSystem` built from `PrecisionPolicy::Auto` takes the F32 path on WARP and the F64 path on the f64 gate (`GpuSolveStats::precision`); building an f64 `GpuCsr` on WARP returns `Unsupported`. |
+| CMP-08 | Iterative core: `LinearOperator`, `CpuPreconditioner`, `GpuOperator<R>`, `GpuPreconditioner<R>`; `GpuCsr<R>` (full storage, `update_values`); `Jacobi`, `BlockJacobi3`, `Chebyshev` (Lanczos bounds, `smooth`), all generic over f32/f64; `pcg_cpu`, `pcg_gpu<R>` (async convergence checks) on a crate-private `VectorBackend`; `refine`; `GpuSystem` + `solve_gpu` (precision-path selection) | CMP-01, CMP-03 | P1 | Review | 1. `pcg_gpu` and `pcg_cpu` on `q1_poisson(65)` and `q1_elasticity(40)` reach 1e-5 relative residual with iteration counts within 2 % of each other: f32 on WARP and the reference GPU (DX12), f64 on the f64 gate. 2. (amended 2026-12-04, coordinator; Refinement log) `solve_gpu` with `BlockJacobi3` reaches ‖r‖/‖b‖ ≤ 1e-8 (f64 CPU residual) on both paths: the F32 path on the reference GPU (DX12) and the F64 path on the f64 gate, where it needs exactly one outer step; on the same Vulkan device with `ForceF32` the F32 path meets the same bounds (both paths on one device). On `q1_elasticity(55)` (499 k DOF) both solutions match CMP-03 Cholesky within 1e-7 in relative energy norm; on `q1_elasticity(70)` both reach the residual bound and match a `pcg_cpu` f64 reference solved to 1e-12 within 1e-7 in relative energy norm. An `#[ignore]` test factors `q1_elasticity(70)` with ND for the Cholesky comparison on a machine with ≥ 24 GB free RAM. 3. Bench: `q1_elasticity(70)` with `BlockJacobi3` ≥ 250 PCG iterations/s on the F32 path on the default (DX12) reference device (the budget bar); GPU idle between submissions ≤ 10 % (timestamps). F64-path iterations/s and total `solve_gpu` time on Vulkan recorded next to the F32 numbers (no bar; input to open question 8). 4. Iteration counts and results bit-identical over 3 runs, on each path. 5. `Chebyshev` λmax estimate within 5 % of the dense value on a 3 000-DOF problem (both precisions). 6. Cancel returns `Cancelled` within 100 ms; device loss returns an error. 7. A `GpuSystem` built from `PrecisionPolicy::Auto` takes the F32 path on WARP and the F64 path on the f64 gate (`GpuSolveStats::precision`); building an f64 `GpuCsr` on WARP returns `Unsupported`. |
 | CMP-05 | Geometric multigrid for structured grids: `GridLevelOperator<R>`, `Gmg<R>` (Chebyshev–Jacobi smoothing, trilinear transfer, re-discretised coarse levels, padding to `2^k·m + 1`, fixed masks, coarse CPU Cholesky, `update`), `Q1Poisson<R>` reference operator, all generic over f32/f64; MGPCG | CMP-08, CMP-02 | P1 | Todo | 1. `Q1Poisson` with a `simp_field` coefficient (contrast 1e3), clamped on one face: MGPCG reaches 1e-6 relative residual in ≤ 25 iterations at 129³ nodes, and the 257³ count is ≤ 1.2× the 129³ count (h-independence); on the F32 path (reference GPU, DX12) and the F64 path (f64 gate). 2. Bench: 257³ nodes (16 974 593 DOF) solve < 2 s on the reference GPU on the F32 path (default DX12 device; headroom for GEN-03's 1 M-voxel elasticity < 2 s). F64-path time on Vulkan recorded (no bar; input to open question 8). 3. Contrast 1e6: iteration counts recorded for both paths (no limit). 4. Non-`2^k·m + 1` dims (e.g. 100³) converge within 1.3× the padded power-of-two case. 5. `update` after a coefficient change reuses all buffers (allocation counter) and gives the same iterations as a fresh `build`. 6. Matches `pcg_cpu` + Cholesky reference within 1e-5 relative on 33³, on both paths (f32 also on WARP). |
 | CMP-06 | Optional CUDA backend (`cudarc`, NVRTC at runtime) behind feature `cuda`: `VectorBackend` impl, CSR SpMV, Chebyshev, `SolverDevice::Cuda`, f32 and f64 (precision chosen by `SolverDevice::precision`); Phase 5, started only if the wgpu solver benchmarks miss their budgets (QUESTIONS #80 (b), ADR-004) | CMP-05, CMP-08 | P2 | Todo | Gate: scheduled only if CMP-08 bench 3 or CMP-05 bench 2, or the FEM-08 / GEN-03 budget benches built on them, miss their budgets on wgpu; otherwise it stays Todo. 1. Builds and tests pass with and without `cuda`; without a CUDA driver `SolverDevice::Cuda` creation returns an error, not a crash. 2. CMP-08 test 1 and CMP-05 test 1 pass on CUDA in f32 and f64. 3. Bench table CUDA vs wgpu for CMP-08 bench 3 and CMP-05 bench 2, per precision path, recorded; CUDA becomes the default only if ≥ 1.5× faster than wgpu on the same path (owner decides). |
 | CMP-09 | LOBPCG (`lobpcg<R>`): block, preconditioned, GPU operators (f32 or f64), f64 Rayleigh–Ritz on the CPU, soft locking | CMP-08, CMP-04 | P2 | Todo | 1. On `q1_elasticity(40, Clamped)`, 8 smallest eigenvalues within 1e-6 relative of CMP-04 Lanczos, on the F32 path (reference GPU, DX12) and the F64 path (f64 gate). 2. `q1_elasticity(88, Clamped)` (2 044 416 DOF), 8 modes with `BlockJacobi3`, < 120 s on the reference GPU on the F32 path; iterations recorded for both paths. 3. Deterministic over 2 runs. |
@@ -818,6 +863,19 @@ answered.
    path runs only with `AMG_WGPU_BACKEND=vulkan`, and the budgets bind on the F32 path. Still
    open, decided from the CMP-08 / CMP-05 bench tables: whether a solver may pick F32 +
    refinement on an F64 device when its F64 bench misses budget.
+   **CMP-08 numbers (2026-12-04, RTX 5060 Ti, `benches/iterative.rs`, `q1_elasticity(70)`,
+   1 029 000 DOF, `BlockJacobi3`, release):**
+
+   | Device, path | PCG it/s | GPU idle | SpMV / it | `solve_gpu` to 1e-8 | outer, inner it |
+   |---|---|---|---|---|---|
+   | DX12, F32 | 553.9 | 1.35 % | 1.67 ms | 2.91 s (+0.60 s upload/setup) | 3, 1319 |
+   | Vulkan, F32 (`ForceF32`) | 544.6 | 2.70 % | 1.68 ms | 3.12 s (+0.32 s) | 3, 1319 |
+   | Vulkan, F64 | 374.5 | 2.01 % | 2.41 ms | 2.37 s (+0.49 s) | 1, 625 |
+
+   CSR SpMV is bandwidth-bound: F64 is 1.45× slower per iteration, but its single outer step
+   needs fewer than half the iterations (625 vs 1319), so the F64 `solve_gpu` is **1.3× faster**
+   than the F32 path to the same 1e-8 residual. For CSR-based PCG, "F64 whenever available"
+   costs nothing; the question stays open for compute-bound operators (CMP-05, GEN-03).
 9. (2026-11-09, request to lane E / S00) Optional CI job with a Vulkan software adapter (Mesa
    lavapipe) so the F64 path runs in CI; until then the f64 gate is local (Testing).
 
@@ -1383,7 +1441,107 @@ for the golden file. `half` was already in use (CMP-07).
   leftover). Possible follow-ups: an option to skip the multiplicity probe (saves ~25 % of the
   solves on models without symmetry).
 
+### 2026-12-04 - CMP-08 iterative core (lane F implementation)
+- **Landed** (`crates/amg-compute`, no new dependency): `iter` (`CpuPreconditioner`,
+  `IdentityPreconditioner`, `CpuJacobi`, `CpuBlockJacobi3`, `PcgOpts`, `SolveStats`, `pcg_cpu`,
+  `refine`; with `gpu`: `GpuOperator<R>`, `GpuPreconditioner<R>`, `GpuCsr<R>`, `Jacobi<R>`,
+  `BlockJacobi3<R>`, `Chebyshev<R>`, `pcg_gpu<R>`, `GpuSystem`, `solve_gpu`), crate-private
+  `iter::backend::VectorBackend` shared by both PCG drivers. Tests: `tests/iterative.rs` (25, of
+  which 5 `#[ignore]` large cases) and unit tests in `iter`, `iter::{backend, cpu, refine}`,
+  `iter::gpu::{csr, precond}`, `sparse::csr`. Bench: `benches/iterative.rs`.
+- **PCG design:** one loop (`run_pcg`) over a backend with vector ops (`sub`, `axpy`, `xpby`,
+  `copy`), fused dot products and a scalar step (Init / Alpha / Beta). On the GPU the scalars
+  never leave the device: a one-workgroup kernel reduces the dot partials and applies the step
+  (α, β, ‖r‖², status 0 running / 1 converged / 2 breakdown, residual history). After
+  convergence it sets α = β = 0, so iterations already queued leave x unchanged and the result
+  and count are those of the first converged iteration (as on the CPU). The host copies the
+  16-byte state to a staging buffer every `check_every` iterations and maps it asynchronously
+  while the next batch runs (one batch in flight), polling in 5 ms slices with a cancel check.
+  Dot products: fixed tree (first pass: ≤ 1024 groups over contiguous 256-aligned chunks), so
+  results are bit-identical over runs. FXC rejects a barrier inside a loop over pairs whose body
+  has a thread-varying loop (X3663), so the fused 1-, 2- and 3-pair kernels are generated unrolled.
+- **`GpuCsr`:** full storage (each row: lower entries from the cached `SymCsr::lower` index, then
+  the upper ones), u32 indices, `R` values. SpMV with `lanes` threads per row (power of two ≥
+  mean row length / 4, capped at 32; a pipeline override constant) and a shared-memory tree per
+  row. On `q1_elasticity(70)` (81 M entries, 652 MB f32) SpMV is 1.67 ms (≈ 390 GB/s, near the
+  card's 448 GB/s), so PCG is bandwidth-bound.
+- **Preconditioners:** `Jacobi`; `BlockJacobi3` (3×3 node blocks from the CSR, inverted on the
+  GPU; a block whose determinant is below eps·scale³ (1e-6 for f32, 1e-12 for f64) falls back to
+  its inverse diagonal); `Chebyshev` (Saad Alg. 12.1 three-term recurrence in D⁻¹A on
+  [λ/ratio, 1.1λ], λ from `estimate_steps` Lanczos steps on D^{-1/2}AD^{-1/2} with GPU vectors,
+  tridiagonal eigenvalue with faer). Setup submits its work (other contexts can use the result).
+- **`refine` / `solve_gpu`:** the residual is scaled to unit norm before the inner solve (f32
+  range); inner tolerance `max(inner_rel_tol, ½·rel_tol·‖b‖/‖r‖)`. The F64 path passes
+  `inner_rel_tol = 0`, so its inner solve goes straight to the outer target and one outer step
+  suffices (deviation from the Interfaces text "inner_rel_tol on F32 only": stated there now).
+  A step that does not decrease the residual returns `NotConverged`.
+- **Results (Done-when; RTX 5060 Ti, driver 32.0.16.1714 DX12 / 617.14 Vulkan; WARP = Microsoft
+  Basic Render Driver; tests in debug-optimised builds, large cases and bench in release):**
+  1. Met. `q1_poisson(65)` Jacobi: CPU 68, GPU 68 iterations on DX12 F32, WARP F32 and Vulkan
+     F64. `q1_elasticity(40)` `BlockJacobi3`: CPU 267; GPU 268 (DX12 and WARP F32, +0.37 %),
+     267 (Vulkan F64). GPU recursive residuals 7.3e-6 / 9.2e-6 (≤ 1e-5). The f64 true residual
+     of an f32 solution is 5e-5 (Poisson) and 2.2e-3 (elasticity): the rounding of A and b to
+     f32 times κ, which refinement removes (item 2); the test reports it on F32 and asserts it
+     (≤ 1e-5) on F64.
+  2. Met (amended, see below). `q1_elasticity(55)`, 499 125 DOF, vs Cholesky: DX12 F32 3 outer /
+     1048 inner, residual 4.96e-9, energy error 2.44e-10; Vulkan `ForceF32` the same numbers;
+     Vulkan F64 1 outer / 487 inner, 4.65e-9, 1.64e-10. `q1_elasticity(70)`, 1 029 000 DOF, vs
+     `pcg_cpu` to 1e-12 (842 iterations, 50 s, 2.5e-11): DX12 F32 3 / 1319, 4.87e-9, 2.25e-10;
+     Vulkan `ForceF32` the same; Vulkan F64 1 / 625, 4.71e-9, 1.44e-10. Small case in the
+     normal run (`q1_elasticity(20)`): F32 3 outer, energy error 1.07e-9; F64 1 outer, 2.6e-10.
+  3. Met. 553.9 it/s on DX12 F32 (bar 250), GPU idle 1.35 % (bar 10 %; union of dispatch
+     timestamp intervals over first start .. last end of a 500-iteration run, 4505 dispatches).
+     Vulkan numbers next to open question 8.
+  4. Met. Three runs each of `pcg_gpu` and `solve_gpu` (fresh context, matrix and
+     preconditioner each run) give bit-identical x and counts: DX12 F32 133 / (3, 223), Vulkan
+     F64 111 / (1, 132), WARP F32 134 / (3, 234).
+  5. Met. `q1_elasticity(10)` (3 000 DOF): λmax(D⁻¹A) 3.084843 vs dense 3.088338 (0.11 %), F32
+     and F64. As preconditioner (degree 4) 18 PCG iterations vs Jacobi 61; `smooth` reduces the
+     residual.
+  6. Met. Cancel during `q1_elasticity(40)` iterations: `Cancelled` after 1.2–2.5 ms (DX12,
+     Vulkan), 11 ms (WARP). Device destroyed before a solve: error after 0.3 ms; at the 20th
+     preconditioner application: error after 50–430 ms. DX12 reports `DeviceLost`; Vulkan and
+     WARP may first fail the state readback (`GpuError::Map`). `pcg_gpu` runs under a validation
+     error scope, and its uniform buffers are written through the queue rather than mapped at
+     creation (mapping a buffer of a destroyed device panics inside wgpu on Vulkan).
+  7. Met. `Auto` → F32 on DX12 (2 outer, 7.4e-9) and WARP (2 outer, 7.3e-9), F64 on the f64
+     gate (1 outer, 3.1e-9); `GpuCsr::<f64>::upload` on WARP / DX12 returns `Unsupported`.
+- **Done-when 2 amendment (coordinator, 2026-12-04):** the Cholesky reference at
+  `q1_elasticity(70)` needs 20.6 GiB for the ND factor (40.4 GiB with AMD; `FactorEstimate`),
+  and about 15 GB was free on the 32 GB machine while other workers ran. So the Cholesky
+  comparison is at `q1_elasticity(55)` on both paths (plus `ForceF32` on Vulkan), and at 70 the
+  residual bound plus energy-norm agreement with a `pcg_cpu` f64 reference solved to 1e-12
+  (residual 2.5e-11, four orders below the 1e-8 solutions it is compared with). The
+  `#[ignore]` test `gpu_cholesky_1m` (`AMG_TEST_CHOLESKY_1M=1`) does the 70 Cholesky comparison
+  on a machine with ≥ 24 GB free; not run here. The 250 it/s bench stays at 70.
+- **Deviations / limits:** `update_values` checks the pattern by n and stored-entry count only
+  (full pattern comparison would cost a pattern pass per Newton step). A preconditioner instance
+  holds work buffers: one application at a time (`Chebyshev`; documented). `GpuCsr` needs
+  n·lanes and the full entry count to fit u32 (`Shape` otherwise; ≈ 2 G entries).
+- **Busy feedback:** `pcg_cpu`, `pcg_gpu`, `refine` and `solve_gpu` report progress and
+  messages through their `JobCtx` and check cancel; `Chebyshev::new` checks cancel per Lanczos
+  step (10 steps, milliseconds). Measured over 100 ms at 1 M DOF
+  without a `JobCtx` (Interfaces take none): `GpuCsr::upload` 0.5–1.7 s and `BlockJacobi3::new`
+  0.3–0.6 s; callers (FEM-08) run them inside the solve job.
+- **Gates:** `cargo fmt -p amg-compute --check`, `cargo clippy -p amg-compute --all-targets
+  --all-features -- -D warnings` (also `--no-default-features`), `cargo clippy --workspace
+  --all-targets -- -D warnings`, `cargo nextest run -p amg-compute` on DX12, WARP and the f64 gate
+  (186 passed, 7 skipped: the `#[ignore]` cases) pass.
+- **Leftovers:** CMP-05 (`Gmg` implements `GpuPreconditioner<R>`, uses `Chebyshev::smooth`);
+  CMP-09 builds on `GpuOperator<R>`; FEM-08 builds `GpuSystem` per `PrecisionPolicy`. Run
+  `gpu_cholesky_1m` once on an idle machine. Open question 8: CSR numbers recorded; the F64 path
+  is faster end to end here.
+
 ## Interface changes
+### 2026-12-04: from CMP-08 (lane F; applied, additive)
+- **`amg-compute` (CMP-07 code, same lane):** public `gpu::DispatchSpan { label, start, end }`
+  and `ComputeCtx::take_spans()` (GPU start and end per dispatch; `take_timings` now derives from
+  them, unchanged output); crate-private `ComputeCtx::{copy_buffer, last_submission}`.
+- **`amg-compute` (CMP-01 code):** `Primitives::kernel` is now `pub(crate)` (the iterative
+  kernels share the primitives' pipeline cache).
+- **`amg-compute` (CMP-03 code):** crate-private `SymCsr::{full_row_ptr, full_cols, full_vals}`
+  (full storage for `GpuCsr`). Additions beyond the CMP-08 Interfaces block are marked "CMP-08
+  addition" there. No change to other crates or lanes.
 ### 2026-12-03: from CMP-04 (lane F; applied, additive)
 - **`amg-compute` (CMP-08 module, same lane):** `amg_compute::iter` created with only
   `LinearOperator` and `impl LinearOperator for SymCsr`, as in the CMP-08 Interfaces; CMP-08 adds

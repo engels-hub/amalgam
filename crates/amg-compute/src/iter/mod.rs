@@ -1,9 +1,41 @@
-//! Operators for the iterative and eigen solvers (S15 Interfaces, `amg_compute::iter`).
+//! Iterative solvers (CMP-08; S15 Interfaces, `amg_compute::iter`; design note §7.1).
 //!
-//! CMP-04 adds only the CPU [`LinearOperator`] the eigen solver needs; CMP-08 adds the
-//! preconditioner traits, the GPU operators and the PCG drivers here.
+//! - Operators: the CPU [`LinearOperator`] (f64) and, with feature `gpu`, [`GpuOperator<R>`]
+//!   in precision `R` (f32 or f64), with [`GpuCsr<R>`] (full storage) as the stock one.
+//! - Preconditioners: [`CpuPreconditioner`] ([`CpuJacobi`], [`CpuBlockJacobi3`],
+//!   [`IdentityPreconditioner`]) and [`GpuPreconditioner<R>`] ([`Jacobi`], [`BlockJacobi3`],
+//!   [`Chebyshev`], which is also the smoother of S13's p-multigrid and of CMP-05).
+//! - Solvers: [`pcg_cpu`] and [`pcg_gpu`] are one PCG loop over a crate-private vector backend.
+//!   On the GPU the scalars stay on the device and the host reads the state asynchronously
+//!   every `check_every` iterations; iterations recorded after convergence do nothing, so the
+//!   result and the iteration count are those of the first iteration that met the tolerance.
+//!   [`refine`] is mixed-precision iterative refinement with f64 residuals on the CPU, and
+//!   [`solve_gpu`] is the one place that picks the precision path ([`GpuSystem`]).
+//!
+//! Determinism: CPU results are bit-identical for any thread count (fixed-chunk dots, the
+//! deterministic `SymCsr::spmv`); GPU results are bit-identical over runs on one device (fixed
+//! reduction trees, no float atomics).
+
+mod backend;
+mod cpu;
+mod refine;
+
+#[cfg(feature = "gpu")]
+mod gpu;
+
+use amg_jobs::JobCtx;
 
 use crate::sparse::SymCsr;
+use crate::{ComputeError, ComputeResult};
+
+pub use cpu::{CpuBlockJacobi3, CpuJacobi, IdentityPreconditioner};
+pub use refine::{RefineOpts, RefineStats, refine};
+
+#[cfg(feature = "gpu")]
+pub use gpu::{
+    BlockJacobi3, Chebyshev, ChebyshevOpts, GpuCsr, GpuOperator, GpuPreconditioner, GpuSolveOpts,
+    GpuSolveStats, GpuSystem, Jacobi, pcg_gpu, solve_gpu,
+};
 
 /// A symmetric CPU operator in f64 (`y = A·x`).
 pub trait LinearOperator: Send + Sync {
@@ -23,10 +55,84 @@ impl LinearOperator for SymCsr {
     }
 }
 
+/// A CPU preconditioner: `z ≈ A⁻¹ r` (symmetric positive definite for PCG).
+pub trait CpuPreconditioner: Send + Sync {
+    /// `z = M⁻¹ r`; `z` is overwritten.
+    fn apply(&self, r: &[f64], z: &mut [f64]);
+}
+
+/// Options of [`pcg_cpu`] and [`pcg_gpu`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PcgOpts {
+    /// Stop when `‖r‖ ≤ rel_tol·‖b‖` (the recursively updated residual).
+    pub rel_tol: f64,
+    /// Iteration limit; reaching it returns `converged: false`, not an error.
+    pub max_iter: u32,
+    /// GPU: iterations recorded between two (asynchronous) reads of the state. The CPU reads
+    /// it after every iteration.
+    pub check_every: u32,
+}
+
+impl Default for PcgOpts {
+    fn default() -> Self {
+        PcgOpts {
+            rel_tol: 1e-6,
+            max_iter: 10_000,
+            check_every: 8,
+        }
+    }
+}
+
+/// What a PCG solve did.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SolveStats {
+    /// Iterations until the tolerance was met (or `max_iter`, or the breakdown).
+    pub iterations: u32,
+    /// `‖r‖ / ‖b‖` of the returned iterate (recursive residual; 0 for `b = 0`).
+    pub rel_residual: f64,
+    /// True when the tolerance was met. False at `max_iter`, and on a breakdown (`p·Ap ≤ 0` or
+    /// `r·z ≤ 0`: the operator or the preconditioner is not positive definite).
+    pub converged: bool,
+    /// `(iteration, ‖r‖ / ‖b‖)` for every iteration from 0.
+    pub history: Vec<(u32, f64)>,
+}
+
+/// Preconditioned conjugate gradients in f64 on the CPU. `x` holds the initial guess on entry
+/// and the solution on return. Returns `converged: false` (not an error) at `max_iter`.
+///
+/// # Errors
+/// [`ComputeError::Shape`] when the lengths of `b`, `x` and the operator differ;
+/// [`ComputeError::Config`] for a negative or NaN `rel_tol`; `Cancelled` through `ctx`
+/// (checked every iteration).
+pub fn pcg_cpu(
+    a: &dyn LinearOperator,
+    m: &dyn CpuPreconditioner,
+    b: &[f64],
+    x: &mut [f64],
+    opts: &PcgOpts,
+    ctx: &JobCtx,
+) -> ComputeResult<SolveStats> {
+    check_lengths("pcg_cpu", a.dim(), b.len(), x.len())?;
+    let mut be = cpu::CpuBackend::new(a, m, b, x, opts.rel_tol);
+    let stats = backend::run_pcg(&mut be, opts, ctx)?;
+    x.copy_from_slice(&be.v[backend::V::X as usize]);
+    Ok(stats)
+}
+
+fn check_lengths(what: &str, n: usize, b: usize, x: usize) -> ComputeResult<()> {
+    if b != n || x != n {
+        return Err(ComputeError::Shape(format!(
+            "{what}: operator of dimension {n}, b of {b}, x of {x}"
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sparse::TripletBuilder;
+    use crate::testprob::{Support, q1_elasticity, q1_poisson};
 
     #[test]
     fn symcsr_is_an_operator() {
@@ -40,5 +146,159 @@ mod tests {
         op.apply(&[1.0, 1.0], &mut y);
         assert_eq!(op.dim(), 2);
         assert_eq!(y.map(f64::to_bits), [3.0f64, 4.0].map(f64::to_bits));
+    }
+
+    fn residual(a: &SymCsr, b: &[f64], x: &[f64]) -> f64 {
+        let mut ax = vec![0.0; b.len()];
+        a.spmv(x, &mut ax);
+        let r: f64 = ax.iter().zip(b).map(|(p, q)| (q - p).powi(2)).sum();
+        (r / cpu::dot(b, b)).sqrt()
+    }
+
+    #[test]
+    fn pcg_cpu_solves_poisson_with_every_preconditioner() {
+        let (a, b) = q1_poisson(12, None);
+        let job = JobCtx::detached();
+        let opts = PcgOpts {
+            rel_tol: 1e-10,
+            ..PcgOpts::default()
+        };
+        let jacobi = CpuJacobi::new(&a);
+        let mut its = Vec::new();
+        for m in [&IdentityPreconditioner as &dyn CpuPreconditioner, &jacobi] {
+            let mut x = vec![0.0; a.n()];
+            let s = pcg_cpu(&a, m, &b, &mut x, &opts, &job).unwrap();
+            assert!(s.converged, "{s:?}");
+            assert!(s.rel_residual <= 1e-10);
+            assert!(residual(&a, &b, &x) <= 1e-9, "{}", residual(&a, &b, &x));
+            assert_eq!(s.history.len(), s.iterations as usize + 1);
+            assert_eq!(s.history[0], (0, 1.0));
+            its.push(s.iterations);
+        }
+        // q1_poisson keeps the boundary rows with their assembled diagonal, so Jacobi helps.
+        assert!(its[1] <= its[0], "{its:?}");
+    }
+
+    #[test]
+    fn pcg_cpu_block_jacobi_beats_jacobi_on_elasticity() {
+        let (k, _, f) = q1_elasticity(8, Support::Clamped, 0.3);
+        let job = JobCtx::detached();
+        let opts = PcgOpts {
+            rel_tol: 1e-8,
+            ..PcgOpts::default()
+        };
+        let run = |m: &dyn CpuPreconditioner| {
+            let mut x = vec![0.0; k.n()];
+            let s = pcg_cpu(&k, m, &f, &mut x, &opts, &job).unwrap();
+            assert!(s.converged && residual(&k, &f, &x) <= 1e-7, "{s:?}");
+            s.iterations
+        };
+        let jac = run(&CpuJacobi::new(&k));
+        let block = run(&CpuBlockJacobi3::new(&k).unwrap());
+        assert!(block < jac, "block {block} vs Jacobi {jac}");
+    }
+
+    #[test]
+    fn pcg_cpu_edge_cases() {
+        let (a, b) = q1_poisson(6, None);
+        let job = JobCtx::detached();
+        let m = CpuJacobi::new(&a);
+        // Zero right-hand side: converged at iteration 0 with x unchanged at 0.
+        let mut x = vec![0.0; a.n()];
+        let s = pcg_cpu(&a, &m, &vec![0.0; a.n()], &mut x, &PcgOpts::default(), &job).unwrap();
+        assert!(s.converged && s.iterations == 0 && s.rel_residual == 0.0);
+        // max_iter: not converged, not an error.
+        let opts = PcgOpts {
+            rel_tol: 1e-14,
+            max_iter: 3,
+            ..PcgOpts::default()
+        };
+        let s = pcg_cpu(&a, &m, &b, &mut x, &opts, &job).unwrap();
+        assert!(!s.converged && s.iterations == 3, "{s:?}");
+        // Exact initial guess: converged at 0.
+        let s = pcg_cpu(
+            &a,
+            &m,
+            &b,
+            &mut x,
+            &PcgOpts {
+                rel_tol: 1e-14,
+                ..PcgOpts::default()
+            },
+            &job,
+        )
+        .unwrap();
+        let mut again = x.clone();
+        let s2 = pcg_cpu(&a, &m, &b, &mut again, &PcgOpts::default(), &job).unwrap();
+        assert!(s.converged && s2.converged && s2.iterations == 0, "{s2:?}");
+        // Shape and config errors.
+        let mut short = vec![0.0; 3];
+        assert!(matches!(
+            pcg_cpu(&a, &m, &b, &mut short, &PcgOpts::default(), &job),
+            Err(ComputeError::Shape(_))
+        ));
+        let nan = PcgOpts {
+            rel_tol: f64::NAN,
+            ..PcgOpts::default()
+        };
+        assert!(matches!(
+            pcg_cpu(&a, &m, &b, &mut x, &nan, &job),
+            Err(ComputeError::Config(_))
+        ));
+    }
+
+    #[test]
+    fn pcg_cpu_reports_a_breakdown_on_an_indefinite_matrix() {
+        let mut t = TripletBuilder::new(2);
+        t.push(0, 0, 1.0);
+        t.push(1, 1, -1.0);
+        let a = t.build().unwrap();
+        let mut x = vec![0.0; 2];
+        let s = pcg_cpu(
+            &a,
+            &IdentityPreconditioner,
+            &[1.0, 1.0],
+            &mut x,
+            &PcgOpts::default(),
+            &JobCtx::detached(),
+        )
+        .unwrap();
+        assert!(!s.converged, "{s:?}");
+        assert!(x.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn pcg_cpu_is_cancellable_and_deterministic() {
+        let (a, b) = q1_poisson(10, None);
+        let m = CpuJacobi::new(&a);
+        let token = amg_jobs::CancelToken::new();
+        token.cancel();
+        let mut x = vec![0.0; a.n()];
+        let e = pcg_cpu(
+            &a,
+            &m,
+            &b,
+            &mut x,
+            &PcgOpts::default(),
+            &JobCtx::with_token(token),
+        )
+        .unwrap_err();
+        assert!(matches!(e, ComputeError::Cancelled(_)), "{e:?}");
+        let solve = |threads| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    let mut x = vec![0.0; a.n()];
+                    let s = pcg_cpu(&a, &m, &b, &mut x, &PcgOpts::default(), &JobCtx::detached())
+                        .unwrap();
+                    (
+                        s.iterations,
+                        x.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    )
+                })
+        };
+        assert_eq!(solve(1), solve(5));
     }
 }

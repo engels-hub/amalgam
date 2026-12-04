@@ -151,6 +151,19 @@ impl Timing {
     }
 }
 
+/// GPU start and end of one labelled dispatch, from [`ComputeCtx::take_spans`]. Times count
+/// from an arbitrary device epoch, the same for every dispatch of one device, so the gaps
+/// between dispatches (and between submissions) can be measured.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DispatchSpan {
+    /// The kernel's label.
+    pub label: String,
+    /// When the dispatch started on the GPU.
+    pub start: Duration,
+    /// When it ended.
+    pub end: Duration,
+}
+
 /// Records dispatches into one encoder; submits in batches. Not Sync; one per job.
 pub struct ComputeCtx {
     gpu: Arc<Gpu>,
@@ -319,6 +332,32 @@ impl ComputeCtx {
         encoder.copy_buffer_to_buffer(src.buffer(), 0, dst.buffer(), 0, bytes);
     }
 
+    /// Records a copy of `bytes` bytes from `src` at `src_offset` to `dst` at `dst_offset`
+    /// (status readbacks into the caller's own staging buffers).
+    pub(crate) fn copy_buffer(
+        &mut self,
+        src: &wgpu::Buffer,
+        src_offset: u64,
+        dst: &wgpu::Buffer,
+        dst_offset: u64,
+        bytes: u64,
+    ) {
+        if bytes == 0 {
+            return;
+        }
+        let label = &self.label;
+        let device = self.gpu.device();
+        let encoder = self.encoder.get_or_insert_with(|| {
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
+        });
+        encoder.copy_buffer_to_buffer(src, src_offset, dst, dst_offset, bytes);
+    }
+
+    /// The index of the last submission of this context (`None` before the first).
+    pub(crate) fn last_submission(&self) -> Option<wgpu::SubmissionIndex> {
+        self.last_submission.clone()
+    }
+
     /// Submits the recorded work and releases the uniform slots.
     pub fn submit(&mut self) {
         self.flush();
@@ -402,21 +441,38 @@ impl ComputeCtx {
     /// `TIMESTAMP_QUERY`. Only submitted dispatches are reported, from at most the last
     /// 256 batches. Waits for the timestamps to arrive, so call it on a job thread.
     pub fn take_timings(&mut self) -> Vec<(String, Duration)> {
+        self.take_spans()
+            .into_iter()
+            .map(|s| {
+                let d = s.end.saturating_sub(s.start);
+                (s.label, d)
+            })
+            .collect()
+    }
+
+    /// Like [`ComputeCtx::take_timings`], with the GPU start and end of every dispatch instead
+    /// of its duration (CMP-08: GPU idle time between submissions). Empty without
+    /// `TIMESTAMP_QUERY`; consumes the same timings as `take_timings`.
+    pub fn take_spans(&mut self) -> Vec<DispatchSpan> {
         let Some(t) = &mut self.timing else {
             return Vec::new();
         };
-        let mut timings = Vec::new();
+        let mut spans = Vec::new();
         for batch in t.pending.drain(..) {
             // Without the device (lost) the timings of this batch simply do not exist.
             let Ok(ticks) = batch.ticks.wait() else {
                 continue;
             };
             for (label, pair) in batch.labels.iter().zip(ticks.chunks_exact(2)) {
-                let nanos = pair[1].saturating_sub(pair[0]) as f64 * t.nanos_per_tick;
-                timings.push((label.to_string(), Duration::from_nanos(nanos as u64)));
+                let at = |tick: u64| Duration::from_nanos((tick as f64 * t.nanos_per_tick) as u64);
+                spans.push(DispatchSpan {
+                    label: label.to_string(),
+                    start: at(pair[0]),
+                    end: at(pair[1].max(pair[0])),
+                });
             }
         }
-        timings
+        spans
     }
 }
 

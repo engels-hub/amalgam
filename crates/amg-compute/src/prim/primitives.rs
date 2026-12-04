@@ -73,7 +73,7 @@ impl Primitives {
     }
 
     /// The kernel `key`, compiled with `build()` on first use.
-    fn kernel(
+    pub(crate) fn kernel(
         &self,
         gpu: &Gpu,
         key: &str,

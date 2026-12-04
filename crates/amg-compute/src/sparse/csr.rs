@@ -238,6 +238,68 @@ impl SymCsr {
             });
     }
 
+    /// Row offsets of the full (both triangles) matrix: row `i` holds its strictly lower
+    /// entries, then its upper entries, columns ascending (CMP-08 `GpuCsr`).
+    #[cfg_attr(
+        not(feature = "gpu"),
+        allow(dead_code, reason = "used by the GPU solvers")
+    )]
+    pub(crate) fn full_row_ptr(&self) -> Vec<u64> {
+        let lower = self.lower();
+        let mut ptr = Vec::with_capacity(self.n + 1);
+        let mut total = 0u64;
+        ptr.push(0);
+        for i in 0..self.n {
+            total += (lower.row_ptr[i + 1] - lower.row_ptr[i]) as u64
+                + (self.row_ptr[i + 1] - self.row_ptr[i]) as u64;
+            ptr.push(total);
+        }
+        ptr
+    }
+
+    /// Column indices of the full matrix in the order of [`SymCsr::full_row_ptr`].
+    #[cfg_attr(
+        not(feature = "gpu"),
+        allow(dead_code, reason = "used by the GPU solvers")
+    )]
+    pub(crate) fn full_cols(&self, full_ptr: &[u64]) -> Vec<u32> {
+        let lower = self.lower();
+        let mut cols = vec![0u32; full_ptr[self.n] as usize];
+        par_rows(&mut cols, full_ptr, |i, out| {
+            let lo = &lower.cols[lower.row_ptr[i]..lower.row_ptr[i + 1]];
+            let up = &self.cols[self.row_ptr[i]..self.row_ptr[i + 1]];
+            out[..lo.len()].copy_from_slice(lo);
+            out[lo.len()..].copy_from_slice(up);
+        });
+        cols
+    }
+
+    /// Values of the full matrix in the order of [`SymCsr::full_row_ptr`], each converted by
+    /// `conv`.
+    #[cfg_attr(
+        not(feature = "gpu"),
+        allow(dead_code, reason = "used by the GPU solvers")
+    )]
+    pub(crate) fn full_vals<T: bytemuck::Zeroable + Copy + Send>(
+        &self,
+        full_ptr: &[u64],
+        conv: impl Fn(f64) -> T + Sync,
+    ) -> Vec<T> {
+        let lower = self.lower();
+        let mut vals = vec![T::zeroed(); full_ptr[self.n] as usize];
+        par_rows(&mut vals, full_ptr, |i, out| {
+            let lo = &lower.src[lower.row_ptr[i]..lower.row_ptr[i + 1]];
+            let up = &self.vals[self.row_ptr[i]..self.row_ptr[i + 1]];
+            for (o, &k) in out.iter_mut().zip(lo) {
+                *o = conv(self.vals[k]);
+            }
+            for (o, &v) in out[lo.len()..].iter_mut().zip(up) {
+                *o = conv(v);
+            }
+        });
+        vals
+    }
+
     /// `self + alpha·other` on the union of the two patterns (e.g. `K − σM`).
     ///
     /// # Errors
@@ -291,6 +353,34 @@ impl SymCsr {
     pub fn same_pattern(&self, other: &SymCsr) -> bool {
         self.n == other.n && self.row_ptr == other.row_ptr && self.cols == other.cols
     }
+}
+
+/// Fills `out` (laid out by the row offsets `ptr`) row by row on the rayon pool: `f(i, row)`
+/// writes row `i`. Rows are grouped in chunks of [`SPMV_ROWS_PER_TASK`].
+#[cfg_attr(
+    not(feature = "gpu"),
+    allow(dead_code, reason = "used by the GPU solvers")
+)]
+fn par_rows<T: Send>(out: &mut [T], ptr: &[u64], f: impl Fn(usize, &mut [T]) + Sync) {
+    let n = ptr.len() - 1;
+    // Split `out` into the chunks of rows first (sequential, O(n / chunk)), then fill in parallel.
+    let mut parts: Vec<(usize, &mut [T])> = Vec::with_capacity(n.div_ceil(SPMV_ROWS_PER_TASK));
+    let mut rest = out;
+    for start in (0..n).step_by(SPMV_ROWS_PER_TASK) {
+        let end = (start + SPMV_ROWS_PER_TASK).min(n);
+        let len = (ptr[end] - ptr[start]) as usize;
+        let (head, tail) = rest.split_at_mut(len);
+        parts.push((start, head));
+        rest = tail;
+    }
+    parts.into_par_iter().for_each(|(start, chunk)| {
+        let end = (start + SPMV_ROWS_PER_TASK).min(n);
+        let base = ptr[start];
+        for i in start..end {
+            let (a, b) = ((ptr[i] - base) as usize, (ptr[i + 1] - base) as usize);
+            f(i, &mut chunk[a..b]);
+        }
+    });
 }
 
 /// Small/test assembly: sums duplicates; an entry `(i, j)` with `j < i` is stored as `(j, i)`.
@@ -372,6 +462,22 @@ mod tests {
         (0..n)
             .map(|i| (0..n).map(|j| a.get(i, j)).collect())
             .collect()
+    }
+
+    #[test]
+    fn full_storage_has_both_triangles_in_column_order() {
+        let a = crate::testprob::q1_poisson(5, None).0;
+        let ptr = a.full_row_ptr();
+        let cols = a.full_cols(&ptr);
+        let vals = a.full_vals(&ptr, |v| v);
+        assert_eq!(ptr[a.n()] as usize, 2 * a.nnz() - a.n());
+        for i in 0..a.n() {
+            let row = ptr[i] as usize..ptr[i + 1] as usize;
+            assert!(cols[row.clone()].windows(2).all(|w| w[0] < w[1]), "row {i}");
+            for k in row {
+                assert_eq!(vals[k].to_bits(), a.get(i, cols[k] as usize).to_bits());
+            }
+        }
     }
 
     #[test]
