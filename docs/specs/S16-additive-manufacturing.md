@@ -210,6 +210,8 @@ Definitions and golden values are in note §§1–3. Rays run in body-local spac
     trying yaw in 15° steps. Convex NFPs are Minkowski sums, which needs no polygon library.
   - Objects that don't fit go to a new plate.
   - Deterministic: input order is sorted by area, descending, with ties broken by `ItemId`.
+  - As built (AM-05): convex hulls only (the exact projected outline is a leftover); details in
+    note §4.1 and the AM-05 Refinement log entry.
 - **3D packing (AM-14, SLS, P3):** voxel-based, first-fit decreasing in a height-field.
   Deferred, because the owner has no SLS printer.
 
@@ -684,6 +686,32 @@ pub const GUARD_PENALTY: f64 = 100.0; pub const MIN_CONTACT_AREA: f64 = 1.0; pub
 pub const SCREEN_RAYS: u32 = 4096; pub const MAX_HULL_POSES: usize = 64; pub const RESIN_COVERAGE: u32 = 64;
 pub const SEED_SEPARATION: f64 /* 10° */; pub const RESULT_SEPARATION: f64 /* 2° */; pub const REFINE_START_STEP: f64 /* 4° */;
 
+// ───────────────────────── amg_am::arrange (AM-05) ─────────────────────────
+pub const DEFAULT_ROTATION_STEP: f64 /* 15° */; pub const MAX_HULL_VERTICES: usize = 24; pub const SPACING_SEGMENTS: usize = 16;
+pub const DEFAULT_SPACING_FFF: f64 = 6.0; pub const DEFAULT_SPACING_RESIN: f64 = 3.0; pub const MAX_YAWS: usize = 360;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Align { #[default] Centre, FrontLeft }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ArrangeOrder { #[default] AreaDescending /* ties by key */, Given /* reference runs */ }
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArrangeOpts { pub spacing: f64, pub margin: f64 /* bed edges + keep-outs */, pub rotation_step: Option<f64> /* rad; None = keep yaw */,
+                         pub overflow: bool /* new plates */, pub align: Align, pub order: ArrangeOrder }
+impl Default for ArrangeOpts { /* 6 mm, margin 0, 15°, overflow, Centre, AreaDescending */ }
+impl ArrangeOpts { pub fn for_machine(m: &Machine) -> Self; /* resin: 3 mm */ pub fn yaws(&self) -> Vec<f64>; }
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArrangeItem { pub key: u64, pub hull: Vec<DVec2> /* footprint hull at the current placement, plate frame */ }
+impl ArrangeItem { pub fn from_mesh(key: u64, m: &IndexedMesh, p: &Placement) -> Self; }
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placed { pub key: u64, pub plate: usize /* 0 = target, 1.. = new */, pub yaw: f64, pub translation: DVec2,
+                    pub centre: DVec2 /* = new Placement::xy */, pub hull: Vec<DVec2> }
+impl Placed { pub fn placement(&self, base: &Placement) -> Placement; /* rot_z(yaw)·R, xy = centre, z kept */ }
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArrangeResult { pub placed: Vec<Placed>, pub unplaced: Vec<u64>, pub plates: usize, pub utilisation: f64 }
+impl ArrangeResult { pub fn on_plate(&self, plate: usize) -> impl Iterator<Item = &Placed>; pub fn overflowed(&self) -> usize; }
+/// Convex-NFP bottom-left fill over yaw steps, first fit over plates, overflow, alignment (note §4.1).
+/// `fixed`: footprints that stay on the target plate. Deterministic; parallel over yaws only.
+pub fn arrange(items: &[ArrangeItem], volume: &BuildVolume, fixed: &[Vec<DVec2>], opts: &ArrangeOpts, ctx: &JobCtx) -> Result<ArrangeResult, AmError>;
+
 // ───────────────────────── amg_am::handoff (AM-06) ─────────────────────────
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DetectSource { Registry, KnownDir, Path, User }
@@ -768,6 +796,7 @@ impl PrintSetup {
     pub fn remove_item(&mut self, id: ItemId) -> bool;
     pub fn item_mut(&mut self, id: ItemId) -> Option<&mut PlateItem>;
     pub fn add_plate(&mut self, name: &str) -> PlateId;
+    pub fn move_item(&mut self, id: ItemId, to: PlateId) -> bool; // AM-05: keeps id and data
     pub fn to_record(&self) -> ExtRecord;                   // deterministic JSON (BTreeMap order)
     pub fn from_record(r: &ExtRecord) -> Result<Self, AmFeatureError>;
     /// The one mutation path: whole-record replace.
@@ -801,6 +830,7 @@ pub fn migrate_print_setup(from: u32, v: serde_json::Value) -> Result<serde_json
 `am.add_bodies`, `am.place_face_down`, `am.drop`, `am.move_rotate`, `am.centre`,
 `am.overhang_toggle`, `am.auto_orient`, `am.arrange`, `am.send_to_slicer`, `am.export_3mf`,
 `am.edit_machine` (AM-16) and `am.printability_toggle` (AM-07) with the UI-02 registry.
+`am.arrange` opens the Arrange dialog since AM-05.
 
 **Expected from other specs** (requests, not edits; listed in the refinement report):
 - **S01:** `Design::exts_of_kind(&self, kind: &str) -> impl Iterator<Item = (&ExtKey, &ExtRecord)>`
@@ -855,7 +885,7 @@ Testing).
 | AM-10 | Profile import: `SlicerDataDirs::discover`, Orca JSON with `inherits` chain (user/system/install roots), Chitubox `.cfgx`, PrusaSlicer INI; `orca_process_critical_angle`; "save as user profile" in the AM-11 machine picker | AM-01, AM-11 | P1 | Done | 1. Fixture copies of the Orca system + user KE/KCM presets (committed under `testdata/am/profiles/`, values only, no personal G-code) resolve to 220 × 220 × 240 (user override) and 4 filament slots. 2. Abstract presets (`instantiation: false`) are not listed; a cycle and a missing parent each give an `Inherits` warning. 3. The Chitubox fixture gives the Mars 3 Pro values (143.43 × 89.60 × 175, 4098 × 2560). 4. A Prusa INI fixture parses `bed_shape`/`max_print_height`. 5. On the owner's machine `discover()` finds all three dirs (manual, PR). |
 | AM-04 | Orientation optimisation, CPU reference: stable hull poses, normal clusters, Fibonacci candidates, pattern-search refine, score terms + presets, fit guard, cosmetic face groups (setup record v2 + migration), Auto-Orient dialog in `amg-ui::am` showing the top 5 | AM-02, AM-12, MESH-16 | P1 | Review | On the test set (≥ 25 models: synthetic brackets/bridges/mushrooms/T/L/overhang ladders + corpus models): 1. The chosen score is ≤ the best of the 6 axis-aligned orientations ("manual" baseline) on 100 % of models and ≥ 10 % lower on ≥ 40 %. 2. Within 2 % of a brute-force 16 384-direction optimum on ≥ 90 %. 3. Deterministic (same output across runs and thread counts). 4. 100 k tris < 2 s, 1 M tris < 20 s (CPU, Min-support preset). 5. v1 setup records migrate to v2 on load. |
 | AM-13 | Orientation GPU scoring: per-direction classification dispatch, A-buffer support-volume pass, CMP-01 reductions; `ComputeBackend::Gpu/Auto` | AM-04, CMP-01, FND-09 | P1 | Todo | GPU support volume within 1 % of CPU at equal cell size on the test set, and the same best orientation on ≥ 95 % (ties within 0.5 % excepted). 1 M tris, 1 024 candidates + refine < 5 s on the RTX 5060 Ti. CPU fallback is used when there is no adapter (WARP test in CI). |
-| AM-05 | Arrange (2D): convex-hull footprints + spacing, convex NFP bottom-left-fill with 15° yaw steps, overflow to new plates, "Arrange" command | AM-03, AM-11 | P1 | Todo | 1. 50 random corpus items on the KE bed: no overlaps (SAT, spacing ≥ requested − 1e-6), all inside the volume, and plate utilisation within 15 % of an offline best-of-1000-random-orders reference. 2. Deterministic. 3. 100 items < 2 s. |
+| AM-05 | Arrange (2D): convex-hull footprints + spacing, convex NFP bottom-left-fill with 15° yaw steps, overflow to new plates, "Arrange" command | AM-03, AM-11 | P1 | Review | 1. 50 random corpus items on the KE bed: no overlaps (SAT, spacing ≥ requested − 1e-6), all inside the volume, and plate utilisation within 15 % of an offline best-of-1000-random-orders reference. 2. Deterministic. 3. 100 items < 2 s. |
 | AM-07 | Printability FFF/general: thin walls (MESH-11 vs nozzle/min feature), small features, layer islands and max bridge from a sliced preview (`section` per layer), report + overlay | AM-02, MESH-11, MESH-09 | P1 | Done | Synthetic cases: a 0.6 mm wall on a 0.4 mm nozzle profile (k = 2) is flagged and a 1 mm wall is not; a floating island at 10 mm is reported at the right layer ± 1; a 30 mm bridge measures 30 ± layer width. A 1 M-tri model at 0.2 mm layers < 10 s as a cancellable job. |
 | AM-15 | Printability resin: trapped volumes / suction cups (voxel flood fill along −d), drain-hole suggestions for enclosed cavities, per-layer cross-section area plot + peak, minimum island size vs pixel grid | AM-02, MESH-09 | P1 | Done | An upside-down cup (open towards the plate) is reported with its volume within 2 %. A hollow sphere has one enclosed cavity and a suggested hole at its lowest point. The cross-section area of a 20 mm cylinder equals π·10² ± 0.5 % per layer. Results feed the Resin orientation preset. 1 M tris at 0.05 mm layers < 15 s (job). |
 | AM-08 | Support preview (tree): support points from AM-02 (overhang sampling + islands), downward merging within the α cone, resin tips + raft, preview mesh + volume/contact count, optional "export with supports" for resin | AM-02, AM-15 | P1 | Todo | On the test set every support point is connected to the plate or part, no branch exceeds α from vertical, and preview supports do not intersect the part (MESH-19 check). Support volume is within 2× of the AM-02 estimate. 100 k-tri model < 3 s. |
@@ -1697,6 +1727,72 @@ Status `Review` (new UI). Every Done-when item has a test; evidence with all tab
   refining on-plate items off their stable poses (the thingi10k-129924 case); the owner's
   screenshot check of the dialog.
 
+### 2026-12-04 - AM-05 arrange (2D) (amg-am::arrange, amg-features::am, amg-ui::am)
+Status `Review` (new UI: the Arrange dialog, for the owner's look). Every Done-when item has a
+test; evidence in `D:/coding/amalgam-handoff/AM-05.md`. Method: note §4.1.
+- **Landed:** `crates/amg-am/src/arrange.rs` (`arrange`, `ArrangeOpts`, `ArrangeItem`, `Placed`,
+  `ArrangeResult`, `Align`, `ArrangeOrder`), tests `crates/amg-am/tests/arrange.rs`, bench
+  `crates/amg-am/benches/arrange.rs`, reference `tests/golden/am/arrange_reference.toml`;
+  `PrintSetup::move_item` in `amg-features::am`; the Arrange dialog `amg-ui::am::arrange`
+  (`ArrangeDialog`, `ArrangeFields`, `ArrangeOutcome`, `apply_to`) with the `am.arrange` command
+  enabled, and `AmLayer::arrange_preview` (`ArrangePreview`); kittests
+  `crates/amg-ui/tests/am_arrange.rs`.
+- **Algorithm:** convex footprint hulls (enclosed by ≤ 24-gons for packing), spacing as a
+  Minkowski sum with the 16-gon circumscribed about the spacing disc, convex NFPs as Minkowski
+  sums, inner-fit polygon from the bed's edge half-planes, bottom-left fill over vertex and
+  crossing candidates, 15° yaw steps evaluated in parallel (lowest top edge, then leftmost
+  right edge), first fit over plates, overflow to new plates, centred alignment. Only yaw about
+  the build axis is changed, so the AM-04 orientation (and the v2 record's cosmetic groups and
+  z mode) are kept.
+- **Done-when 1 (pass)** `fifty_random_corpus_items_on_the_ke_bed`: 50 seeded corpus items
+  (≤ 40 000 faces, random orientation, footprints 15–70 mm, random start positions) on the
+  Ender-3 V3 KE with the machine defaults (6 mm spacing, 15°, overflow, centred): 2 plates
+  (22 items overflowed), every item fits the volume (AM-03 `check_fit` on the stored
+  placement), no pair on a plate within 6 mm − 1e-6 (SAT `hulls_overlap`; smallest gap
+  6.0058 mm), build direction kept within 1e-12. Utilisation **0.6149** against the offline
+  best of 1 000 random orders **0.6160** (99.8 %; mean of the random orders 0.5745). The
+  reference is computed by the ignored test `arrange_reference_best_of_1000_random_orders`
+  (56 s, `AMG_BLESS=1` rewrites the file) and checked against the same item list.
+- **Done-when 2 (pass):** the same test repeats the run, shuffles the input order and runs in
+  rayon pools of 1, 4 and 16 threads: identical results (`ArrangeResult` equality, f64 bits).
+- **Done-when 3 (pass)** `hundred_items_under_two_seconds`: 100 corpus items (431 640
+  triangles), footprint hulls included: **0.24 s** (test profile, best of 3; 4 plates). Release
+  bench `arrange` (100 synthetic items, 2.53 M triangles): **217 ms** median. Asserted under
+  `AMG_STRICT_TIMING=1`.
+- **More tests:** four 100 mm squares fill a plate exactly at 6 mm and the fifth overflows (or is
+  unplaced without overflow); front-left alignment and the edge margin; a 250 mm strip fits only
+  when turned 45°; keep-out areas with margin, fixed items, a circular bed and an L-shaped
+  (non-convex) bed; an item larger than the bed opens no plate and is reported; cancel.
+- **UI:** *Arrange…* (`am.arrange`) opens a dialog on the active plate: scope (all items, or
+  only the selected ones, the default when part of the plate is selected; the others are kept
+  clear), spacing, edge distance, rotation about Z (15° / 30° / 45° / 90° steps or off),
+  alignment (centred on the bed or front-left) and overflow to new plates. Options are
+  remembered for the session. The arrangement runs as an `amg-jobs` job as soon as the dialog
+  opens and after each change (cancel and supersede), with a spinner, progress bar, message and
+  *Stop* (then *Arrange again*); OK reads "Computing…" while it runs. The result is previewed
+  on the plate (items going to new plates are not drawn) with a summary (items per plate, new
+  plates, utilisation, time, items that fit nowhere). OK applies it as one `SetExt` "Arrange"
+  (new plates "Plate N" for the overflow, moved items keep their ids); Cancel drops the
+  preview. Busy feedback: the only operation over 100 ms is the job (footprints + packing);
+  opening the dialog and OK do no vertex work on the UI thread.
+- **Deviations / choices:**
+  1. Footprints are convex hulls only; the optional exact projected outline via `section`
+     unions is not implemented (convex is what the Done-when asks; concave nesting is a
+     leftover).
+  2. Spacing is a circumscribed 16-gon, so corner-to-corner gaps can be up to 2 % larger than
+     asked; edge-to-edge gaps are exact.
+  3. Keep-out areas are used as their convex hulls (grown by the margin); a non-convex bed gets
+     the margin only along its convex hull, and the notch is checked exactly without margin.
+  4. Arrange works on the active plate; overflow always opens new plates (it does not fill other
+     existing plates). Non-mesh items stay where they are.
+  5. Alignment centres each plate's items as a block (like Orca/Prusa); it is skipped on the
+     target plate when fixed items are on it.
+  6. The command stays unpinned on the toolbar (like Auto-Orient), so the toolbar layout is
+     unchanged; pinning it is the owner's call.
+- **Leftovers (no new WPs):** concave footprints (section outlines, true NFPs); "arrange all
+  plates" (repacking items across existing plates); a one-key arrange without the dialog; the
+  owner's look at the dialog.
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -1800,3 +1896,15 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
   constants). The `am.auto_orient` command is enabled when the setup has items. It is still
   not pinned on the toolbar, so the toolbar layout is unchanged. No `amg-ui` framework change
   and no change to `amg-core`, `amg-jobs`, `amg-doc` or `amg-mesh`.
+
+### 2026-12-04 - AM-05 arrange (amg-am, amg-features::am, amg-ui::am)
+- Additive in `amg-am`: module `arrange` (see Interfaces). Inside the crate, `place::outside_bed`
+  is `pub(crate)` (the exact containment test of non-convex beds); the AM-03 API and results are
+  unchanged. New bench `arrange`, new golden `tests/golden/am/arrange_reference.toml`. No new
+  dependency.
+- `amg-features::am` (lane G): `PrintSetup::move_item` (additive; record format unchanged).
+- `amg-ui::am` (lane G): module `arrange` (`ArrangeDialog`, `ArrangeFields`, `ArrangeOutcome`,
+  `ItemMove`, `apply_to`, label constants), `layer::ArrangePreview` and
+  `AmLayer::arrange_preview`. The `am.arrange` command is enabled when the setup has items; it
+  stays unpinned. No `amg-ui` framework change and no change to `amg-core`, `amg-jobs`,
+  `amg-doc` or `amg-mesh`.

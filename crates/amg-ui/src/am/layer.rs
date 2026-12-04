@@ -27,7 +27,7 @@
 //! trapped resin and cavities are highlighted, drain holes and too-small islands marked and the
 //! peak cross-section outlined.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use amg_am::AmError;
@@ -135,12 +135,24 @@ struct Pending {
     handle: JobHandle<EvalOut, AmError>,
 }
 
+/// The Arrange dialog's live preview (AM-05): placements shown instead of the items' own, and
+/// the items that would move to new plates (not drawn on the active plate).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ArrangePreview {
+    /// New placements of items that stay on the active plate.
+    pub placements: BTreeMap<ItemId, Placement>,
+    /// Items that would move to new plates.
+    pub hidden: BTreeSet<ItemId>,
+}
+
 /// The Manufacture workspace's per-document state (see the module docs).
 pub struct AmLayer {
     /// The setup chosen in the browser or Plate panel (`None`: the newest).
     pub(crate) active: Option<ExtKey>,
     /// A placement shown instead of the item's own (Move/Rotate live preview).
     pub(crate) preview: Option<(ItemId, Placement)>,
+    /// The Arrange dialog's preview (AM-05).
+    pub(crate) arrange_preview: Option<ArrangePreview>,
     shown: Option<ExtKey>,
     evals: BTreeMap<ItemId, Eval>,
     evals_for: Option<ExtKey>,
@@ -192,6 +204,7 @@ impl AmLayer {
         AmLayer {
             active: None,
             preview: None,
+            arrange_preview: None,
             shown: None,
             evals: BTreeMap::new(),
             evals_for: None,
@@ -278,6 +291,31 @@ impl AmLayer {
     /// The Move/Rotate preview placement.
     pub fn preview(&self) -> Option<(ItemId, Placement)> {
         self.preview
+    }
+
+    /// The Arrange preview (AM-05).
+    pub fn arrange_preview(&self) -> Option<&ArrangePreview> {
+        self.arrange_preview.as_ref()
+    }
+
+    /// The placement item `id` is shown at: a dialog's preview, else its own.
+    fn shown_placement(&self, id: ItemId, own: Placement) -> Placement {
+        if let Some((p, pl)) = self.preview
+            && p == id
+        {
+            return pl;
+        }
+        self.arrange_preview
+            .as_ref()
+            .and_then(|a| a.placements.get(&id).copied())
+            .unwrap_or(own)
+    }
+
+    /// The Arrange preview moves item `id` to another plate (it is not drawn).
+    fn preview_hidden(&self, id: ItemId) -> bool {
+        self.arrange_preview
+            .as_ref()
+            .is_some_and(|a| a.hidden.contains(&id))
     }
 
     fn poll_pending(&mut self) {
@@ -507,10 +545,10 @@ impl AmLayer {
         let mut stale = Vec::new();
         let mut wants = Vec::new();
         for r in &resolved {
-            let placement = match self.preview {
-                Some((id, p)) if id == r.item.id => p,
-                _ => r.item.placement,
-            };
+            if self.preview_hidden(r.item.id) {
+                continue;
+            }
+            let placement = self.shown_placement(r.item.id, r.item.placement);
             let mut st = ItemStatus {
                 item: r.item.id,
                 body: r.item.body,
@@ -725,10 +763,7 @@ impl AmLayer {
             .map(|(id, e)| Want {
                 item: *id,
                 mesh: Arc::clone(&e.mesh),
-                placement: self
-                    .preview
-                    .filter(|(p, _)| p == id)
-                    .map_or(e.placement, |(_, p)| p),
+                placement: self.shown_placement(*id, e.placement),
             })
             .collect();
         self.resin_shown_for(&wants)
@@ -760,10 +795,7 @@ impl AmLayer {
             .map(|(id, e)| Want {
                 item: *id,
                 mesh: Arc::clone(&e.mesh),
-                placement: self
-                    .preview
-                    .filter(|(p, _)| p == id)
-                    .map_or(e.placement, |(_, p)| p),
+                placement: self.shown_placement(*id, e.placement),
             })
             .collect();
         self.printability_markers(&wants)

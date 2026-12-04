@@ -195,6 +195,48 @@ per-face terms with no visibility), and it is only used when columns are ill-def
   amg-ui::am hands these to RND-03/RND-07 as non-pickable helper items. `amg-render` never sees
   `amg-am` types.
 
+### 4.1 Arrange (AM-05)
+
+2D packing of the items of a plate by their convex footprints (`amg_am::arrange`).
+
+- **Footprint:** the AM-03 footprint hull at the item's current placement. Arrange only turns
+  an item about the build axis (`R' = rot_z(ψ)·R`), so the build direction chosen by
+  Auto-Orient is unchanged and the footprint just rotates in the plane. Hulls with more than
+  24 vertices are enclosed by a 24-gon for the packing (greedy removal of the edge whose
+  neighbours, extended to their crossing, add the least area); the exact hull still gives the
+  final `Placement::xy` (its bounding-box centre).
+- **Spacing:** the moving polygon `B` is grown by the 16-gon circumscribed about a disc of
+  radius `s` (Minkowski sum), so the distance between placed hulls is ≥ `s` (up to 2 % more at
+  corner-to-corner contacts). Keep-out areas are grown by the margin `m`; the bed's edge
+  half-planes are shifted inwards by `m`.
+- **No-fit polygons (Burke et al. 2007, convex case):** `NFP(P, B) = P ⊕ (−B)`, the Minkowski
+  sum of two convex polygons, built by merging the edge vectors sorted by angle from the
+  lowest vertices. The interior of the NFP is the set of reference positions where `B`
+  overlaps `P`. The **inner-fit polygon** of a convex bed is the intersection of the bed's
+  edge half-planes `n·t ≥ c + m − min_v n·v` (support of `B`), clipped from a box. A
+  non-convex bed uses its convex hull for the inner-fit polygon plus an exact containment test
+  (AM-03 `outside_bed`) of each candidate.
+- **Bottom-left fill:** candidates are the inner-fit vertices, the NFP vertices inside it, NFP
+  edges crossing inner-fit edges, and NFP edges crossing each other (only below the best
+  position found so far). Sorted by (y, x), the first feasible one (inside the inner-fit
+  polygon within 1e-9 mm, not strictly inside any NFP by more than 1e-9 mm) and then the
+  leftmost within 1e-6 mm of its height wins.
+- **Yaw:** every multiple of the step (15° default, 24 yaws) is tried in parallel; the yaw
+  whose placed footprint has the lowest top edge, then the leftmost right edge, wins (ties
+  within 1e-6 mm to the smaller yaw, so 0° keeps the item as it is). Choosing by the top edge
+  lays long parts along x, which fills rows.
+- **Plates:** first fit over the plates in order, with an area pre-check; an item that fits no
+  plate opens a new one (overflow), an item that does not fit an empty plate is unplaced. Fixed
+  items (not selected) are obstacles on the target plate.
+- **Order:** footprint area descending, ties by key. Against the best of 1 000 random orders
+  of the same packer, this order reached 99.8 % of the best utilisation on the 50-item corpus
+  test (mean of the random orders: 93 %).
+- **Alignment:** the packed items of each plate move together so their bounding box is centred
+  on the bed (slicers do the same), unless the plate holds fixed items or the shift would leave
+  the bed or touch a keep-out area (then x only, y only, or not at all).
+- **Utilisation** (the Done-when measure): footprint area over the area used, where every plate
+  but the last counts with the bed area and the last with the bounding box of its footprints.
+
 ---
 
 ## 5. Orientation optimisation (AM-04, AM-13)

@@ -165,6 +165,28 @@ impl PrintSetup {
             .find(|it| it.id == id)
     }
 
+    /// Moves item `id` to the end of plate `to`, keeping its id and data (AM-05: arrange
+    /// overflow). False if the item or the plate does not exist; true (and no change) if the
+    /// item is already on `to`.
+    pub fn move_item(&mut self, id: ItemId, to: PlateId) -> bool {
+        let Some(dst) = self.plates.iter().position(|p| p.id == to) else {
+            return false;
+        };
+        let Some((src, i)) = self
+            .plates
+            .iter()
+            .enumerate()
+            .find_map(|(pi, p)| p.items.iter().position(|it| it.id == id).map(|i| (pi, i)))
+        else {
+            return false;
+        };
+        if src != dst {
+            let it = self.plates[src].items.remove(i);
+            self.plates[dst].items.push(it);
+        }
+        true
+    }
+
     /// Adds an empty plate and returns its id.
     pub fn add_plate(&mut self, name: &str) -> PlateId {
         let id = PlateId(self.next_plate_id);

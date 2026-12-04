@@ -4,7 +4,7 @@
 //! - **Workspace and toolbar.** The *Manufacture* workspace with the ADDITIVE tab: groups
 //!   *Setup* (New Setup, Add Bodies, Remove), *Place* (Place on Plate, Drop, Move/Rotate,
 //!   Centre), *Analyse* (Overhang Analysis and Overhang Settings since AM-12; Auto-Orient since
-//!   AM-04; Arrange registered and disabled until AM-05) and *Output* (Send to Slicer, Export 3MF, Manufacture Settings).
+//!   AM-04; Arrange since AM-05) and *Output* (Send to Slicer, Export 3MF, Manufacture Settings).
 //!   Every command is also in S-key search. Every edit of a setup is one `Command::SetExt` (or
 //!   `AddExt` for a new setup) in one [`CommitBatch`], so it is one undo entry.
 //! - **Setup browser** ([`browser::SetupBrowser`]): Print Setups → setup (with the machine) →
@@ -48,12 +48,19 @@
 //! the best 5 with a score breakdown and the AM-02 metrics against the current orientation,
 //! previews the chosen one on the plate and applies it as one undo entry.
 //!
+//! AM-05 ([`arrange`]): Arrange packs the items of the active plate (or the selected ones) by
+//! their convex footprints with `amg_am::arrange`: spacing, edge distance, rotation about Z in
+//! steps, alignment and overflow to new plates. It runs as a job with progress and stop as soon
+//! as the dialog opens and after each option change, previews the result on the plate and
+//! applies it as one undo entry.
+//!
 //! AM-15 ([`resin`]): on a resin machine the same toggle also runs `amg_am::resin` (suction
 //! cups, trapped resin, enclosed cavities with drain-hole suggestions, the per-layer
 //! cross-section and islands at the pixel grid) as a job, highlights the pockets on the plate,
 //! marks drain holes and too-small islands, outlines the peak layer and adds a Resin block
 //! with the cross-section plot to the Plate panel.
 
+pub mod arrange;
 pub mod browser;
 pub mod dialogs;
 pub mod layer;
@@ -87,12 +94,13 @@ use crate::panel::{DockSlot, PanelDef};
 use crate::tool::{Tool, ToolInit};
 use amg_doc::EntityRef;
 
+pub use arrange::{ARRANGE_TITLE, ArrangeDialog, ArrangeFields, ArrangeOutcome};
 pub use browser::SetupBrowser;
 pub use dialogs::{
     AddBodiesDialog, EDIT_MACHINE_SETTINGS, MoveRotateDialog, NewSetupDialog,
     OverhangSettingsDialog, SAVE_AS_USER_PROFILE,
 };
-pub use layer::{AmLayer, ItemStatus, fit_message};
+pub use layer::{AmLayer, ArrangePreview, ItemStatus, fit_message};
 pub use machine_edit::{EDIT_MACHINE_TITLE, EditMachineDialog, MachineEditor, MachineFields};
 pub use orient::{AUTO_ORIENT_TITLE, AutoOrientDialog, OrientOutcome};
 pub use settings::{AmSettings, SettingsDialog};
@@ -348,10 +356,6 @@ fn has_items(env: &CmdEnv<'_>) -> Enablement {
     }
 }
 
-fn later_arrange(_: &CmdEnv<'_>) -> Enablement {
-    Enablement::disabled("Arrives with AM-05 (arrange)")
-}
-
 fn run_new_setup(cx: &mut AppCx<'_>) {
     let d = NewSetupDialog::new(cx);
     cx.open_dialog(Box::new(d));
@@ -485,11 +489,11 @@ fn run_auto_orient(cx: &mut AppCx<'_>) {
     }
 }
 
-fn run_later(cx: &mut AppCx<'_>) {
-    cx.notify(Notification::info(
-        "Not available yet",
-        "This command arrives with a later work package.",
-    ));
+fn run_arrange(cx: &mut AppCx<'_>) {
+    match ArrangeDialog::new(cx) {
+        Ok(d) => cx.open_dialog(Box::new(d)),
+        Err(why) => cx.notify(Notification::info(ARRANGE_TITLE, why)),
+    }
 }
 
 fn run_send(cx: &mut AppCx<'_>) {
@@ -699,12 +703,19 @@ fn commands() -> Vec<Cmd> {
             id: ARRANGE,
             icon: crate::icons::cmd::AM_ARRANGE,
             label: "Arrange…",
-            tooltip: "Pack the items on the plates (arrives with AM-05)",
-            keywords: &["arrange", "pack", "nest", "layout"],
+            tooltip: "Pack the items of the plate (or the selected ones) with spacing and rotation; what does not fit goes to new plates",
+            keywords: &[
+                "arrange",
+                "pack",
+                "nest",
+                "layout",
+                "auto arrange",
+                "spacing",
+            ],
             group: GROUP_ANALYSE,
             pinned: false,
-            action: CmdAction::Run(run_later),
-            enabler: Enabler::When(later_arrange),
+            action: CmdAction::Run(run_arrange),
+            enabler: Enabler::When(has_items),
         },
         Cmd {
             id: SEND_TO_SLICER,
