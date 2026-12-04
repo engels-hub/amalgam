@@ -1833,6 +1833,7 @@ Additive only; existing golden behaviour is unchanged.
   `diff_image_marks_mismatches`, `bless_round_trip_and_failure_files`, `warp_only_skips_off_warp`,
   `render_refuses_to_bless_off_warp_or_on_ci`, `diff_dir_is_under_the_target_directory`,
   `case_names_are_plain`, `default_thresholds_are_the_notes`.
+
 ### 2026-12-04 - GEN-03 (`amg-jobs::gpu`, lane F; minimal, flagged S00 interface change)
 Files: `crates/amg-jobs/src/gpu/mod.rs`. Reason: S14 GEN-03 Done-when 3 (8 M voxels in ≤ 1.5 GB
 of device memory).
