@@ -137,7 +137,10 @@ Matrix-free, node-wise (Dick/Wu "stencil" form): each node gathers the 27 neighb
 displacements through the 8 adjacent elements' `E_e · Ke` blocks. No atomics and no scatter, so
 each output DOF is written by one thread and the result is deterministic. Nodes whose 8 adjacent
 cells are all `Void`/`Obstacle` are inactive (u = 0, excluded from dot products); this keeps large
-obstacle regions free.
+obstacle regions free. As built in GEN-14: `Void`/`Obstacle` cells carry zero stiffness (not
+`E_min`; with `E_min` they acted as weak springs into the fixed inactive region), and the
+constrained operator per node is `P K P + d (I − P)` with `d` the mean diagonal of the node's
+stiffness block (S14 refinement log, 2026-12-04).
 
 ### 5.3 Preconditioner and Krylov method
 PCG (CMP-05 driver) preconditioned with one geometric multigrid V-cycle (Amir, Aage, Lazarov 2014,
@@ -152,6 +155,10 @@ PCG (CMP-05 driver) preconditioned with one geometric multigrid V-cycle (Amir, A
 - coarsest level: CPU sparse Cholesky (CMP-03), symbolic once, numeric refactor per design
   iteration (≤ 40 k DOF: milliseconds).
 
+Measured on the GEN-14 CPU f64 reference (coarse level ≤ 40 k DOF, 2+2 sweeps): a clamped
+cube from zero to 1e-8 takes 10 PCG iterations at 32³, 64³ and 128³, a 1000:1 contrast field 13
+at 32³ and 64³, the 200×20×20 cantilever 11 (S14 refinement log, 2026-12-04).
+
 ### 5.4 Constraints
 Every linear constraint is a per-node projector `P_n` (3×3, symmetric, idempotent): fixed axes zero
 their components, frictionless and symmetry remove the normal component, pin keeps only the axial
@@ -159,7 +166,8 @@ their components, frictionless and symmetry remove the normal component, pin kee
 which is SPD; loads are projected too. Prescribed non-zero displacement is not supported by the
 voxel solver (precheck error; Fusion's generative design does not offer it either). Coarse levels
 get a constraint mask: a coarse node is fixed in an axis if any of its fine children is (cheap and
-good enough for a preconditioner).
+good enough for a preconditioner). GEN-14 generalises this to oblique projectors: a coarse node
+takes the span of the constrained directions of the active fine nodes in its trilinear support.
 
 ### 5.5 Precision
 GPU precision is `R: GpuReal` (f64 where `SHADER_F64`, else f32; both paths tested, the f64 path through S15's local gate). `E_min = 1e-6 E_0` (the classic 1e-9 gives contrasts f32 PCG cannot resolve, and

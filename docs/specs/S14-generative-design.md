@@ -227,28 +227,35 @@ pub mod grid {                                   // GEN-01 (frame, sizing), GEN-
     pub fn build_grid(space: &DesignSpace, initial_fraction: f64, ctx: &JobCtx) -> Result<DesignGrid, TopoptError>;
 }
 
-pub mod bc {                                     // GEN-15
+pub mod bc {                                     // GEN-14 (types, landed), GEN-15 (voxel_case)
     use super::*;
-    /// Per-node linear constraint as a projector onto the free subspace.
+    /// Per-node linear constraint as a projector onto the free subspace (several on one node
+    /// combine to the span of their constrained directions).
     #[derive(Copy, Clone, Debug, PartialEq)]
     pub enum NodeConstraint {
         Fixed { axes: u8 /* amg_fem::model::Axes bits, global frame */ },
-        /// Remove the component along `n` (frictionless, symmetry).
+        /// Remove the component along `n` (frictionless, symmetry); `n` need not be unit.
         Normal { n: Vec3 },
         /// Keep only the component along `t` (pin with radial + tangential fixed).
         Line { t: Vec3 },
+    }
+    impl NodeConstraint {
+        /// `C = I − P` (row-major 3×3); `Invalid` for a zero/non-finite direction or axes > 7.
+        pub fn constrained(&self) -> Result<[f64; 9], TopoptError>;   // GEN-14
     }
     #[derive(Clone, Debug, Default)]
     pub struct VoxelCase {
         pub name: String,
         pub constraints: Vec<(u32 /* node */, NodeConstraint)>,
         pub loads: Vec<(u32 /* node */, [f64; 3] /* N */)>,
-        pub gravity: Option<Vec3>,                // mm/s², design-dependent body load
+        pub gravity: Option<Vec3>,                // mm/s², design-dependent body load ρ x̄ V g / 8 per node
         pub weight: f64,                          // compliance weight (1.0)
     }
     impl VoxelCase {
-        pub fn resultant(&self, frame: &grid::GridFrame) -> (Vec3, Vec3 /* moment about origin */);
-        /// Hash of the constraint set (cases with equal keys share MG coarse factorisations).
+        /// Nodal-load resultant and its moment about the world origin (gravity excluded).
+        pub fn resultant(&self, frame: &grid::GridFrame) -> (Vec3, Vec3 /* moment about origin */);   // GEN-14
+        /// Hash of the constraint set (GEN-15, optional: `VoxelFe` already shares one MG
+        /// hierarchy between cases with equal constraint sets by comparing them).
         pub fn constraint_key(&self) -> [u8; 32];
     }
     /// Maps an S13 load case onto the grid. `tris(target)` returns the world triangles of a
@@ -257,18 +264,24 @@ pub mod bc {                                     // GEN-15
     pub fn voxel_case(g: &grid::DesignGrid, case: &amg_fem::model::LoadCase,
                       tris: &dyn Fn(&amg_fem::model::Target) -> Vec<[Point3; 3]>,
                       patch_info: &dyn Fn(&amg_fem::model::Target) -> Option<amg_fem::mesh::PatchInfo>)
-        -> (VoxelCase, Vec<amg_fem::FemDiagnostic>);
+        -> (VoxelCase, Vec<amg_fem::FemDiagnostic>);                   // GEN-15
 }
 
-pub mod fe {                                     // GEN-14 (CPU, Ke), GEN-03 (GPU, MG)
+pub mod fe {                                     // GEN-14 (CPU, landed), GEN-03 (GPU)
     use super::*;
+    pub const DEFAULT_PENAL: f64 = 3.0;          // GEN-14: SIMP p for `g.initial` until set_densities
     #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct VoxelMaterial { pub e: f64, pub nu: f64, pub density: f64 /* t/mm³ */, pub yield_strength: Option<f64> }
-    impl VoxelMaterial { pub fn from_solid(m: &amg_fem::model::SolidMaterial) -> Result<VoxelMaterial, TopoptError>; }
-    /// 24×24 stiffness of a unit-modulus hx×hy×hz H8 (2×2×2 Gauss), node order (000,100,110,010,001,101,111,011).
+    impl VoxelMaterial {
+        pub fn validate(&self) -> Result<(), TopoptError>;   // GEN-14: e > 0, −1 < ν < ½, ρ ≥ 0, yield > 0
+        /// GEN-15 (needs FEM's `SolidMaterial`, not in amg-fem yet).
+        pub fn from_solid(m: &amg_fem::model::SolidMaterial) -> Result<VoxelMaterial, TopoptError>;
+    }
+    /// 24×24 stiffness of a unit-modulus hx×hy×hz H8 (2×2×2 Gauss, exact on a box), node order
+    /// (000,100,110,010,001,101,111,011), DOF 3a + c; exactly symmetric.
     pub fn h8_stiffness(h: [f64; 3], nu: f64) -> [[f64; 24]; 24];
-    #[derive(Clone)]
-    pub enum Backend { Cpu, Gpu(Arc<Gpu>) }
+    #[derive(Clone)]                              // + a manual Debug (Gpu has none)
+    pub enum Backend { Cpu, Gpu(Arc<amg_jobs::gpu::Gpu>) }   // Gpu → TopoptError::Gpu until GEN-03
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct FeSettings { pub rel_tol: f64 /* 1e-4 in loop */, pub final_tol: f64 /* 1e-6 */, pub max_iter: u32 /* 200 */,
                             pub e_min_ratio: f64 /* 1e-6 */, pub coarse_dofs: u32 /* 40_000 */, pub smoother_sweeps: u32 /* 2 */ }
@@ -280,25 +293,46 @@ pub mod fe {                                     // GEN-14 (CPU, Ke), GEN-03 (GP
     pub fn estimate_bytes(g: &grid::GridFrame, cases: usize, real_bytes: u32) -> u64;
     /// One DOF vector, the largest single buffer (checked against the device buffer limit).
     pub fn dof_vector_bytes(g: &grid::GridFrame, real_bytes: u32) -> u64;
-    /// Linear elastic voxel model; displacements stay on the backend between calls.
-    pub struct VoxelFe { /* grid, Ke, levels, per-case u, backend state */ }
+    /// Linear elastic voxel model; displacements stay on the backend between calls. Operator
+    /// `A = P K P + d (I − P)` per node (note §5.4); `E_e = E (e_min_ratio + x̄^p (1 − e_min_ratio))`
+    /// on Design/Preserve cells, 0 on Void/Obstacle cells; nodes with no Design/Preserve cell are
+    /// inactive (u = 0). One MG hierarchy per distinct constraint set.
+    #[derive(Debug)]
+    pub struct VoxelFe { /* frame, engine: Cpu(levels, hierarchies, cases) | Gpu (GEN-03) */ }
     impl VoxelFe {
+        /// Errors: Invalid (grid/material/settings/no case/node out of range/non-finite load/load
+        /// on an inactive node), Unconstrained(case), EmptySpace, NoConvergence (singular coarse
+        /// level: rigid-body motion left), Gpu (until GEN-03), Cancelled. Progress via `ctx`.
         pub fn new(g: &grid::DesignGrid, m: VoxelMaterial, cases: &[bc::VoxelCase], backend: Backend,
                    s: &FeSettings, ctx: &JobCtx) -> Result<VoxelFe, TopoptError>;
-        /// Estimated device (or host) bytes; delegates to `fe::estimate_bytes` (GEN-01).
+        /// `fe::estimate_bytes(g, cases, 8)` (CPU f64); GEN-03 passes its precision.
         pub fn estimate_bytes(g: &grid::GridFrame, cases: usize, s: &FeSettings) -> u64;
-        /// Physical densities x̄ per element (fixed cells included); rebuilds coarse levels.
+        pub fn frame(&self) -> &grid::GridFrame;                                   // GEN-14
+        /// Physical densities x̄ per element (fixed cells included), x̄ ∈ [0, 1], p ≥ 1;
+        /// re-averages coarse levels, re-estimates smoothers, refactors the coarsest level,
+        /// recomputes gravity loads.
         pub fn set_densities(&mut self, xbar: &[f32], penal: f64) -> Result<(), TopoptError>;
-        /// Solves case `c`, warm-started from its last solution.
+        /// Solves case `c`, warm-started from its last solution. NoConvergence at max_iter or
+        /// breakdown (the iterate stays as the next warm start).
         pub fn solve(&mut self, c: usize, tol: f64, ctx: &JobCtx) -> Result<SolveInfo, TopoptError>;
-        /// Solves K λ = rhs for an adjoint (stress, displacement); same operator as case `c`.
+        /// Solves K λ = rhs (3 per node, projected) for an adjoint; same operator as case `c`,
+        /// warm-started from the case's previous adjoint.
         pub fn solve_adjoint(&mut self, c: usize, rhs: &[f32], tol: f64, ctx: &JobCtx) -> Result<Vec<f32>, TopoptError>;
+        pub fn solve_adjoint_f64(&mut self, c: usize, rhs: &[f64], tol: f64, ctx: &JobCtx) -> Result<Vec<f64>, TopoptError>;  // GEN-14
         /// Element strain energy uₑᵀ Ke uₑ (unit modulus) for case `c`.
         pub fn element_energy(&self, c: usize, out: &mut [f32]) -> Result<(), TopoptError>;
+        pub fn element_energy_f64(&self, c: usize, out: &mut [f64]) -> Result<(), TopoptError>;  // GEN-14
+        /// fᵀu, mJ (0 before the first solve, NaN for a bad index).
         pub fn compliance(&self, c: usize) -> f64;
         /// Centroid von Mises per element (unit relaxation; caller applies x̄^q).
         pub fn element_von_mises(&self, c: usize, out: &mut [f32]) -> Result<(), TopoptError>;
+        /// Centroid stress, Voigt (xx, yy, zz, xy, yz, zx), solid modulus (GEN-16 sensitivities).
+        pub fn element_stress(&self, c: usize, out: &mut [[f64; 6]]) -> Result<(), TopoptError>;  // GEN-14
         pub fn displacement(&self, c: usize) -> Result<Vec<[f32; 3]>, TopoptError>;
+        pub fn displacement_f64(&self, c: usize) -> Result<Vec<f64>, TopoptError>;   // GEN-14: 3 per node
+        pub fn level_cells(&self) -> Vec<[u32; 3]>;      // GEN-14: cells per MG level, fine first
+        pub fn coarse_dofs(&self, c: usize) -> Option<usize>;   // GEN-14: rows of case c's coarse factor
+        pub fn hierarchies(&self) -> usize;              // GEN-14: distinct constraint sets
     }
 }
 
@@ -716,7 +750,7 @@ targets in note §11.
 |---|---|---|---|---|---|
 | GEN-01 | Generative study data model: `GenStudy` record (`gen.study`, v1), `to_record`/`from_record`, `command`, `new_gen_study_command`, `gen_studies`, `inputs_hash`, `outcome_state` (out-of-date), `pending`, `precheck`; `ExtRegistration` + migration stub (workspace UI moved to GEN-13) | FEM-01, FEM-13, DOC-05, DOC-07, MAT-06 | P1 | Done | 1. A study with 2 preserves, 1 obstacle, 1 symmetry plane, 2 load cases, 2 materials and 2 methods round-trips `to_record`/`from_record` and a `.amg` save→load→save with byte-identical `design.json`. 2. `SetExt` edits undo/redo to equal records. 3. Editing a preserve body's upstream feature, a material or a BC flips existing outcomes to `OutOfDate`; renaming the study does not. 4. `precheck` table test: no preserve, a load on a non-preserve face, a material without yield with `MinMass`, a tilted symmetry plane, overhang 70°, a memory estimate above the budget, each a named diagnostic. 5. A v2 record gives `TooNew`, a garbled one `Decode` (no panic). |
 | GEN-02 | Design-space voxelisation: `GridFrame`, `build_grid` (bounds default and padding, resolution, symmetry alignment, MG-friendly dims, additive aspect), cell classification from `MeshSdf` with offsets, thin-preserve and overlap diagnostics | IMP-03, MESH-03, BREP-08 | P1 | Done | 1. Box preserve 20 mm and sphere obstacle r = 10 mm with offset 2 at h = 1: every cell state equals the analytic rule of note §4.3 (`d ≤ offset + 0.5 h` for preserves, `d ≤ 12` for the sphere), evaluated in f64 at the cell centres. 2. Symmetry plane x = 0 lies on a node plane and the cell states are mirror-identical. 3. A 0.5 mm plate preserve at h = 1 still gets one cell layer and a thin-preserve warning. 4. Overlapping preserve/obstacle → `PreserveInObstacle` naming both. 5. With `build = (+Z, 55°)`, `hz / hx = tan 55°` within 1e-12. 6. Bench `topopt/voxelize-1m`: 1 M-triangle preserve set into 1 M voxels < 5 s. |
-| GEN-14 | Voxel FE CPU reference: `h8_stiffness` (any box aspect), matrix-free node-wise operator (f64, rayon), projector constraints, MG hierarchy (re-discretised coarse levels, trilinear transfers, Chebyshev–Jacobi, CMP-03 coarse Cholesky), `VoxelFe` with `Backend::Cpu`, compliance, element energy, centroid von Mises, adjoint solve | CMP-03 | P1 | Todo | 1. `Ke` is symmetric, PSD with exactly 6 zero eigenvalues (1e-10), and equals a 3×3×3-Gauss integration within 1e-12. 2. Patch test (uniform strain on a 4×4×4 block) gives exact stress (1e-10). 3. Cantilever 200×20×20 voxels, tip load: tip deflection within 3 % of Timoshenko. 4. MG-PCG iteration count to 1e-8 grows by < 50 % from 32³ to 128³ (mesh independence). 5. Pin/frictionless/symmetry projectors: a half model with symmetry gives the full model's compliance within 1e-6 relative. 6. Same inputs give bit-identical results across 1/4/16 threads. |
+| GEN-14 | Voxel FE CPU reference: `h8_stiffness` (any box aspect), matrix-free node-wise operator (f64, rayon), projector constraints, MG hierarchy (re-discretised coarse levels, trilinear transfers, Chebyshev–Jacobi, CMP-03 coarse Cholesky), `VoxelFe` with `Backend::Cpu`, compliance, element energy, centroid von Mises, adjoint solve | CMP-03 | P1 | Review | 1. `Ke` is symmetric, PSD with exactly 6 zero eigenvalues (1e-10), and equals a 3×3×3-Gauss integration within 1e-12. 2. Patch test (uniform strain on a 4×4×4 block) gives exact stress (1e-10). 3. Cantilever 200×20×20 voxels, tip load: tip deflection within 3 % of Timoshenko. 4. MG-PCG iteration count to 1e-8 grows by < 50 % from 32³ to 128³ (mesh independence). 5. Pin/frictionless/symmetry projectors: a half model with symmetry gives the full model's compliance within 1e-6 relative. 6. Same inputs give bit-identical results across 1/4/16 threads. |
 | GEN-03 | GPU voxel FE: WGSL matrix-free H8 operator (generic over `R: GpuReal`, node-wise, no atomics), GPU MG V-cycle (smoother, transfers, coarse level via CPU Cholesky), CMP-08 PCG driver, warm start, `Backend::Gpu`, memory estimate, device-loss handling | GEN-14, CMP-05, CMP-08, CMP-01 | P1 | Todo | 1. On 64³ random-density fields (x̄ ∈ [0.001, 1]) GPU displacements match the CPU f64 reference within 1e-4 in the relative energy norm. 2. Bench `budget/topopt-solve-1m`: 1 M voxels (100³ cantilever, SIMP field) from zero to rel. residual 1e-4 < 2 s; iteration counts recorded in note §5.3. 3. 8 M voxels: measured device memory ≤ 1.5 GB and one solve < 20 s. 4. Two runs are bit-identical. 5. A cancelled solve returns `Cancelled` within 1 s; a simulated device loss returns `TopoptError::Gpu`, not a hang. 6. Both precision paths pass item 1 (tolerance 1e-4 holds for f32 and f64): f32 on any device (CI WARP included) and f64 via S15's local f64 gate (`AMG_COMPUTE_PRECISION=f64`; skipped with a log line on devices without `SHADER_F64`). |
 | GEN-15 | Voxel BCs from S13 load cases: `bc::voxel_case` (constraints → node projectors on preserve cells; force, pressure, bearing, moment, remote force as area-weighted nodal loads; gravity as design-dependent load), `build_problem` glue in `amg-features::sim::generative` (bodies → `SpaceBody`, `resolve_load_case`, `target_triangles`) | GEN-02, GEN-14, FEM-13, FEM-03 | P1 | Todo | 1. For each load variant on the box, cylinder-with-hole and L-bracket fixtures, the nodal resultant force and moment equal the requested ones within 1e-9 relative. 2. All constrained and loaded nodes belong to `Preserve` cells; a target on a non-preserve face gives a diagnostic naming the BC. 3. Pin on a hole: the shaft-like preserve can rotate about the hole axis (zero reaction torque on the CPU solve). 4. A GEN-14 cantilever built through `build_problem` from a `.amg` fixture gives the programmatic model's compliance within 1 %. |
 | GEN-04 | SIMP core: variable map with symmetry, density filter (cone, PDE beyond 4 h), Heaviside projection with β continuation, OC, own MMA (`amg_topopt::mma`), `opt::optimize` for max stiffness with a mass target (one load case), iteration history, previews, termination/status | GEN-03, GEN-14 | P1 | Todo | 1. MMA reproduces Svanberg's documented toy problems to 1e-4 of the published optimum. 2. Golden: 3D cantilever 60×20×4 (vf 0.3, p 3, r 1.5) compliance within 2 % and volume within 0.1 % of the committed GNU Octave `top3d.m` reference with matching settings; 3D MBB half beam 96×32×16 with symmetry within 2 % of `top3D125.m`. 3. OC and MMA agree within 2 % on case 2's cantilever. 4. With projection, final grey measure < 5 %. 5. Bench `budget/topopt-1m-100it`: 1 M voxels, 100 iterations < 5 min (vision). 6. Symmetric study: mirrored densities bit-identical; two runs bit-identical. 7. Filter and projection sensitivities pass a finite-difference check (1e-5 relative, CPU f64). |
@@ -1008,6 +1042,102 @@ targets in note §11.
   GEN-18 surfaces it as a run error naming both bodies. GEN-15 `build_problem` tessellates
   bodies (BREP-08 at h/4) and builds `SpaceBody::from_mesh`.
 
+### 2026-12-04 - GEN-14 voxel FE CPU reference (lane F)
+- **Landed** in `crates/amg-topopt`: `src/bc.rs` (`NodeConstraint`, `VoxelCase`, the per-node
+  projector), `src/fe.rs` (`VoxelMaterial`, `Backend`, `VoxelFe`, `DEFAULT_PENAL`),
+  `src/fe/h8.rs` (`h8_stiffness`, centroid B, D, von Mises), `src/fe/cpu/{mod,level,mg}.rs`
+  (the CPU model, levels/operator/transfers, multigrid). Tests `tests/voxel_fe.rs` (12 tests)
+  plus unit tests (Ke, projectors, operator = assembly, Rᵀ = P, child means, tridiagonal
+  λmax); golden `tests/golden/topopt/voxel_fe.toml` (`AMG_BLESS=1`). Interfaces above are the
+  landed signatures.
+- **Design as built** (the reference GEN-03 mirrors).
+  - Operator per node `A = P K P + d (I − P)`, `d` = mean diagonal of the node's 3×3 stiffness
+    block (1 if 0): SPD, and the solution has no constrained component. Node-wise gather over
+    the ≤ 8 adjacent cells (neighbour values projected on the fly), no scatter, fixed order.
+    Axis-aligned constraints give exact 0/1 projectors (a symmetry `Normal{±y}` is the same mask
+    as `Fixed{y}`, bit-identical results); several constraints on a node combine to the span of
+    their constrained directions (3×3 Jacobi eigen-decomposition of `Σ Cₖ`).
+  - Moduli: SIMP on Design/Preserve cells, **0 on Void/Obstacle** (not `E_min`): with `E_min`
+    the void cells next to the inactive (u = 0) region acted as ground springs (measured 1.3e-4
+    relative compliance error on a 12×6×4 bar with a void half). Nodes with no Design/Preserve
+    cell are inactive (`P = 0`).
+  - MG (note §5.3): levels halve (cells `⌈c/2⌉`, CMP-05 `coarse_nodes` rule) while a level has
+    more than `coarse_dofs` DOFs, every axis ≥ 3 nodes and < `MAX_MG_LEVELS`; coarse moduli =
+    mean of the 8 children (padding 0), coarse cells active if any child is; coarse node
+    projector = span of the constrained directions of the active fine nodes in its trilinear
+    support (the note's "any fine child" rule); transfers `P_f T P_c` / `P_c Tᵀ P_f`,
+    gathers only. Smoother: CMP-05's Chebyshev–Jacobi exactly (degree 2, `[λ/30, 1.1 λ]`, 10
+    Lanczos steps on `D^{-1/2} A D^{-1/2}` from the same splitmix64 start vector,
+    `amg_compute::iter::chebyshev_coefficients`, first pre-sweep from zero), `smoother_sweeps`
+    down and up. Coarsest level: assembled (`Level::assemble`, pattern fixed by the
+    constraints) and factored by CMP-03 `Cholesky` with nested dissection, `threads: Some(1)`
+    (thread-count independent); `set_densities` refactors on the kept symbolic analysis.
+    Krylov: CMP-08 `pcg_cpu` (`LinearOperator`/`CpuPreconditioner`), `check_every` 1.
+  - Loads `P f` (nodal + gravity `ρ x̄ V g / 8` per element node); compliance `(P f)·u`;
+    element energy / stress / von Mises from projected `uₑ`; adjoint solves on the case's
+    operator with their own warm start. Cases with equal constraint sets share a hierarchy.
+- **Evidence** (16-thread dev machine, dev profile = opt-level 1; `cargo nextest run -p
+  amg-topopt`: 48 tests pass).
+  1. `Ke` for 5 boxes (cube, 1×2×0.5, 0.3×1×4.2 with ν 0.45, the 55° additive aspect with
+     ν 0, 0.01-scale with ν −0.2): bit-symmetric, exactly 6 eigenvalues ≤ 1e-10 λmax (cyclic
+     Jacobi), none negative, 7th > 1e-6 λmax; 2- vs 3-point Gauss max difference ≤ 1e-12 ×
+     max diagonal; row sums 0; Ke(2h) = 2 Ke(h). (1-point Gauss is rank deficient: checked.)
+  2. Patch test, 4×4×4 cells of 1×1.3×0.7 mm, σ = (10, −4, 6, 3, −2, 1.5) MPa as consistent
+     face tractions, 6 rigid-body supports: max relative centroid-stress error **7.2e-14** (one
+     level, 1 PCG iteration) and **8.3e-14** (two MG levels, 20 iterations to 1e-13); von Mises
+     exact.
+  3. Cantilever 200×20×20 (h 1 mm, E 1000, ν 0.3, 1 N uniform end traction, clamped root):
+     work-conjugate tip deflection **0.199846 mm** (centre node 0.199839) vs Timoshenko
+     0.201530 (bending 0.200000 + shear 0.001530, Cowper κ): **−0.84 %**. 2 levels, coarse
+     36 663 DOF, 11 iterations to 1e-8, 1.8 s.
+  4. Cube clamped at x = 0, shear traction at x = L, uniform density, from zero to 1e-8:
+     **32³: 10, 64³: 10, 128³: 10 iterations** (growth 0 %; 2/3/4 levels, coarse 16³ cells =
+     14 739 DOF in all three; 0.8 s / 5.8 s / 45 s; 128³ peak working set **799 MB** for
+     6.4 M DOF). Informative: a 1000:1 contrast field (x̄ = 0.001 spheres of r 9 mm on a 21 mm
+     lattice) takes 13 iterations at 32³ and 64³.
+  5. 16×8×6 beam with a mirror-symmetric SIMP field, symmetric loads and gravity: full vs 2 ×
+     half model with a symmetry plane: relative difference **1.4e-14** for `Normal{+y}`,
+     `Normal{−2y}` and `Fixed{y}` (the three bit-identical; plane nodes have u_y = 0 exactly).
+     Oblique frictionless (`Normal{(1, −2, 0.5)}`) and pins (`Line{(0.3, 1, −0.7)}`) on a
+     6×4×4 random-density block, three MG levels, vs an independent reduction (Ke from
+     `h8_stiffness`, per-node free bases, CMP-03 Cholesky): **6.4e-15**; frictionless nodes move
+     ⊥ n, pinned nodes ∥ t.
+  6. 20×12×10 cells with a void pocket and an obstacle slab, random x̄ ∈ [0.001, 1], two cases
+     with different constraints (two hierarchies, one with oblique normals and a pin, one with
+     gravity), three levels: new + solve + compliance + displacements + energies + von Mises,
+     then `set_densities`, a warm re-solve and an adjoint, in rayon pools of **1, 4 and 16
+     threads: all 36 630 values and the iteration counts (32, 44, 31) bit-identical**.
+  - Also: compliance sensitivity `−p x̄^{p−1}(E − E_min)·uₑᵀKeuₑ` vs central differences
+    (< 1e-5 relative, 5 elements); adjoint with rhs = load equals u; a converged warm start
+    takes 0 iterations and a 5 % density change re-solves in fewer iterations than cold;
+    inactive nodes exactly 0; gravity linear in x̄ (p = 1 → compliance ratio 0.5); invalid
+    inputs, a single pinned node (singular coarse level → `NoConvergence`), `max_iter`, cancel.
+  - Busy feedback: nothing here runs on the UI thread. `VoxelFe::new` and `solve` report
+    progress/cancel through `JobCtx` (`new` + `solve` take 0.8 s at 32³ and ~1 min at 128³ in
+    the dev profile), so GEN-18's run job owns them.
+- **Deviations.**
+  - `VoxelMaterial::from_solid` is not implemented: `amg_fem::model::SolidMaterial` does not
+    exist in amg-fem yet (only in S13's Interfaces). `VoxelMaterial::validate` is added;
+    GEN-15 adds `from_solid` with the S13 type.
+  - `bc::VoxelCase::constraint_key` is not implemented (GEN-15, optional): `VoxelFe` compares
+    the per-node constraint sets directly to share hierarchies. `voxel_case` stays GEN-15.
+  - `Backend::Gpu` is refused with `TopoptError::Gpu` until GEN-03. `Backend` derives no
+    `Debug` (`Gpu` has none); a manual `Debug` prints the variant.
+  - Additions: `DEFAULT_PENAL`, `VoxelFe::{frame, solve_adjoint_f64, element_energy_f64,
+    element_stress, displacement_f64, level_cells, coarse_dofs, hierarchies}`,
+    `NodeConstraint::constrained`, `VoxelMaterial::validate`. `solve` returns `NoConvergence`
+    (not `Ok`) when PCG stops at `max_iter`; `compliance` of a bad index is NaN.
+  - Void/Obstacle cells carry zero stiffness (see above), not `E_min` as note §5.2 implied.
+  - `FeSettings::coarse_dofs` keeps its 40 000 default: with it every test grid ends on a
+    ≤ 37 k-DOF coarse level and the iteration counts are mesh independent. CMP-05 measured 1 000
+    as faster for scalar Poisson on the GPU; GEN-03 should re-measure for elasticity.
+- **Leftovers.** GEN-03: mirror this operator, projector coarsening and smoother on the GPU
+  (CMP-05 `GridLevelOperator` carries only a per-DOF fixed mask: oblique projectors need either
+  an operator-side projection plus a conservative mask, or an extension of `Gmg`'s transfers —
+  decide in GEN-03), and compare against `displacement_f64`. GEN-15: `from_solid`,
+  `constraint_key`, `voxel_case`. No CPU budget exists (vision budgets are GPU, GEN-03); a
+  release-profile CPU timing at 1 M voxels is still to be recorded for the no-GPU fallback.
+
 ## Interface changes
 Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs"
 and as short notes in S08, S13, S15 and S16.
@@ -1025,3 +1155,11 @@ and as short notes in S08, S13, S15 and S16.
   (workspace; THIRD_PARTY row updated), dev-dependencies `amg-mesh` (`corpus`) and `criterion`.
   No shared crate (`amg-core`, `amg-jobs`, `amg-doc`, `amg-mesh`, `amg-implicit`, `amg-fem`)
   changed.
+### 2026-12-04: GEN-14 (lane F; additive)
+- `amg-topopt` (lane F): new `bc` module and `fe` items listed under Interfaces;
+  dev-dependencies `amg-testkit` and `toml` (workspace; THIRD_PARTY `toml` row updated). No
+  new third-party dependency.
+- `amg-compute` (S15, same lane; recorded under S15 Interface changes):
+  `iter::chebyshev_coefficients` made public and CPU-side (moved out of the GPU-only module,
+  unchanged), so the CPU voxel smoother shares CMP-05's coefficients. No other shared crate
+  touched.

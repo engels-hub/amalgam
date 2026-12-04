@@ -37,6 +37,26 @@ pub use gpu::{
     GpuSolveStats, GpuSystem, Jacobi, pcg_gpu, solve_gpu,
 };
 
+/// `(c1_k, c2_k)` of the Chebyshev steps on `[lo, hi]`: step 0 is `d = res / θ`, step
+/// `k ≥ 1` is `d = ρ_k ρ_{k−1} d + (2ρ_k / δ) res` with `θ = (hi + lo)/2`, `δ = (hi − lo)/2`,
+/// `σ = θ/δ`, `ρ_0 = 1/σ`, `ρ_k = 1/(2σ − ρ_{k−1})` (Saad, Alg. 12.1).
+///
+/// The GPU `Chebyshev` smoother and S14's CPU voxel multigrid (GEN-14) share these
+/// coefficients (public and CPU-side since GEN-14; S15 Interface changes).
+pub fn chebyshev_coefficients(lo: f64, hi: f64, degree: u32) -> Vec<(f64, f64)> {
+    let theta = 0.5 * (hi + lo);
+    let delta = 0.5 * (hi - lo);
+    let sigma = theta / delta;
+    let mut rho = 1.0 / sigma;
+    let mut out = vec![(0.0, 1.0 / theta)];
+    for _ in 1..degree {
+        let next = 1.0 / (2.0 * sigma - rho);
+        out.push((next * rho, 2.0 * next / delta));
+        rho = next;
+    }
+    out
+}
+
 /// A symmetric CPU operator in f64 (`y = A·x`).
 pub trait LinearOperator: Send + Sync {
     /// Rows (= columns).

@@ -619,10 +619,12 @@ dependencies = [
  "amg-implicit",
  "amg-jobs",
  "amg-mesh",
+ "amg-testkit",
  "criterion 0.8.2",
  "rayon",
  "serde",
  "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]

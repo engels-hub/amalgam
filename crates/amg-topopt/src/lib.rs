@@ -10,13 +10,16 @@
 //! ([`Axis`], [`AxisDir`], [`grid::Resolution`], [`grid::GridFrame`], [`fe::FeSettings`],
 //! [`opt`]'s objective, limits, manufacturing methods, settings and outcome metrics), the grid
 //! sizing and memory estimate the study precheck uses, and [`TopoptError`]. GEN-02 added the
-//! design-space voxelisation ([`grid::build_grid`]). Later WPs add the behaviour (FE
-//! GEN-14/GEN-03, optimisation GEN-04..) without changing the
+//! design-space voxelisation ([`grid::build_grid`]). GEN-14 added the CPU f64 voxel FE
+//! reference ([`fe::VoxelFe`], [`fe::h8_stiffness`], [`bc::NodeConstraint`],
+//! [`bc::VoxelCase`]). Later WPs add the rest (GPU FE GEN-03, optimisation GEN-04..) without
+//! changing the
 //! serde shapes of these types: a shape change needs a `gen.study` version bump and a migration
 //! step in `amg_features::sim::generative`.
 //!
 //! Units are the `amg-core` canonical system: mm, t, s → N, MPa, mJ; angles in radians.
 
+pub mod bc;
 pub mod fe;
 pub mod grid;
 pub mod opt;

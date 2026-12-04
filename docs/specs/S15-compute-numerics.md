@@ -1678,6 +1678,12 @@ for the golden file. `half` was already in use (CMP-07).
   recorded; GEN-03 to add the H8 pair.
 
 ## Interface changes
+### 2026-12-04: from GEN-14 (lane F; applied, additive)
+- **`amg-compute::iter`:** `chebyshev_coefficients(lo, hi, degree) -> Vec<(f64, f64)>` moved
+  out of the GPU-only `iter::gpu::precond` (where it was `pub(crate)`) into `iter` as a public,
+  CPU-side function, unchanged. The GPU `Chebyshev` imports it from there; S14's CPU voxel
+  multigrid (GEN-14) uses the same coefficients so its smoother is the f64 twin of CMP-05's.
+  No behaviour change; CMP-08's Chebyshev tests pass unchanged.
 ### 2026-12-04: from CMP-05 (lane F; applied, additive)
 - **`amg-compute` (CMP-08 code, same lane):** `Chebyshev::update` (public); the λmax estimate
   uses a kept workspace and its own fixed-tree dots (see the CMP-05 log), `Chebyshev::new`'s

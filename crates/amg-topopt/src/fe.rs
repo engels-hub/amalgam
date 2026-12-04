@@ -1,13 +1,29 @@
-//! Voxel finite elements: settings and the memory estimate (note §5).
+//! Voxel finite elements (note §5).
 //!
-//! GEN-01 adds the serialized [`FeSettings`], [`SolveInfo`] and [`estimate_bytes`] (note §5.6),
-//! which the study precheck compares with the memory budget. GEN-14 (CPU reference) and GEN-03
-//! (GPU) add the operator, the multigrid hierarchy and `VoxelFe`, whose `estimate_bytes` should
-//! delegate here (and refine the constants once measured).
+//! GEN-01 added the serialized [`FeSettings`], [`SolveInfo`] and [`estimate_bytes`] (note
+//! §5.6), which the study precheck compares with the memory budget. GEN-14 adds the CPU f64
+//! reference: the H8 element ([`h8_stiffness`]), [`VoxelMaterial`], and [`VoxelFe`] with
+//! [`Backend::Cpu`] — a matrix-free node-wise operator `P K P + d (I − P)` with per-node
+//! constraint projectors (note §5.4), preconditioned by a geometric-multigrid V-cycle
+//! (re-discretised coarse levels, trilinear transfers, Chebyshev–Jacobi, CMP-03 Cholesky on the
+//! coarsest level) inside CMP-08's `pcg_cpu`. GEN-03 adds the GPU backend behind the same API.
+//!
+//! Units: mm, N, MPa, t; displacements mm, compliance mJ (N·mm).
 
+mod cpu;
+mod h8;
+
+use std::sync::Arc;
+
+use amg_jobs::JobCtx;
+use amg_jobs::gpu::Gpu;
 use serde::{Deserialize, Serialize};
 
-use crate::grid::GridFrame;
+use crate::TopoptError;
+use crate::bc::VoxelCase;
+use crate::grid::{DesignGrid, GridFrame};
+
+pub use h8::h8_stiffness;
 
 /// Linear-solver settings of the voxel model.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -74,6 +90,360 @@ pub fn dof_vector_bytes(g: &GridFrame, real_bytes: u32) -> u64 {
     g.node_count_u64()
         .saturating_mul(3)
         .saturating_mul(u64::from(real_bytes))
+}
+
+/// The SIMP penalty [`VoxelFe::new`] applies to the grid's initial densities (until the first
+/// [`VoxelFe::set_densities`]).
+pub const DEFAULT_PENAL: f64 = 3.0;
+
+/// Isotropic linear-elastic material of the voxel model.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VoxelMaterial {
+    /// Young's modulus of solid material, MPa.
+    pub e: f64,
+    /// Poisson's ratio.
+    pub nu: f64,
+    /// Density, t/mm³ (gravity loads, mass).
+    pub density: f64,
+    /// Yield strength, MPa (stress-constrained studies).
+    pub yield_strength: Option<f64>,
+}
+
+impl VoxelMaterial {
+    /// Checks `e > 0`, `−1 < ν < ½`, `density ≥ 0` and a positive yield strength, all finite.
+    ///
+    /// # Errors
+    /// [`TopoptError::Invalid`] naming the offending value.
+    pub fn validate(&self) -> Result<(), TopoptError> {
+        let bad = |what: &str, v: f64| Err(TopoptError::Invalid(format!("material {what} {v}")));
+        if !(self.e.is_finite() && self.e > 0.0) {
+            return bad("Young's modulus", self.e);
+        }
+        if !(self.nu.is_finite() && self.nu > -1.0 && self.nu < 0.5) {
+            return bad("Poisson's ratio", self.nu);
+        }
+        if !(self.density.is_finite() && self.density >= 0.0) {
+            return bad("density", self.density);
+        }
+        if let Some(y) = self.yield_strength
+            && !(y.is_finite() && y > 0.0)
+        {
+            return bad("yield strength", y);
+        }
+        Ok(())
+    }
+}
+
+/// Where the voxel model runs.
+#[derive(Clone)]
+pub enum Backend {
+    /// The f64 CPU reference (rayon), always available.
+    Cpu,
+    /// A wgpu device (GEN-03; until then [`VoxelFe::new`] refuses it).
+    Gpu(Arc<Gpu>),
+}
+
+impl std::fmt::Debug for Backend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Backend::Cpu => f.write_str("Cpu"),
+            Backend::Gpu(_) => f.write_str("Gpu"),
+        }
+    }
+}
+
+/// Linear elastic voxel model of a [`DesignGrid`] with SIMP moduli
+/// `E_e = E (e_min_ratio + x̄_e^p (1 − e_min_ratio))` on `Design` and `Preserve` cells (`Void`
+/// and `Obstacle` cells carry no stiffness), one or more load cases, and the solution per case
+/// kept on the backend between calls (warm starts).
+///
+/// Nodes whose adjacent cells are all `Void`/`Obstacle` are inactive (displacement 0, note
+/// §5.2). Constraints are per-node projectors (note §5.4); loads are projected too, so a load
+/// component along a constrained direction is taken by the support. Cases with the same
+/// constraints share one multigrid hierarchy.
+pub struct VoxelFe {
+    frame: GridFrame,
+    engine: Engine,
+}
+
+enum Engine {
+    Cpu(Box<cpu::CpuFe>),
+}
+
+impl std::fmt::Debug for VoxelFe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VoxelFe")
+            .field("frame", &self.frame)
+            .field("levels", &self.level_cells())
+            .finish_non_exhaustive()
+    }
+}
+
+/// `f64` to `f32` output.
+fn to_f32(src: &[f64], out: &mut [f32]) {
+    for (o, v) in out.iter_mut().zip(src) {
+        *o = *v as f32;
+    }
+}
+
+impl VoxelFe {
+    /// Builds the model: levels (halving until a level has at most `s.coarse_dofs` DOFs, an
+    /// axis has fewer than 3 nodes, or [`MAX_MG_LEVELS`](crate::grid::MAX_MG_LEVELS) are
+    /// reached), one multigrid hierarchy per distinct constraint set, the coarse
+    /// factorisations, and the SIMP moduli of `g.initial` with [`DEFAULT_PENAL`]. Reports
+    /// progress through `ctx` (seconds at 1 M voxels: run it in a job).
+    ///
+    /// # Errors
+    /// [`TopoptError::Invalid`] for an inconsistent grid, a bad material or setting, no case,
+    /// or a constraint or load on a node outside the grid, a non-finite load, or a load on an
+    /// inactive node; [`TopoptError::Unconstrained`] for a case without an effective
+    /// constraint; [`TopoptError::EmptySpace`] without design or preserve cells;
+    /// [`TopoptError::NoConvergence`] when the coarse level is singular (rigid-body motion
+    /// left); [`TopoptError::Gpu`] for [`Backend::Gpu`] (GEN-03); `Cancelled`.
+    pub fn new(
+        g: &DesignGrid,
+        m: VoxelMaterial,
+        cases: &[VoxelCase],
+        backend: Backend,
+        s: &FeSettings,
+        ctx: &JobCtx,
+    ) -> Result<VoxelFe, TopoptError> {
+        m.validate()?;
+        validate_settings(s)?;
+        let f = &g.frame;
+        if f.dims.contains(&0) || f.h.iter().any(|h| !(h.is_finite() && *h > 0.0)) {
+            return Err(TopoptError::Invalid(format!(
+                "grid of {:?} cells of size {:?}",
+                f.dims, f.h
+            )));
+        }
+        if f.node_count_u64().saturating_mul(3) > u64::from(u32::MAX) {
+            return Err(TopoptError::Invalid(format!(
+                "grid of {:?} cells exceeds the u32 DOF index range",
+                f.dims
+            )));
+        }
+        let elems = f.elem_count();
+        if g.cells.len() != elems || g.initial.len() != elems {
+            return Err(TopoptError::Invalid(format!(
+                "{} cell states and {} initial densities for {elems} elements",
+                g.cells.len(),
+                g.initial.len()
+            )));
+        }
+        if let Some(bad) = g.initial.iter().find(|v| !(0.0..=1.0).contains(*v)) {
+            return Err(TopoptError::Invalid(format!(
+                "initial density {bad} outside [0, 1]"
+            )));
+        }
+        if cases.is_empty() {
+            return Err(TopoptError::Invalid("no load case".to_owned()));
+        }
+        let engine = match backend {
+            Backend::Cpu => Engine::Cpu(Box::new(cpu::CpuFe::new(
+                g,
+                m,
+                cases,
+                s,
+                DEFAULT_PENAL,
+                ctx,
+            )?)),
+            Backend::Gpu(_) => {
+                return Err(TopoptError::Gpu(
+                    "the GPU voxel solver is not available yet (GEN-03); use Backend::Cpu"
+                        .to_owned(),
+                ));
+            }
+        };
+        Ok(VoxelFe {
+            frame: f.clone(),
+            engine,
+        })
+    }
+
+    /// Estimated bytes of the model; delegates to [`estimate_bytes`] in f64 (the CPU
+    /// reference's precision).
+    pub fn estimate_bytes(g: &GridFrame, cases: usize, _s: &FeSettings) -> u64 {
+        estimate_bytes(g, cases, 8)
+    }
+
+    /// The element grid.
+    pub fn frame(&self) -> &GridFrame {
+        &self.frame
+    }
+
+    /// Sets the physical densities `x̄` per element (fixed cells included) and the SIMP
+    /// penalty; re-averages the coarse levels, re-estimates the smoothers, refactors the
+    /// coarsest level and recomputes gravity loads.
+    ///
+    /// # Errors
+    /// [`TopoptError::Invalid`] for a wrong length, a density outside `[0, 1]` or a penalty
+    /// below 1; [`TopoptError::NoConvergence`] when a coarse level becomes singular.
+    pub fn set_densities(&mut self, xbar: &[f32], penal: f64) -> Result<(), TopoptError> {
+        match &mut self.engine {
+            Engine::Cpu(c) => c.set_densities(xbar, penal),
+        }
+    }
+
+    /// Solves case `c` to relative residual `tol`, warm-started from its last solution.
+    ///
+    /// # Errors
+    /// [`TopoptError::NoConvergence`] when PCG reaches `max_iter` or breaks down (the iterate
+    /// is kept as the next warm start); `Invalid` for a bad case index or tolerance;
+    /// `Cancelled`.
+    pub fn solve(&mut self, c: usize, tol: f64, ctx: &JobCtx) -> Result<SolveInfo, TopoptError> {
+        match &mut self.engine {
+            Engine::Cpu(m) => m.solve(c, tol, ctx),
+        }
+    }
+
+    /// Solves `K λ = rhs` for an adjoint (stress, displacement) with case `c`'s operator
+    /// (its constraints; `rhs` is projected). `rhs` has 3 entries per node; warm-started from
+    /// the case's previous adjoint.
+    ///
+    /// # Errors
+    /// As [`VoxelFe::solve`]; `Invalid` for a wrong length.
+    pub fn solve_adjoint(
+        &mut self,
+        c: usize,
+        rhs: &[f32],
+        tol: f64,
+        ctx: &JobCtx,
+    ) -> Result<Vec<f32>, TopoptError> {
+        let rhs: Vec<f64> = rhs.iter().map(|&v| f64::from(v)).collect();
+        let x = self.solve_adjoint_f64(c, &rhs, tol, ctx)?;
+        Ok(x.iter().map(|&v| v as f32).collect())
+    }
+
+    /// [`VoxelFe::solve_adjoint`] in f64 (GEN-14 addition: sensitivity checks need f64).
+    ///
+    /// # Errors
+    /// As [`VoxelFe::solve_adjoint`].
+    pub fn solve_adjoint_f64(
+        &mut self,
+        c: usize,
+        rhs: &[f64],
+        tol: f64,
+        ctx: &JobCtx,
+    ) -> Result<Vec<f64>, TopoptError> {
+        match &mut self.engine {
+            Engine::Cpu(m) => m.solve_adjoint(c, rhs, tol, ctx),
+        }
+    }
+
+    /// Element strain energy `uₑᵀ Ke uₑ` with the unit-modulus `Ke` for case `c` (multiply by
+    /// `E_e` for the energy, by `−p x̄^{p−1}(E − E_min)` for the compliance sensitivity).
+    ///
+    /// # Errors
+    /// `Invalid` for a bad case index or output length.
+    pub fn element_energy(&self, c: usize, out: &mut [f32]) -> Result<(), TopoptError> {
+        let mut v = vec![0.0; out.len()];
+        self.element_energy_f64(c, &mut v)?;
+        to_f32(&v, out);
+        Ok(())
+    }
+
+    /// [`VoxelFe::element_energy`] in f64 (GEN-14 addition).
+    ///
+    /// # Errors
+    /// As [`VoxelFe::element_energy`].
+    pub fn element_energy_f64(&self, c: usize, out: &mut [f64]) -> Result<(), TopoptError> {
+        match &self.engine {
+            Engine::Cpu(m) => m.element_energy(c, out),
+        }
+    }
+
+    /// Compliance `fᵀu` of case `c`, mJ (0 before the first solve, NaN for a bad index).
+    pub fn compliance(&self, c: usize) -> f64 {
+        match &self.engine {
+            Engine::Cpu(m) => m.compliance(c),
+        }
+    }
+
+    /// Centroid von Mises stress per element, MPa, with the solid modulus (unit relaxation;
+    /// the caller applies `x̄^q`).
+    ///
+    /// # Errors
+    /// As [`VoxelFe::element_energy`].
+    pub fn element_von_mises(&self, c: usize, out: &mut [f32]) -> Result<(), TopoptError> {
+        let mut v = vec![0.0; out.len()];
+        match &self.engine {
+            Engine::Cpu(m) => m.element_von_mises(c, &mut v)?,
+        }
+        to_f32(&v, out);
+        Ok(())
+    }
+
+    /// Centroid stress per element, MPa, Voigt `(xx, yy, zz, xy, yz, zx)`, with the solid
+    /// modulus (GEN-14 addition; GEN-16's stress sensitivities need the tensor).
+    ///
+    /// # Errors
+    /// As [`VoxelFe::element_energy`].
+    pub fn element_stress(&self, c: usize, out: &mut [[f64; 6]]) -> Result<(), TopoptError> {
+        match &self.engine {
+            Engine::Cpu(m) => m.element_stress(c, out),
+        }
+    }
+
+    /// Nodal displacements of case `c`, mm, per grid node.
+    ///
+    /// # Errors
+    /// `Invalid` for a bad case index.
+    pub fn displacement(&self, c: usize) -> Result<Vec<[f32; 3]>, TopoptError> {
+        let u = self.displacement_f64(c)?;
+        Ok(u.chunks_exact(3)
+            .map(|v| [v[0] as f32, v[1] as f32, v[2] as f32])
+            .collect())
+    }
+
+    /// [`VoxelFe::displacement`] in f64, 3 entries per node (GEN-14 addition: the reference
+    /// GEN-03 compares against).
+    ///
+    /// # Errors
+    /// As [`VoxelFe::displacement`].
+    pub fn displacement_f64(&self, c: usize) -> Result<Vec<f64>, TopoptError> {
+        match &self.engine {
+            Engine::Cpu(m) => m.displacement(c),
+        }
+    }
+
+    /// Cells per axis of every multigrid level, fine first (the last is factored).
+    pub fn level_cells(&self) -> Vec<[u32; 3]> {
+        match &self.engine {
+            Engine::Cpu(m) => m.level_cells(),
+        }
+    }
+
+    /// Rows of the coarse factorisation used by case `c` (`None` for a bad index).
+    pub fn coarse_dofs(&self, c: usize) -> Option<usize> {
+        match &self.engine {
+            Engine::Cpu(m) => m.coarse_dofs(c),
+        }
+    }
+
+    /// Number of multigrid hierarchies (distinct constraint sets among the cases).
+    pub fn hierarchies(&self) -> usize {
+        match &self.engine {
+            Engine::Cpu(m) => m.hierarchies(),
+        }
+    }
+}
+
+fn validate_settings(s: &FeSettings) -> Result<(), TopoptError> {
+    let ok = s.rel_tol.is_finite()
+        && s.rel_tol > 0.0
+        && s.final_tol.is_finite()
+        && s.final_tol > 0.0
+        && s.max_iter > 0
+        && s.e_min_ratio.is_finite()
+        && s.e_min_ratio > 0.0
+        && s.e_min_ratio <= 1.0
+        && s.coarse_dofs > 0;
+    if ok {
+        Ok(())
+    } else {
+        Err(TopoptError::Invalid(format!("solver settings {s:?}")))
+    }
 }
 
 #[cfg(test)]

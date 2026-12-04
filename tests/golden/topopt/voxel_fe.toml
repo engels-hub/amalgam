@@ -1,0 +1,28 @@
+# GEN-14 golden: CPU f64 voxel FE reference (amg_topopt::fe::VoxelFe, Backend::Cpu).
+# Checked by crates/amg-topopt/tests/voxel_fe.rs: each measured value must stay within `tol` of
+# `value`. Rewrite with AMG_BLESS=1 (refused in CI).
+
+[cantilever_timoshenko_mm]
+note = "Timoshenko beam (Cowper kappa) tip deflection, mm"
+tol = 0.000000000001
+value = 0.20153000000000001
+
+[cantilever_tip_mm]
+note = "200x20x20 cantilever, E 1000, nu 0.3, 1 N tip load: work-conjugate tip deflection, mm"
+tol = 0.0000001998460966247795
+value = 0.1998460966247795
+
+[mg_iterations_128]
+note = "MG-PCG iterations to 1e-8, 128^3 cube"
+tol = 0.0
+value = 10.0
+
+[mg_iterations_32]
+note = "MG-PCG iterations to 1e-8, 32^3 cube"
+tol = 0.0
+value = 10.0
+
+[mg_iterations_64]
+note = "MG-PCG iterations to 1e-8, 64^3 cube"
+tol = 0.0
+value = 10.0
