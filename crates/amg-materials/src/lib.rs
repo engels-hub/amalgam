@@ -4,8 +4,11 @@
 //!
 //! MAT-01 core: ids, [`Material`] and its sub-types (three elastic models with admissibility
 //! checks, directional values, strength, plasticity, thermal, AM data), per-value provenance,
-//! a minimal [`Appearance`], the TOML library format v1 ([`Library`]) and the embedded
-//! [`builtin`] library. Values are `amg_core::units` typed quantities in the canonical
+//! the TOML library format v1 ([`Library`]) and the embedded [`builtin`] library. MAT-02: the
+//! full [`Appearance`] (emissive, transmission / IOR, clear coat, texture references) and its
+//! 3MF display mapping ([`Appearance::to_3mf`], [`ThreeMfDisplay`]).
+//!
+//! Values are `amg_core::units` typed quantities in the canonical
 //! mm–t–s–K system; library files hold strings with units (`"1.24 g/cm^3"`).
 //!
 //! ```
@@ -28,7 +31,10 @@ mod material;
 mod prefs;
 mod provenance;
 
-pub use appearance::{Appearance, Srgba8};
+pub use appearance::{
+    Appearance, Clearcoat, DEFAULT_IOR, MAX_IOR, Srgba8, TRANSLUCENT_REFERENCE_MM, TextureSet,
+    ThreeMfDisplay, ThreeMfTranslucent,
+};
 pub use builtin::{BUILTIN_LIBRARY_ID, builtin, default_material_id};
 pub use elastic::{Elastic, EngineeringConstants, IsoPolicy};
 pub use error::MaterialError;

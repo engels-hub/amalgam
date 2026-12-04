@@ -1,0 +1,31 @@
+format = "amalgam-materials"
+format_version = 1
+
+[library]
+id = "user.mat01"
+name = "MAT-01 appearances"
+version = "1"
+
+[[appearance]]
+id = "clear"
+revision = 1
+name = "Clear resin"
+base_color = "#E6EEF2B3"
+metallic = 0.0
+roughness = 0.1
+
+[[appearance]]
+id = "red"
+revision = 4
+name = "Red plastic"
+base_color = "#CC2211FF"
+metallic = 0.0
+roughness = 0.65
+
+[[appearance]]
+id = "steel"
+revision = 1
+name = "Steel"
+base_color = "#B0B4B8FF"
+metallic = 1.0
+roughness = 0.3

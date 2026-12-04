@@ -22,6 +22,7 @@ use crate::config::ConfigTable;
 use crate::eval::BodyGeom;
 use crate::id::{BodyId, ComponentId, ExtKey, FeatureId, GroupId, JointId, OccurrenceId, Revision};
 use crate::joints::JointState;
+use crate::materials::FaceSelector;
 use crate::param::ParamTable;
 use crate::pcoll::{PMap, entries};
 use crate::positions::PendingPositions;
@@ -175,6 +176,12 @@ pub struct BodyProps {
     pub visible: bool,
     /// Opacity, finite and in `0..=1`.
     pub opacity: f32,
+    /// Per-face appearance overrides (S17 MAT-02; additive): B-rep faces of a solid by
+    /// persistent reference, or face groups of a mesh. Later entries win where two select the
+    /// same face. Omitted from `design.json` while empty. Resolved with
+    /// [`crate::resolve_face_appearances`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub face_appearances: Vec<(FaceSelector, AppearanceKey)>,
 }
 
 impl Default for BodyProps {
@@ -185,20 +192,30 @@ impl Default for BodyProps {
             appearance: None,
             visible: true,
             opacity: 1.0,
+            face_appearances: Vec::new(),
         }
     }
 }
 
 impl BodyProps {
     fn check(&self) -> Result<(), ModelError> {
-        if (0.0..=1.0).contains(&self.opacity) {
-            Ok(())
-        } else {
-            Err(ModelError::InvalidValue {
+        if !(0.0..=1.0).contains(&self.opacity) {
+            return Err(ModelError::InvalidValue {
                 field: "opacity",
                 msg: format!("{} is not in 0..=1", self.opacity),
-            })
+            });
         }
+        for (sel, _) in &self.face_appearances {
+            if let FaceSelector::Face(r) = sel
+                && r.kind != crate::naming::TopoKind::Face
+            {
+                return Err(ModelError::InvalidValue {
+                    field: "face_appearances",
+                    msg: format!("a face override references a {:?}, not a face", r.kind),
+                });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1140,6 +1157,7 @@ mod tests {
                 appearance: None,
                 visible: true,
                 opacity: 0.75,
+                face_appearances: Vec::new(),
             },
         )
         .unwrap();

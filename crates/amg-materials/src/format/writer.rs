@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use amg_core::units::{Dimension, Quantity, Unit};
 
-use crate::appearance::Appearance;
+use crate::appearance::{Appearance, DEFAULT_IOR};
 use crate::elastic::Elastic;
 use crate::library::{FORMAT_VERSION, Library};
 use crate::material::{
@@ -88,6 +88,40 @@ fn appearance(out: &mut String, a: &Appearance) {
     let _ = writeln!(out, "base_color = {}", quote(&a.base_color.to_hex()));
     let _ = writeln!(out, "metallic = {}", f32_text(a.metallic));
     let _ = writeln!(out, "roughness = {}", f32_text(a.roughness));
+    // MAT-02 extensions: only non-default values, so MAT-01 files are written unchanged.
+    if a.emissive.iter().any(|c| *c != 0.0) {
+        let [r, g, b] = a.emissive.map(f32_text);
+        let _ = writeln!(out, "emissive = [{r}, {g}, {b}]");
+    }
+    if a.transmission != 0.0 {
+        let _ = writeln!(out, "transmission = {}", f32_text(a.transmission));
+    }
+    if a.ior != DEFAULT_IOR {
+        let _ = writeln!(out, "ior = {}", f32_text(a.ior));
+    }
+    if let Some(c) = &a.clearcoat {
+        let _ = writeln!(
+            out,
+            "clearcoat = {{ factor = {}, roughness = {} }}",
+            f32_text(c.factor),
+            f32_text(c.roughness)
+        );
+    }
+    if let Some(t) = &a.textures {
+        let mut parts = Vec::new();
+        for (key, v) in [
+            ("base_color", &t.base_color),
+            ("normal", &t.normal),
+            ("orm", &t.orm),
+        ] {
+            if let Some(v) = v {
+                parts.push(format!("{key} = {}", quote(v)));
+            }
+        }
+        parts.push(format!("scale_mm = {}", plain(t.scale_mm)));
+        parts.push(format!("triplanar = {}", t.triplanar));
+        let _ = writeln!(out, "textures = {{ {} }}", parts.join(", "));
+    }
 }
 
 struct W<'a> {

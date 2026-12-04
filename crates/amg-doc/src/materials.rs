@@ -19,8 +19,13 @@
 //!   (`Document::transaction`), so it is one undo step.
 //! - Mass properties of unassigned bodies: [`Design::mass_material`] with the
 //!   `default_material` preference ([`MaterialPrefs`]).
+//! - Per-face appearance overrides (MAT-02): `BodyProps::face_appearances` holds
+//!   ([`FaceSelector`], appearance key) pairs; [`assign_face_appearance`] /
+//!   [`clear_face_appearances`] build the commands and [`resolve_face_appearances`] maps them
+//!   onto the evaluated body (B-rep faces through DOC-06 persistent naming, mesh face groups by
+//!   id), reporting what no longer resolves instead of guessing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -33,8 +38,10 @@ use serde::ser::{SerializeSeq, Serializer};
 use serde::{Deserialize, Serialize};
 
 use crate::command::{Command, CommandError};
+use crate::eval::{BodyGeom, Evaluated};
 use crate::id::BodyId;
 use crate::model::{BodyProps, Design, ModelError};
+use crate::naming::{ResolveError, ResolveWarning, TopoKind, TopoRef};
 use crate::pcoll::PMap;
 use crate::stub::{AppearanceKey, MaterialKey};
 
@@ -140,10 +147,14 @@ impl Design {
             .collect()
     }
 
-    /// Bodies whose props reference appearance `id` explicitly, in id order.
+    /// Bodies whose props reference appearance `id` explicitly (as the body appearance or in a
+    /// per-face override), in id order.
     pub fn appearance_users(&self, id: &AppearanceId) -> Vec<BodyId> {
         self.explicit_body_props()
-            .filter(|(_, p)| p.appearance.as_ref().is_some_and(|k| k.0 == id.as_str()))
+            .filter(|(_, p)| {
+                p.appearance.as_ref().is_some_and(|k| k.0 == id.as_str())
+                    || p.face_appearances.iter().any(|(_, k)| k.0 == id.as_str())
+            })
             .map(|(b, _)| b)
             .collect()
     }
@@ -381,6 +392,11 @@ pub fn remove_unused_materials(design: &Design) -> Vec<Command> {
         if let Some(id) = p.appearance.as_ref().and_then(AppearanceKey::id) {
             used_a.insert(id);
         }
+        for (_, k) in &p.face_appearances {
+            if let Some(id) = k.id() {
+                used_a.insert(id);
+            }
+        }
     }
     let mut cmds = Vec::new();
     for m in design.materials() {
@@ -521,5 +537,221 @@ pub(crate) mod arc {
         d: D,
     ) -> Result<Arc<T>, D::Error> {
         T::deserialize(d).map(Arc::new)
+    }
+}
+
+// ---- per-face appearance overrides (MAT-02) -------------------------------------------------
+
+/// What a per-face appearance override applies to (`BodyProps::face_appearances`, S17 MAT-02).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FaceSelector {
+    /// A B-rep face of a solid body: a DOC-06 persistent reference (`TopoKind::Face`), so the
+    /// override follows the face through upstream edits (Fusion keeps face appearances the
+    /// same way).
+    Face(TopoRef),
+    /// A face group of a mesh body (S07 `FaceGroupId`; group ids are never reused within a
+    /// body lineage).
+    MeshGroup(u32),
+}
+
+impl FaceSelector {
+    /// True if both select the same face as far as can be told without evaluating: equal
+    /// selectors, or face references with the same persistent name.
+    pub fn same_target(&self, other: &FaceSelector) -> bool {
+        match (self, other) {
+            (FaceSelector::Face(a), FaceSelector::Face(b)) => a.kind == b.kind && a.name == b.name,
+            (a, b) => a == b,
+        }
+    }
+}
+
+/// Why an override was not applied ([`FaceAppearances::problems`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum FaceOverrideProblem {
+    /// The face reference no longer resolves (the face is gone or ambiguous).
+    Unresolved(ResolveError),
+    /// The reference resolves to a face of another body.
+    OtherBody(BodyId),
+    /// The mesh has no face group with this id.
+    MissingGroup(u32),
+    /// The selector does not fit the body (a face reference on a mesh, a group on a solid) or
+    /// the body is not evaluated.
+    WrongBody,
+    /// The appearance key is not in the design's appearance table.
+    UnknownAppearance(AppearanceKey),
+}
+
+impl fmt::Display for FaceOverrideProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FaceOverrideProblem::Unresolved(e) => write!(f, "{e}"),
+            FaceOverrideProblem::OtherBody(b) => {
+                write!(f, "the face now belongs to another body ({b:?})")
+            }
+            FaceOverrideProblem::MissingGroup(g) => write!(f, "face group {g} no longer exists"),
+            FaceOverrideProblem::WrongBody => {
+                f.write_str("the override does not fit this body's geometry")
+            }
+            FaceOverrideProblem::UnknownAppearance(k) => {
+                write!(f, "appearance `{}` is not in this design", k.0)
+            }
+        }
+    }
+}
+
+/// The per-face appearances of one evaluated body ([`resolve_face_appearances`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FaceAppearances {
+    /// B-rep face index (`amg-brep` in-shape index) → appearance (solid bodies).
+    pub faces: BTreeMap<u32, Arc<Appearance>>,
+    /// Mesh face-group id → appearance (mesh bodies).
+    pub groups: BTreeMap<u32, Arc<Appearance>>,
+    /// Overrides that were applied but whose face match needs the user's attention (DOC-06
+    /// warnings such as a fingerprint-only match), by position in `face_appearances`.
+    pub warnings: Vec<(usize, ResolveWarning)>,
+    /// Overrides that were not applied, by position in `face_appearances`.
+    pub problems: Vec<(usize, FaceOverrideProblem)>,
+}
+
+impl FaceAppearances {
+    /// True if no face has an override.
+    pub fn is_empty(&self) -> bool {
+        self.faces.is_empty() && self.groups.is_empty()
+    }
+
+    /// The appearance of every triangle of `mesh` (`None` = the body appearance), from the
+    /// group overrides.
+    pub fn mesh_triangles(&self, mesh: &crate::stub::IndexedMesh) -> Vec<Option<Arc<Appearance>>> {
+        mesh.groups
+            .per_face()
+            .iter()
+            .map(|g| self.groups.get(&g.0).cloned())
+            .collect()
+    }
+}
+
+/// Maps `body`'s per-face overrides onto its evaluated geometry in `eval`: face references
+/// through DOC-06 resolution (`kernel` supplies fingerprints for the geometric fallback),
+/// mesh groups by id. Later overrides win where two land on the same face. Nothing is
+/// guessed: what does not resolve is listed in [`FaceAppearances::problems`] and the face
+/// keeps the body appearance.
+///
+/// Cheap for the usual handful of overrides (an exact name match is a lookup); run it where
+/// the evaluated state is built (scene adapter, export jobs), not per frame.
+pub fn resolve_face_appearances(
+    design: &Design,
+    eval: &Evaluated,
+    kernel: &dyn amg_brep::BrepKernel,
+    body: BodyId,
+) -> FaceAppearances {
+    let mut out = FaceAppearances::default();
+    let props = design.body_props(body);
+    if props.face_appearances.is_empty() {
+        return out;
+    }
+    let geom = eval.body(body).map(|b| &b.geom);
+    let tol = design.meta().tolerance;
+    for (i, (sel, key)) in props.face_appearances.iter().enumerate() {
+        let Some(a) = key.id().and_then(|id| design.appearance(&id)) else {
+            out.problems
+                .push((i, FaceOverrideProblem::UnknownAppearance(key.clone())));
+            continue;
+        };
+        match (sel, geom) {
+            (FaceSelector::Face(r), Some(BodyGeom::Solid(_))) => {
+                let rec = crate::naming::resolve(eval, kernel, &tol, r);
+                match rec.result {
+                    Err(e) => out.problems.push((i, FaceOverrideProblem::Unresolved(e))),
+                    Ok(found) => {
+                        for x in found {
+                            if x.body != body || x.kind != TopoKind::Face {
+                                out.problems
+                                    .push((i, FaceOverrideProblem::OtherBody(x.body)));
+                                continue;
+                            }
+                            if let Some(w) = x.warning {
+                                out.warnings.push((i, w));
+                            }
+                            out.faces.insert(x.index, Arc::clone(a));
+                        }
+                    }
+                }
+            }
+            (FaceSelector::MeshGroup(g), Some(BodyGeom::Mesh(m))) => {
+                if m.groups.info(amg_mesh::FaceGroupId(*g)).is_some() {
+                    out.groups.insert(*g, Arc::clone(a));
+                } else {
+                    out.problems
+                        .push((i, FaceOverrideProblem::MissingGroup(*g)));
+                }
+            }
+            _ => out.problems.push((i, FaceOverrideProblem::WrongBody)),
+        }
+    }
+    out
+}
+
+/// Commands setting appearance `a` on `faces` of `body` (apply as one transaction: one undo
+/// step): `SetAppearance` if the design lacks this copy or holds a different one, then one
+/// `SetBodyProps` where an override of the same face ([`FaceSelector::same_target`]) is
+/// replaced and new faces are appended. Empty if nothing changes.
+pub fn assign_face_appearance(
+    design: &Design,
+    body: BodyId,
+    faces: &[FaceSelector],
+    a: &Arc<Appearance>,
+) -> Vec<Command> {
+    let mut cmds = Vec::new();
+    if faces.is_empty() {
+        return cmds;
+    }
+    if design.appearance(&a.id).is_none_or(|c| **c != **a) {
+        cmds.push(Command::SetAppearance {
+            appearance: Arc::clone(a),
+        });
+    }
+    let old = design.body_props(body);
+    let mut new = old.clone();
+    let key = AppearanceKey::of(&a.id);
+    for f in faces {
+        new.face_appearances.retain(|(s, _)| !s.same_target(f));
+        new.face_appearances.push((f.clone(), key.clone()));
+    }
+    // Keep the old order when only the appearance of existing entries changed, so a
+    // repeated assignment is a no-op.
+    if same_entries(&old.face_appearances, &new.face_appearances) {
+        new.face_appearances.clone_from(&old.face_appearances);
+    }
+    if new != old {
+        cmds.push(Command::SetBodyProps { body, props: new });
+    }
+    cmds
+}
+
+fn same_entries(a: &[(FaceSelector, AppearanceKey)], b: &[(FaceSelector, AppearanceKey)]) -> bool {
+    a.len() == b.len() && a.iter().all(|x| b.contains(x))
+}
+
+/// Commands removing the per-face overrides of `body`: those of `faces`
+/// ([`FaceSelector::same_target`]), or all of them when `faces` is `None`. The appearance
+/// copies stay in the table ([`remove_unused_materials`] removes them). Empty if nothing
+/// changes.
+pub fn clear_face_appearances(
+    design: &Design,
+    body: BodyId,
+    faces: Option<&[FaceSelector]>,
+) -> Vec<Command> {
+    let old = design.body_props(body);
+    let mut new = old.clone();
+    match faces {
+        None => new.face_appearances.clear(),
+        Some(fs) => new
+            .face_appearances
+            .retain(|(s, _)| !fs.iter().any(|f| s.same_target(f))),
+    }
+    if new == old {
+        Vec::new()
+    } else {
+        vec![Command::SetBodyProps { body, props: new }]
     }
 }

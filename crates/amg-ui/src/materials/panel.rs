@@ -20,13 +20,15 @@ use amg_core::Cancelled;
 use amg_doc::{Command, Design, Revision};
 use amg_jobs::{JobError, JobHandle, Priority, SpawnOptions};
 use amg_materials::{
-    AmProcess, Category, Drift, LibrarySet, Material, MaterialFamily, MaterialId, MaterialQuery,
+    AmProcess, Appearance, Category, Drift, LibrarySet, Material, MaterialFamily, MaterialId,
+    MaterialQuery,
 };
 
 use super::drop::MaterialDrag;
 use super::libs::{LoadedLibraries, load_libraries, user_library_dir};
 use super::sheet::{
-    SheetGroup, UnitSystem, category_label, family_label, process_label, process_short, sheet,
+    SheetGroup, UnitSystem, appearance_group, category_label, family_label, process_label,
+    process_short, sheet,
 };
 use super::{assign_batch, selected_bodies};
 use crate::app::{AppCx, CmdEnv, CommitBatch, DocTabId};
@@ -360,13 +362,20 @@ impl MaterialBrowser {
 
     // ---- caches ------------------------------------------------------------------------
 
-    fn swatch(&self, design: Option<&Design>, m: &Material) -> Option<egui::Color32> {
+    /// The material's default appearance: the design's copy, else the libraries' entry.
+    fn appearance_of(&self, design: Option<&Design>, m: &Material) -> Option<Arc<Appearance>> {
         let id = m.appearance.as_ref()?;
-        let a = design
+        design
             .and_then(|d| d.appearance(id))
-            .or_else(|| self.libs.appearance(id))?;
-        let [r, g, b, _] = a.base_color.0;
-        Some(egui::Color32::from_rgb(r, g, b))
+            .or_else(|| self.libs.appearance(id))
+            .cloned()
+    }
+
+    /// The swatch colour (MAT-02 adapter: clear and translucent appearances look
+    /// see-through).
+    fn swatch(&self, design: Option<&Design>, m: &Material) -> Option<egui::Color32> {
+        self.appearance_of(design, m)
+            .map(|a| super::render::swatch_color(&a))
     }
 
     fn library_item(&self, m: &Arc<Material>) -> Item {
@@ -894,10 +903,14 @@ impl MaterialBrowser {
             .as_ref()
             .is_some_and(|s| Arc::ptr_eq(&s.material, m) && s.sys == sys);
         if !fresh {
+            let mut groups = sheet(m, sys);
+            if let Some(a) = self.appearance_of(Some(env.design), m) {
+                groups.push(appearance_group(&a));
+            }
             self.sheet = Some(SheetCache {
                 material: Arc::clone(m),
                 sys,
-                groups: sheet(m, sys),
+                groups,
             });
         }
         let in_design = matches!(self.selected, Some((SectionKey::Design, _)));
