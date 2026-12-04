@@ -21,7 +21,7 @@ mod cpu;
 mod refine;
 
 #[cfg(feature = "gpu")]
-mod gpu;
+pub(crate) mod gpu;
 
 use amg_jobs::JobCtx;
 

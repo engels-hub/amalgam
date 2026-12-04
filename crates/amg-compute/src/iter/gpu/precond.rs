@@ -249,17 +249,19 @@ pub struct Chebyshev<R: GpuReal = f32> {
     /// One uniform per `(k, use_q, assign)`.
     params: Vec<wgpu::Buffer>,
     binds: BindCache,
-    degree: u32,
+    opts: ChebyshevOpts,
     lambda_max: f64,
     bounds: (f64, f64),
     n: u64,
+    /// The buffers of the λmax estimate, kept for [`Chebyshev::update`] (CMP-05).
+    work: Option<LanczosWork<R>>,
 }
 
 impl<R: GpuReal> std::fmt::Debug for Chebyshev<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Chebyshev")
             .field("precision", &R::PRECISION)
-            .field("degree", &self.degree)
+            .field("degree", &self.opts.degree)
             .field("bounds", &self.bounds)
             .finish_non_exhaustive()
     }
@@ -304,7 +306,10 @@ fn tridiagonal_max(alpha: &[f64], beta: &[f64]) -> f64 {
 
 impl<R: GpuReal> Chebyshev<R> {
     /// Estimates `λmax(D⁻¹A)` with `opts.estimate_steps` Lanczos steps (each finishes `cx`
-    /// and reads two scalars) from a fixed start vector, so the bounds are deterministic.
+    /// and reads one or two scalars) from a fixed start vector, so the bounds are
+    /// deterministic. `prim` is not used since CMP-05 (the estimate has its own fixed-tree
+    /// dot products, so [`Chebyshev::update`] can reuse every buffer); it stays for the S15
+    /// interface.
     ///
     /// # Errors
     /// [`ComputeError::Config`] for `degree == 0`, `ratio <= 1` or `estimate_steps == 0`;
@@ -312,10 +317,31 @@ impl<R: GpuReal> Chebyshev<R> {
     /// operator); `Cancelled` through `ctx`; GPU errors.
     pub fn new(
         cx: &mut ComputeCtx,
-        prim: &Primitives,
+        _prim: &Primitives,
         a: Arc<dyn GpuOperator<R>>,
         opts: ChebyshevOpts,
         ctx: &JobCtx,
+    ) -> ComputeResult<Self> {
+        Self::build(cx, a, opts, ctx, false)
+    }
+
+    /// As [`Chebyshev::new`], keeping the buffers of the λmax estimate, so every
+    /// [`Chebyshev::update`] reuses them (no allocation). Costs five more vectors of `dim`.
+    pub(crate) fn new_keeping_workspace(
+        cx: &mut ComputeCtx,
+        a: Arc<dyn GpuOperator<R>>,
+        opts: ChebyshevOpts,
+        ctx: &JobCtx,
+    ) -> ComputeResult<Self> {
+        Self::build(cx, a, opts, ctx, true)
+    }
+
+    fn build(
+        cx: &mut ComputeCtx,
+        a: Arc<dyn GpuOperator<R>>,
+        opts: ChebyshevOpts,
+        ctx: &JobCtx,
+        keep: bool,
     ) -> ComputeResult<Self> {
         if opts.degree == 0 || opts.ratio.is_nan() || opts.ratio <= 1.0 || opts.estimate_steps == 0
         {
@@ -324,19 +350,6 @@ impl<R: GpuReal> Chebyshev<R> {
         let gpu = cx.gpu_arc();
         let n = a.dim();
         let step = kernel::<R>(&gpu, "chebyshev step", wgsl::CHEB_STEP)?;
-        let inv = inverse_diagonal(cx, a.as_ref())?;
-        let lambda_max = lanczos_max(cx, prim, a.as_ref(), opts.estimate_steps, ctx)?;
-        if lambda_max <= 0.0 || !lambda_max.is_finite() {
-            return Err(ComputeError::InvalidMatrix(format!(
-                "Chebyshev: λmax(D⁻¹A) estimate {lambda_max} is not positive"
-            )));
-        }
-        let bounds = (lambda_max / opts.ratio, 1.1 * lambda_max);
-        let c = chebyshev_coefficients(bounds.0, bounds.1, opts.degree);
-        let coef: Vec<R> = c
-            .iter()
-            .flat_map(|&(c1, c2)| [R::from_f64(c1), R::from_f64(c2)])
-            .collect();
         let n32 = n as u32;
         let mut params = Vec::new();
         for k in 0..opts.degree {
@@ -346,20 +359,79 @@ impl<R: GpuReal> Chebyshev<R> {
                 }
             }
         }
-        Ok(Chebyshev {
-            coef: GpuVec::from_slice(&gpu, "chebyshev coefficients", &coef)?,
+        let work = LanczosWork::new(&gpu, n)?;
+        let mut cheb = Chebyshev {
+            inv: GpuVec::zeroed(&gpu, "inverse diagonal", n)?,
+            coef: GpuVec::zeroed(&gpu, "chebyshev coefficients", 2 * u64::from(opts.degree))?,
             q: GpuVec::zeroed(&gpu, "chebyshev A x", n)?,
             d: GpuVec::zeroed(&gpu, "chebyshev update", n)?,
             a,
-            inv,
             step,
             params,
             binds: BindCache::new(),
-            degree: opts.degree,
-            lambda_max,
-            bounds,
+            opts,
+            lambda_max: 0.0,
+            bounds: (0.0, 0.0),
             n,
-        })
+            work: None,
+        };
+        cheb.estimate(cx, &work, ctx)?;
+        if keep {
+            cheb.work = Some(work);
+        }
+        Ok(cheb)
+    }
+
+    /// Re-reads the diagonal and re-estimates `λmax` after the operator's values changed (S13
+    /// Newton steps, CMP-05 `Gmg::update`), with the same steps as [`Chebyshev::new`], so the
+    /// result equals that of a new instance on the changed operator. The first call on an
+    /// instance made by `new` allocates the estimate's buffers and keeps them; later calls
+    /// reuse them.
+    ///
+    /// # Errors
+    /// As [`Chebyshev::new`].
+    pub fn update(&mut self, cx: &mut ComputeCtx, ctx: &JobCtx) -> ComputeResult<()> {
+        let work = match self.work.take() {
+            Some(w) => w,
+            None => LanczosWork::new(cx.gpu(), self.n)?,
+        };
+        let result = self.estimate(cx, &work, ctx);
+        self.work = Some(work);
+        result
+    }
+
+    /// Inverse diagonal, λmax, bounds and coefficients from the current operator values.
+    fn estimate(
+        &mut self,
+        cx: &mut ComputeCtx,
+        work: &LanczosWork<R>,
+        ctx: &JobCtx,
+    ) -> ComputeResult<()> {
+        let gpu = cx.gpu_arc();
+        let lambda_max = work.lambda_max(
+            cx,
+            self.a.as_ref(),
+            &self.inv,
+            &self.d,
+            &self.q,
+            self.opts.estimate_steps,
+            ctx,
+        )?;
+        if lambda_max <= 0.0 || !lambda_max.is_finite() {
+            return Err(ComputeError::InvalidMatrix(format!(
+                "Chebyshev: λmax(D⁻¹A) estimate {lambda_max} is not positive"
+            )));
+        }
+        let bounds = (lambda_max / self.opts.ratio, 1.1 * lambda_max);
+        let c = chebyshev_coefficients(bounds.0, bounds.1, self.opts.degree);
+        let coef: Vec<R> = c
+            .iter()
+            .flat_map(|&(c1, c2)| [R::from_f64(c1), R::from_f64(c2)])
+            .collect();
+        self.coef.write(&gpu, 0, &coef);
+        self.lambda_max = lambda_max;
+        self.bounds = bounds;
+        Ok(())
     }
 
     /// The interval `[λmax/ratio, 1.1·λmax]` the polynomial is built on.
@@ -420,7 +492,7 @@ impl<R: GpuReal> Chebyshev<R> {
         check_len("Chebyshev::smooth b", b, self.n)?;
         check_len("Chebyshev::smooth x", x, self.n)?;
         for _ in 0..sweeps {
-            for k in 0..self.degree {
+            for k in 0..self.opts.degree {
                 self.a.apply(cx, x, &self.q)?;
                 self.record_step(cx, b, x, k, true, false);
             }
@@ -435,7 +507,7 @@ impl<R: GpuReal> GpuPreconditioner<R> for Chebyshev<R> {
         check_len("Chebyshev r", r, self.n)?;
         check_len("Chebyshev z", z, self.n)?;
         self.record_step(cx, r, z, 0, false, true);
-        for k in 1..self.degree {
+        for k in 1..self.opts.degree {
             self.a.apply(cx, z, &self.q)?;
             self.record_step(cx, r, z, k, true, false);
         }
@@ -443,111 +515,214 @@ impl<R: GpuReal> GpuPreconditioner<R> for Chebyshev<R> {
     }
 }
 
-/// `λmax` of `S = D^{-1/2} A D^{-1/2}` (= of `D⁻¹A`) by `steps` Lanczos steps without
-/// reorthogonalisation (the largest Ritz value converges first). Deterministic start vector.
-fn lanczos_max<R: GpuReal>(
-    cx: &mut ComputeCtx,
-    prim: &Primitives,
-    a: &dyn GpuOperator<R>,
-    steps: u32,
-    ctx: &JobCtx,
-) -> ComputeResult<f64> {
-    let gpu = cx.gpu_arc();
-    let n = a.dim();
-    let zeroed = |label: &str| GpuVec::<R>::zeroed(&gpu, label, n);
-    let diag = zeroed("lanczos diagonal")?;
-    a.diagonal(cx, &diag)?;
-    let dis = zeroed("lanczos D^-1/2")?;
-    diag_inverse(cx, &diag, &dis, true)?;
-    let mul = Mul::new::<R>(&gpu, n)?;
-    let lin = kernel::<R>(&gpu, "lincomb", wgsl::LINCOMB)?;
-    let lin_params = uniform(&gpu, "lincomb params", [n as u32, 0, 0, 0]);
-    let coef = GpuVec::<R>::zeroed(&gpu, "lincomb coefficients", 3)?;
-    let scalar = GpuVec::<R>::zeroed(&gpu, "lanczos scalar", 1)?;
-    let (u, q, w) = (
-        zeroed("lanczos u")?,
-        zeroed("lanczos q")?,
-        zeroed("lanczos w")?,
-    );
-    let vs = [
-        zeroed("lanczos v0")?,
-        zeroed("lanczos v1")?,
-        zeroed("lanczos v2")?,
-    ];
-    // Start vector: splitmix64 in [0.5, 1.5) (positive, so it is not orthogonal to the
-    // dominant smooth modes either).
-    let mut state = 0x5eed_cafe_f00d_u64;
-    let start: Vec<R> = (0..n)
-        .map(|_| {
-            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mut z = state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            R::from_f64(0.5 + ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64)
+/// The buffers and kernels of the λmax estimate: `D^{-1/2}`, three Lanczos vectors, a scratch
+/// vector, the dot partials and the scalars. Created once per instance that keeps it, so
+/// [`Chebyshev::update`] allocates nothing (CMP-05 Done-when 5).
+struct LanczosWork<R: GpuReal> {
+    dis: GpuVec<R>,
+    w: GpuVec<R>,
+    vs: [GpuVec<R>; 3],
+    lin_coef: GpuVec<R>,
+    part: GpuVec<R>,
+    scalar: GpuVec<R>,
+    mul: Mul,
+    lin: Kernel,
+    lin_params: wgpu::Buffer,
+    diag_inv: Kernel,
+    /// `diag_inverse` modes 0 (`1/d`) and 1 (`1/√d`).
+    inv_params: [wgpu::Buffer; 2],
+    dot_part: Kernel,
+    dot_fin: Kernel,
+    dot_params: wgpu::Buffer,
+    fin_params: wgpu::Buffer,
+    groups: u32,
+    n: u64,
+}
+
+impl<R: GpuReal> LanczosWork<R> {
+    fn new(gpu: &Gpu, n: u64) -> ComputeResult<Self> {
+        let zeroed = |label: &str, len: u64| GpuVec::<R>::zeroed(gpu, label, len);
+        let groups = n
+            .div_ceil(super::backend::DOT_TILE)
+            .clamp(1, super::backend::MAX_DOT_GROUPS);
+        let chunk = n.div_ceil(groups).next_multiple_of(256);
+        let n32 = n as u32;
+        Ok(LanczosWork {
+            dis: zeroed("lanczos D^-1/2", n)?,
+            w: zeroed("lanczos w", n)?,
+            vs: [
+                zeroed("lanczos v0", n)?,
+                zeroed("lanczos v1", n)?,
+                zeroed("lanczos v2", n)?,
+            ],
+            lin_coef: zeroed("lincomb coefficients", 3)?,
+            part: zeroed("lanczos dot partials", groups)?,
+            scalar: zeroed("lanczos scalar", 1)?,
+            mul: Mul::new::<R>(gpu, n)?,
+            lin: kernel::<R>(gpu, "lincomb", wgsl::LINCOMB)?,
+            lin_params: uniform(gpu, "lincomb params", [n32, 0, 0, 0]),
+            diag_inv: kernel::<R>(gpu, "diag inverse", wgsl::DIAG_INVERSE)?,
+            inv_params: [
+                uniform(gpu, "diag inverse params", [n32, 0, 0, 0]),
+                uniform(gpu, "diag inverse params", [n32, 1, 0, 0]),
+            ],
+            dot_part: kernel::<R>(gpu, "lanczos dot", &wgsl::dot_partials(1))?,
+            dot_fin: kernel::<R>(gpu, "lanczos dot final", wgsl::DOT_FINAL_PLAIN)?,
+            dot_params: uniform(
+                gpu,
+                "lanczos dot params",
+                [n32, groups as u32, chunk as u32, 0],
+            ),
+            fin_params: uniform(gpu, "lanczos dot final params", [groups as u32, 0, 0, 0]),
+            groups: groups as u32,
+            n,
         })
-        .collect();
-    vs[1].write(&gpu, 0, &start);
-    let read_dot = |cx: &mut ComputeCtx, a: &GpuVec<R>, b: &GpuVec<R>| -> ComputeResult<f64> {
-        prim.dot(cx, a, b, &scalar, 0)?;
-        cx.finish(ctx)?;
-        Ok(scalar.read(&gpu).wait()?[0].to_f64())
-    };
-    let lincomb = |cx: &mut ComputeCtx,
-                   c: [f64; 3],
-                   a: &GpuVec<R>,
-                   b: &GpuVec<R>,
-                   d: &GpuVec<R>,
-                   out: &GpuVec<R>| {
-        coef.write(&gpu, 0, &c.map(R::from_f64));
+    }
+
+    /// `out = 1/d` (mode 0) or `1/√d` (mode 1), 0 where undefined.
+    fn diag_inverse(&self, cx: &mut ComputeCtx, d: &GpuVec<R>, out: &GpuVec<R>, mode: usize) {
+        let g = bind(
+            cx.gpu(),
+            &self.diag_inv,
+            &self.inv_params[mode],
+            &[d.binding(), out.binding()],
+        );
+        cx.dispatch_1d(&self.diag_inv, &[&g], self.n);
+    }
+
+    /// `a·b`, finished and read back (fixed tree: deterministic).
+    fn dot(
+        &self,
+        cx: &mut ComputeCtx,
+        a: &GpuVec<R>,
+        b: &GpuVec<R>,
+        ctx: &JobCtx,
+    ) -> ComputeResult<f64> {
+        let gpu = cx.gpu_arc();
         let g = bind(
             &gpu,
-            &lin,
-            &lin_params,
+            &self.dot_part,
+            &self.dot_params,
+            &[a.binding(), b.binding(), self.part.binding()],
+        );
+        cx.dispatch(&self.dot_part, &[&g], [self.groups, 1, 1]);
+        let g = bind(
+            &gpu,
+            &self.dot_fin,
+            &self.fin_params,
+            &[self.part.binding(), self.scalar.binding()],
+        );
+        cx.dispatch(&self.dot_fin, &[&g], [1, 1, 1]);
+        cx.finish(ctx)?;
+        Ok(self.scalar.read(&gpu).wait()?[0].to_f64())
+    }
+
+    /// `out = c0·a + c1·b + c2·d`; `lin_coef` is rewritten per call, so each combination is its
+    /// own submission.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "three vectors and their coefficients"
+    )]
+    fn lincomb(
+        &self,
+        cx: &mut ComputeCtx,
+        c: [f64; 3],
+        a: &GpuVec<R>,
+        b: &GpuVec<R>,
+        d: &GpuVec<R>,
+        out: &GpuVec<R>,
+    ) {
+        let gpu = cx.gpu_arc();
+        self.lin_coef.write(&gpu, 0, &c.map(R::from_f64));
+        let g = bind(
+            &gpu,
+            &self.lin,
+            &self.lin_params,
             &[
                 a.binding(),
                 b.binding(),
                 d.binding(),
-                coef.binding(),
+                self.lin_coef.binding(),
                 out.binding(),
             ],
         );
-        cx.dispatch_1d(&lin, &[&g], n);
-        // `coef` is rewritten per call: each combination is its own submission.
+        cx.dispatch_1d(&self.lin, &[&g], self.n);
         cx.submit();
-    };
-    let norm = read_dot(cx, &vs[1], &vs[1])?.sqrt();
-    // v = vs[1] / norm, into vs[0]; then (prev, cur, free) = (2, 0, 1) with vs[2] = 0.
-    lincomb(cx, [1.0 / norm, 0.0, 0.0], &vs[1], &vs[1], &vs[1], &vs[0]);
-    let (mut prev, mut cur, mut free) = (2usize, 0usize, 1usize);
-    let mut alpha = Vec::new();
-    let mut beta: Vec<f64> = Vec::new();
-    for _ in 0..steps {
-        ctx.checkpoint()?;
-        mul.run(cx, &dis, &vs[cur], &u);
-        a.apply(cx, &u, &q)?;
-        mul.run(cx, &dis, &q, &w);
-        let al = read_dot(cx, &w, &vs[cur])?;
-        alpha.push(al);
-        let b_prev = beta.last().copied().unwrap_or(0.0);
-        lincomb(cx, [1.0, -al, -b_prev], &w, &vs[cur], &vs[prev], &vs[free]);
-        let b = read_dot(cx, &vs[free], &vs[free])?.sqrt();
-        if b.is_nan() || b <= 1e-10 * al.abs() {
-            break; // invariant subspace: the Ritz values are exact
-        }
-        beta.push(b);
-        // New v = w / b into `prev` (no longer needed); rotate.
-        lincomb(
-            cx,
-            [1.0 / b, 0.0, 0.0],
-            &vs[free],
-            &vs[free],
-            &vs[free],
-            &vs[prev],
-        );
-        (prev, cur, free) = (cur, prev, free);
     }
-    beta.truncate(alpha.len().saturating_sub(1));
-    Ok(tridiagonal_max(&alpha, &beta))
+
+    /// Writes `inv = D⁻¹` and returns `λmax` of `S = D^{-1/2} A D^{-1/2}` (= of `D⁻¹A`) by
+    /// `steps` Lanczos steps without reorthogonalisation (the largest Ritz value converges
+    /// first), from a deterministic start vector. `u` and `q` are scratch vectors of `dim`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the caller's output and scratch vectors"
+    )]
+    fn lambda_max(
+        &self,
+        cx: &mut ComputeCtx,
+        a: &dyn GpuOperator<R>,
+        inv: &GpuVec<R>,
+        u: &GpuVec<R>,
+        q: &GpuVec<R>,
+        steps: u32,
+        ctx: &JobCtx,
+    ) -> ComputeResult<f64> {
+        let gpu = cx.gpu_arc();
+        let (n, vs, w) = (self.n, &self.vs, &self.w);
+        // The diagonal goes through `w`, which is free until the first step.
+        a.diagonal(cx, w)?;
+        self.diag_inverse(cx, w, inv, 0);
+        self.diag_inverse(cx, w, &self.dis, 1);
+        // Start vector: splitmix64 in [0.5, 1.5) (positive, so it is not orthogonal to the
+        // dominant smooth modes either).
+        let mut state = 0x5eed_cafe_f00d_u64;
+        let start: Vec<R> = (0..n)
+            .map(|_| {
+                state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let mut z = state;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                R::from_f64(0.5 + ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64)
+            })
+            .collect();
+        vs[1].write(&gpu, 0, &start);
+        drop(start);
+        let norm = self.dot(cx, &vs[1], &vs[1], ctx)?.sqrt();
+        // v = vs[1] / norm into vs[0]; vs[2] = 0 (it may hold an earlier estimate's vector);
+        // then (prev, cur, free) = (2, 0, 1).
+        self.lincomb(cx, [1.0 / norm, 0.0, 0.0], &vs[1], &vs[1], &vs[1], &vs[0]);
+        self.lincomb(cx, [0.0, 0.0, 0.0], &vs[0], &vs[0], &vs[0], &vs[2]);
+        let (mut prev, mut cur, mut free) = (2usize, 0usize, 1usize);
+        let mut alpha = Vec::new();
+        let mut beta: Vec<f64> = Vec::new();
+        for _ in 0..steps {
+            ctx.checkpoint()?;
+            self.mul.run(cx, &self.dis, &vs[cur], u);
+            a.apply(cx, u, q)?;
+            self.mul.run(cx, &self.dis, q, w);
+            let al = self.dot(cx, w, &vs[cur], ctx)?;
+            alpha.push(al);
+            let b_prev = beta.last().copied().unwrap_or(0.0);
+            self.lincomb(cx, [1.0, -al, -b_prev], w, &vs[cur], &vs[prev], &vs[free]);
+            let b = self.dot(cx, &vs[free], &vs[free], ctx)?.sqrt();
+            if b.is_nan() || b <= 1e-10 * al.abs() {
+                break; // invariant subspace: the Ritz values are exact
+            }
+            beta.push(b);
+            // New v = w / b into `prev` (no longer needed); rotate.
+            self.lincomb(
+                cx,
+                [1.0 / b, 0.0, 0.0],
+                &vs[free],
+                &vs[free],
+                &vs[free],
+                &vs[prev],
+            );
+            (prev, cur, free) = (cur, prev, free);
+        }
+        beta.truncate(alpha.len().saturating_sub(1));
+        Ok(tridiagonal_max(&alpha, &beta))
+    }
 }
 
 #[cfg(test)]

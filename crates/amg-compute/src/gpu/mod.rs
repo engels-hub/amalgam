@@ -32,4 +32,5 @@ mod vec;
 
 pub use ctx::{ComputeCtx, DispatchSpan, UniformSlot};
 pub use kernel::{Kernel, prelude_wgsl};
-pub use vec::GpuVec;
+pub(crate) use vec::count_buffer;
+pub use vec::{GpuVec, buffers_created_on_this_thread};

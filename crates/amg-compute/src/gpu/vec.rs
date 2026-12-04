@@ -1,11 +1,29 @@
 //! Typed storage buffers.
 
+use std::cell::Cell;
 use std::fmt;
 use std::marker::PhantomData;
 
 use amg_jobs::gpu::{Gpu, Readback, wgpu};
 
 use crate::{ComputeError, ComputeResult};
+
+thread_local! {
+    static BUFFERS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Buffers `amg-compute` has created on the calling thread: vectors, uniform buffers and its
+/// own staging buffers (a diagnostic counter, CMP-05: a test can check that `Gmg::update`
+/// reuses every buffer). Readback staging buffers made inside `amg_jobs::gpu` (`GpuVec::read`)
+/// are transient and not counted. Thread-local, so parallel tests do not interfere.
+pub fn buffers_created_on_this_thread() -> u64 {
+    BUFFERS.with(Cell::get)
+}
+
+/// Counts one buffer creation for [`buffers_created_on_this_thread`].
+pub(crate) fn count_buffer() {
+    BUFFERS.with(|c| c.set(c.get() + 1));
+}
 
 const USAGE: wgpu::BufferUsages = wgpu::BufferUsages::STORAGE
     .union(wgpu::BufferUsages::COPY_SRC)
@@ -65,6 +83,7 @@ impl<T: bytemuck::Pod> GpuVec<T> {
     /// [`ComputeError::TooLarge`] when `len * size_of::<T>()` exceeds the binding limit.
     pub fn zeroed(gpu: &Gpu, label: &str, len: u64) -> ComputeResult<Self> {
         let bytes = checked_bytes(label, len, size_of::<T>() as u64, binding_limit(gpu))?;
+        count_buffer();
         let buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size: bytes.max((size_of::<T>() as u64).max(wgpu::COPY_BUFFER_ALIGNMENT)),
@@ -88,6 +107,7 @@ impl<T: bytemuck::Pod> GpuVec<T> {
         }
         let len = data.len() as u64;
         checked_bytes(label, len, size_of::<T>() as u64, binding_limit(gpu))?;
+        count_buffer();
         Ok(GpuVec {
             buffer: gpu.upload(label, data, USAGE),
             len,

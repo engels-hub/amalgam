@@ -59,7 +59,8 @@ pub trait GpuPreconditioner<R: GpuReal = f32>: Send + Sync {
 /// A 16-byte uniform buffer with four parameter words. Written through the queue rather than
 /// mapped at creation: mapping a buffer of a destroyed device panics inside wgpu, while a
 /// queue write only raises an error the solver's error scope captures.
-pub(super) fn uniform(gpu: &Gpu, label: &str, words: [u32; 4]) -> wgpu::Buffer {
+pub(crate) fn uniform(gpu: &Gpu, label: &str, words: [u32; 4]) -> wgpu::Buffer {
+    crate::gpu::count_buffer();
     let buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size: 16,
@@ -82,7 +83,7 @@ fn pop_scope(scope: wgpu::ErrorScopeGuard) -> Option<wgpu::Error> {
 }
 
 /// Bind group 0 of `k`: `uniform` at binding 0, then `res` from binding 1.
-pub(super) fn bind(
+pub(crate) fn bind(
     gpu: &Gpu,
     k: &crate::gpu::Kernel,
     uniform: &wgpu::Buffer,
@@ -97,7 +98,7 @@ pub(super) fn bind(
 /// Bind groups of the last few vector combinations an operator or preconditioner was applied
 /// to. Keys are the buffers (which compare by identity); a cached entry keeps its buffers
 /// alive, so the cache is small.
-pub(super) struct BindCache {
+pub(crate) struct BindCache {
     entries: Mutex<VecDeque<(Vec<wgpu::Buffer>, wgpu::BindGroup)>>,
 }
 
@@ -105,13 +106,13 @@ pub(super) struct BindCache {
 const BIND_CACHE: usize = 6;
 
 impl BindCache {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         BindCache {
             entries: Mutex::new(VecDeque::new()),
         }
     }
 
-    pub(super) fn get(
+    pub(crate) fn get(
         &self,
         key: &[&wgpu::Buffer],
         make: impl FnOnce() -> wgpu::BindGroup,
@@ -142,7 +143,7 @@ impl std::fmt::Debug for BindCache {
 }
 
 /// Checks that `v` has `n` elements.
-pub(super) fn check_len<T: bytemuck::Pod>(what: &str, v: &GpuVec<T>, n: u64) -> ComputeResult<()> {
+pub(crate) fn check_len<T: bytemuck::Pod>(what: &str, v: &GpuVec<T>, n: u64) -> ComputeResult<()> {
     if v.len() != n {
         return Err(ComputeError::Shape(format!(
             "{what}: vector of {} elements, expected {n}",

@@ -500,3 +500,34 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>) {{
 "
     )
 }
+
+/// Second pass of one dot ([`dot_partials`]`(1)`) without the PCG step: one workgroup sums
+/// `part[0..groups]` (thread `t` the entries `t + 256·j` in order, then a fixed tree) into
+/// `out[0]`. Parameters `[groups]`. Used by the Chebyshev λmax estimate (CMP-05).
+pub(super) const DOT_FINAL_PLAIN: &str = r"
+struct Params { groups: u32, p0: u32, p1: u32, p2: u32 }
+@group(0) @binding(0) var<uniform> prm: Params;
+@group(0) @binding(1) var<storage, read> part: array<real>;
+@group(0) @binding(2) var<storage, read_write> out: array<real>;
+var<workgroup> sh: array<real, 256>;
+
+@compute @workgroup_size(256)
+fn main(@builtin(local_invocation_id) lid: vec3<u32>) {
+    let t = lid.x;
+    var acc = real(0);
+    for (var i = t; i < prm.groups; i += 256u) {
+        acc += part[i];
+    }
+    sh[t] = acc;
+    workgroupBarrier();
+    for (var s = 128u; s > 0u; s = s >> 1u) {
+        if (t < s) {
+            sh[t] = sh[t] + sh[t + s];
+        }
+        workgroupBarrier();
+    }
+    if (t == 0u) {
+        out[0] = sh[0];
+    }
+}
+";

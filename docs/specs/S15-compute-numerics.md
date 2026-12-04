@@ -175,6 +175,9 @@ impl<T: bytemuck::Pod> GpuVec<T> {
     pub fn read(&self, gpu: &Gpu) -> Readback<T>;                      // whole vector
     pub fn read_range(&self, gpu: &Gpu, range: std::ops::Range<u64>) -> Readback<T>;
 }
+/// CMP-05 addition (diagnostic): buffers amg-compute created on the calling thread (vectors,
+/// uniforms, its own staging buffers; not the transient `amg_jobs` readback staging).
+pub fn buffers_created_on_this_thread() -> u64;
 
 /// A compiled kernel: pipeline + workgroup size (from the `WG` override, default 256).
 #[derive(Clone)]
@@ -536,6 +539,11 @@ impl<R: GpuReal> Chebyshev<R> {
                opts: ChebyshevOpts, ctx: &JobCtx) -> ComputeResult<Self>;
     pub fn bounds(&self) -> (f64, f64);
     pub fn lambda_max(&self) -> f64;                  // CMP-08 addition: the raw estimate
+    /// CMP-05 addition: re-reads the diagonal and re-estimates λmax after the operator's values
+    /// changed (same steps as `new`, so the same result as a new instance). The first call on an
+    /// instance from `new` allocates the estimate's buffers and keeps them; later calls (and
+    /// every call on `Gmg`'s smoothers) allocate nothing. `new`'s `prim` is unused since CMP-05.
+    pub fn update(&mut self, cx: &mut ComputeCtx, ctx: &JobCtx) -> ComputeResult<()>;
     /// `sweeps` applications as a smoother on x (A·x = b), x updated in place.
     pub fn smooth(&self, cx: &mut ComputeCtx, b: &GpuVec<R>, x: &GpuVec<R>, sweeps: u32) -> ComputeResult<()>;
 }
@@ -608,39 +616,69 @@ pub fn solve_gpu(cx: &mut ComputeCtx, prim: &Primitives, sys: &GpuSystem, cpu_a:
                  b: &[f64], x: &mut [f64], opts: &GpuSolveOpts, ctx: &JobCtx) -> ComputeResult<GpuSolveStats>;
 
 // ───────────── amg_compute::mg (CMP-05) ─────────────
-/// One level of a structured (vertex-centred) grid operator, matrix-free on the GPU.
+/// Nodes of the next coarser level: ⌈(n − 1)/2⌉ + 1 per axis (coarse node c on fine node 2c).
+/// An odd cell count is padded by one void cell, so repeated coarsening pads to 2^k·m + 1.
+pub fn coarse_nodes(nodes: [u32; 3]) -> [u32; 3];                  // CMP-05 addition
+/// One level of a structured (vertex-centred) grid operator, matrix-free on the GPU. DOF c of
+/// node (i, j, k) is row dofs_per_node·(i + nx·(j + ny·k)) + c. Fixed DOFs are decoupled rows
+/// ((A x)_i = a_ii x_i; free rows ignore fixed columns), so b = 0 there gives x = 0 there.
 pub trait GridLevelOperator<R: GpuReal = f32>: GpuOperator<R> {
     fn nodes(&self) -> [u32; 3];
     fn dofs_per_node(&self) -> u32;                   // 1 (scalar) or 3 (elasticity)
     /// Fixed (Dirichlet) DOF mask, one u32 per DOF (0/1).
     fn fixed(&self) -> &GpuVec<u32>;
-    /// Next coarser level (nodes (n−1)/2+1 per axis), re-discretised from coarsened coefficients.
+    /// Next coarser level on `coarse_nodes(self.nodes())` with spacing 2h, re-discretised from
+    /// coarsened coefficients (padding cells void); it keeps a reference to this level's
+    /// coefficients so `update` can redo the coarsening in place.
     fn coarsen(&self, cx: &mut ComputeCtx) -> ComputeResult<Box<dyn GridLevelOperator<R>>>;
-    /// Assembled f64 matrix with fixed DOFs eliminated (coarsest level only).
+    /// CMP-05 addition: refresh everything derived from the coefficients in place (no
+    /// allocation); on a coarsened level, re-average the finer level. `Gmg::update` calls it
+    /// fine to coarse.
+    fn update(&self, cx: &mut ComputeCtx) -> ComputeResult<()>;
+    /// Assembled f64 matrix, fixed DOFs as decoupled rows (coarsest level only).
     fn assemble(&self, cx: &mut ComputeCtx, ctx: &JobCtx) -> ComputeResult<SymCsr>;
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GmgOpts {
-    pub max_coarse_dofs: u64,                         // 50_000
-    pub pre_smooth: u32, pub post_smooth: u32,        // 2, 2
+    pub max_coarse_dofs: u64,                         // 1_000 (CMP-05 measurement; was 50_000)
+    pub pre_smooth: u32, pub post_smooth: u32,        // 2, 2 (equal for a symmetric cycle)
     pub smoother: ChebyshevOpts,
 }
-/// V-cycle preconditioner in precision `R`; coarsest level solved by CMP-03 Cholesky (f64, CPU).
+/// V-cycle preconditioner in precision `R`; coarsest level solved by CMP-03 Cholesky (f64, CPU,
+/// nested dissection). Each application waits once for the device (coarse readback, solve,
+/// write-back): use a small `PcgOpts::check_every` (1) with it. One application at a time.
 pub struct Gmg<R: GpuReal = f32> { /* levels, smoothers, transfer kernels, coarse Cholesky */ }
 impl<R: GpuReal> Gmg<R> {
+    /// Coarsens while a level has more than `max_coarse_dofs` DOFs and every axis ≥ 3 nodes.
+    /// `prim` is unused (kept for the interface). Progress through `ctx`.
     pub fn build(cx: &mut ComputeCtx, prim: &Primitives, fine: std::sync::Arc<dyn GridLevelOperator<R>>,
-                 opts: &GmgOpts, ctx: &JobCtx) -> ComputeResult<Gmg>;
+                 opts: &GmgOpts, ctx: &JobCtx) -> ComputeResult<Self>;
     pub fn levels(&self) -> usize;
-    /// Re-coarsens after the fine coefficients changed (each SIMP iteration); keeps buffers.
+    pub fn level_nodes(&self) -> Vec<[u32; 3]>;       // CMP-05 addition
+    pub fn opts(&self) -> &GmgOpts;                   // CMP-05 addition
+    /// Re-coarsens after the fine coefficients changed (each SIMP iteration): operator
+    /// `update`s, smoother re-estimates, coarse refactor on the same analysis. Allocates no GPU
+    /// buffer; same preconditioner as a fresh `build`.
     pub fn update(&mut self, cx: &mut ComputeCtx, ctx: &JobCtx) -> ComputeResult<()>;
 }
 impl<R: GpuReal> GpuPreconditioner<R> for Gmg<R> {}
-/// Reference operator: variable-coefficient Q1 Poisson (per-cell coefficient), 27-point.
-pub struct Q1Poisson<R: GpuReal = f32> { /* nodes, coeff: GpuVec<R>, fixed */ }
+/// Reference operator: variable-coefficient Q1 Poisson (per-cell coefficient), matrix-free
+/// 21-point stencil (edge neighbours of Q1 have zero weight), cell side h (1 in `new`).
+pub struct Q1Poisson<R: GpuReal = f32> { /* nodes, h, coeff: Arc<GpuVec<R>>, fixed, source level */ }
 impl<R: GpuReal> Q1Poisson<R> {
+    /// `coeff` one value per cell (nodes − 1 per axis), `fixed` one flag per node.
     pub fn new(gpu: &Gpu, nodes: [u32; 3], coeff: &DenseGrid<f32>, fixed: &DenseGrid<u8>) -> ComputeResult<Self>;
+    pub fn with_spacing(gpu: &Gpu, nodes: [u32; 3], coeff: &DenseGrid<f32>, fixed: &DenseGrid<u8>,
+                        h: f64) -> ComputeResult<Self>;                          // CMP-05 addition
+    /// New coefficients (same dims); follow with `Gmg::update`.
+    pub fn set_coefficients(&self, gpu: &Gpu, coeff: &DenseGrid<f32>) -> ComputeResult<()>; // CMP-05 addition
+    pub fn coefficients(&self) -> &GpuVec<R>;         // CMP-05 addition
+    pub fn spacing(&self) -> f64;                     // CMP-05 addition
 }
 impl<R: GpuReal> GridLevelOperator<R> for Q1Poisson<R> {}
+/// CMP-05 addition: the assembled f64 matrix of `Q1Poisson` (coarse level, CPU reference,
+/// `cpu_a` of `solve_gpu`); available without feature `gpu`.
+pub fn q1_poisson_csr(coeff: &DenseGrid<f32>, fixed: &DenseGrid<u8>, h: f64) -> ComputeResult<SymCsr>;
 
 // ───────────── amg_compute::eigen (CMP-04; CMP-09) ─────────────
 /// Solves with (K − σB). Implemented by S13 (own constraints) or by `CholeskyShift`/`LdltShift`.
@@ -760,7 +798,7 @@ harness; measured numbers go into the Refinement log.
 | CMP-03 | Sparse direct: `SymCsr` (upper CSR, validation, deterministic `spmv`, `add_scaled`), `TripletBuilder`, `SymbolicFactor` (reusable, `estimate`), `Cholesky` and `Ldlt` (faer, LBLᵀ) with multi-RHS, `PivotReport`, `Inertia`; `testprob` generators | FND-03, FND-04 | P1 | Done | (1–3 narrowed by the owner, 2026-11-11: measurements recorded, no bar; the 20 s / 1 M targets move to CMP-10 + FEM-08, see Refinement log.) 1. `q1_elasticity(55, Clamped)` (499 125 DOF): analyse + factor + solve time recorded for AMD and for a geometric nested-dissection ordering, relative residual ≤ 1e-10. 2. `q1_elasticity(70, Clamped)` (1 029 000 DOF): `SymbolicFactor::estimate()` recorded from the analysis alone (AMD and ND); factored only where the estimate fits in RAM. 3. `solve_many` with 6 RHS vs one `solve_in_place`: ratio recorded. 4. `q1_elasticity(_, Free)` gives `NotPositiveDefinite` with a row, or a `PivotReport` with `below_threshold`; never a panic. 5. `Ldlt::inertia` on random diagonal-plus-low-rank matrices equals the dense eigenvalue sign count (proptest). 6. Re-factoring with new values on the same pattern skips analysis (counter). 7. Factor and solve are bit-identical over 2 runs; `spmv` bit-identical across 1, 4, 16 threads. 8. `from_raw` rejects unsorted, lower or out-of-range input with `InvalidMatrix`. |
 | CMP-04 | Eigen: thick-restart shift-invert Lanczos (`lanczos`) with full B-reorthogonalisation, `EigenMode::{Vibration, Buckling}`, `Which::{Nearest, Band}` with Sturm check and re-shift, `ShiftInvert` callback, `CholeskyShift`, `LdltShift` | CMP-03 | P1 | Review | 1. 50 random sparse SPD pencils (n ≤ 3 000): the 10 eigenvalues nearest σ match faer's dense generalised solver within 1e-10 relative; ‖ΦᵀBΦ − I‖∞ ≤ 1e-10. 2. Free-free `q1_elasticity(20, Free)` with σ < 0: exactly 6 values with \|λ\| ≤ 1e-8·λ₇, then the next 4 within 1e-9 of dense. 3. Band mode finds every eigenvalue in [lo, hi] on 20 pencils (vs dense), `sturm_checked` true; a band with more than `max` values returns the `max` lowest and says so. 4. Buckling mode on a pencil with known eigenvalues (indefinite K_G) within 1e-9. 5. (Narrowed 2026-12-03 by the coordinator, owner precedent CMP-03 2026-11-11; see Refinement log.) Guard bench: `q1_elasticity(45, Clamped)` (273 375 DOF), 8 modes, including the factorisation, ≤ 40 s. `q1_elasticity(55, Clamped)` (499 125 DOF) is a recorded measurement (84.6 s); larger modal problems go to GPU LOBPCG (CMP-09) / the FEM-08 iterative route (FEM-07 budget 60 s). 6. Cancel during iterations returns `Cancelled` within 1 s after the factorisation ends. |
 | CMP-08 | Iterative core: `LinearOperator`, `CpuPreconditioner`, `GpuOperator<R>`, `GpuPreconditioner<R>`; `GpuCsr<R>` (full storage, `update_values`); `Jacobi`, `BlockJacobi3`, `Chebyshev` (Lanczos bounds, `smooth`), all generic over f32/f64; `pcg_cpu`, `pcg_gpu<R>` (async convergence checks) on a crate-private `VectorBackend`; `refine`; `GpuSystem` + `solve_gpu` (precision-path selection) | CMP-01, CMP-03 | P1 | Done | 1. `pcg_gpu` and `pcg_cpu` on `q1_poisson(65)` and `q1_elasticity(40)` reach 1e-5 relative residual with iteration counts within 2 % of each other: f32 on WARP and the reference GPU (DX12), f64 on the f64 gate. 2. (amended 2026-12-04, coordinator; Refinement log) `solve_gpu` with `BlockJacobi3` reaches ‖r‖/‖b‖ ≤ 1e-8 (f64 CPU residual) on both paths: the F32 path on the reference GPU (DX12) and the F64 path on the f64 gate, where it needs exactly one outer step; on the same Vulkan device with `ForceF32` the F32 path meets the same bounds (both paths on one device). On `q1_elasticity(55)` (499 k DOF) both solutions match CMP-03 Cholesky within 1e-7 in relative energy norm; on `q1_elasticity(70)` both reach the residual bound and match a `pcg_cpu` f64 reference solved to 1e-12 within 1e-7 in relative energy norm. An `#[ignore]` test factors `q1_elasticity(70)` with ND for the Cholesky comparison on a machine with ≥ 24 GB free RAM. 3. Bench: `q1_elasticity(70)` with `BlockJacobi3` ≥ 250 PCG iterations/s on the F32 path on the default (DX12) reference device (the budget bar); GPU idle between submissions ≤ 10 % (timestamps). F64-path iterations/s and total `solve_gpu` time on Vulkan recorded next to the F32 numbers (no bar; input to open question 8). 4. Iteration counts and results bit-identical over 3 runs, on each path. 5. `Chebyshev` λmax estimate within 5 % of the dense value on a 3 000-DOF problem (both precisions). 6. Cancel returns `Cancelled` within 100 ms; device loss returns an error. 7. A `GpuSystem` built from `PrecisionPolicy::Auto` takes the F32 path on WARP and the F64 path on the f64 gate (`GpuSolveStats::precision`); building an f64 `GpuCsr` on WARP returns `Unsupported`. |
-| CMP-05 | Geometric multigrid for structured grids: `GridLevelOperator<R>`, `Gmg<R>` (Chebyshev–Jacobi smoothing, trilinear transfer, re-discretised coarse levels, padding to `2^k·m + 1`, fixed masks, coarse CPU Cholesky, `update`), `Q1Poisson<R>` reference operator, all generic over f32/f64; MGPCG | CMP-08, CMP-02 | P1 | Todo | 1. `Q1Poisson` with a `simp_field` coefficient (contrast 1e3), clamped on one face: MGPCG reaches 1e-6 relative residual in ≤ 25 iterations at 129³ nodes, and the 257³ count is ≤ 1.2× the 129³ count (h-independence); on the F32 path (reference GPU, DX12) and the F64 path (f64 gate). 2. Bench: 257³ nodes (16 974 593 DOF) solve < 2 s on the reference GPU on the F32 path (default DX12 device; headroom for GEN-03's 1 M-voxel elasticity < 2 s). F64-path time on Vulkan recorded (no bar; input to open question 8). 3. Contrast 1e6: iteration counts recorded for both paths (no limit). 4. Non-`2^k·m + 1` dims (e.g. 100³) converge within 1.3× the padded power-of-two case. 5. `update` after a coefficient change reuses all buffers (allocation counter) and gives the same iterations as a fresh `build`. 6. Matches `pcg_cpu` + Cholesky reference within 1e-5 relative on 33³, on both paths (f32 also on WARP). |
+| CMP-05 | Geometric multigrid for structured grids: `GridLevelOperator<R>`, `Gmg<R>` (Chebyshev–Jacobi smoothing, trilinear transfer, re-discretised coarse levels, padding to `2^k·m + 1`, fixed masks, coarse CPU Cholesky, `update`), `Q1Poisson<R>` reference operator, all generic over f32/f64; MGPCG | CMP-08, CMP-02 | P1 | Review | 1. `Q1Poisson` with a `simp_field` coefficient (contrast 1e3), clamped on one face: MGPCG reaches 1e-6 relative residual in ≤ 25 iterations at 129³ nodes, and the 257³ count is ≤ 1.2× the 129³ count (h-independence); on the F32 path (reference GPU, DX12) and the F64 path (f64 gate). 2. Bench: 257³ nodes (16 974 593 DOF) solve < 2 s on the reference GPU on the F32 path (default DX12 device; headroom for GEN-03's 1 M-voxel elasticity < 2 s). F64-path time on Vulkan recorded (no bar; input to open question 8). 3. Contrast 1e6: iteration counts recorded for both paths (no limit). 4. Non-`2^k·m + 1` dims (e.g. 100³) converge within 1.3× the padded power-of-two case. 5. `update` after a coefficient change reuses all buffers (allocation counter) and gives the same iterations as a fresh `build`. 6. Matches `pcg_cpu` + Cholesky reference within 1e-5 relative on 33³, on both paths (f32 also on WARP). |
 | CMP-06 | Optional CUDA backend (`cudarc`, NVRTC at runtime) behind feature `cuda`: `VectorBackend` impl, CSR SpMV, Chebyshev, `SolverDevice::Cuda`, f32 and f64 (precision chosen by `SolverDevice::precision`); Phase 5, started only if the wgpu solver benchmarks miss their budgets (QUESTIONS #80 (b), ADR-004) | CMP-05, CMP-08 | P2 | Todo | Gate: scheduled only if CMP-08 bench 3 or CMP-05 bench 2, or the FEM-08 / GEN-03 budget benches built on them, miss their budgets on wgpu; otherwise it stays Todo. 1. Builds and tests pass with and without `cuda`; without a CUDA driver `SolverDevice::Cuda` creation returns an error, not a crash. 2. CMP-08 test 1 and CMP-05 test 1 pass on CUDA in f32 and f64. 3. Bench table CUDA vs wgpu for CMP-08 bench 3 and CMP-05 bench 2, per precision path, recorded; CUDA becomes the default only if ≥ 1.5× faster than wgpu on the same path (owner decides). |
 | CMP-09 | LOBPCG (`lobpcg<R>`): block, preconditioned, GPU operators (f32 or f64), f64 Rayleigh–Ritz on the CPU, soft locking | CMP-08, CMP-04 | P2 | Todo | 1. On `q1_elasticity(40, Clamped)`, 8 smallest eigenvalues within 1e-6 relative of CMP-04 Lanczos, on the F32 path (reference GPU, DX12) and the F64 path (f64 gate). 2. `q1_elasticity(88, Clamped)` (2 044 416 DOF), 8 modes with `BlockJacobi3`, < 120 s on the reference GPU on the F32 path; iterations recorded for both paths. 3. Deterministic over 2 runs. |
 | CMP-10 | Nested-dissection ordering: geometric ND from node coordinates (`Ordering::NestedDissection`), or METIS behind `metis` if geometric ND is not enough | CMP-03 | P2 | Done | 1. On `q1_elasticity(55)` and the S13 500 k DOF bracket, factor nnz ≥ 25 % lower than AMD. 2. Becomes the default only if factor time drops ≥ 20 %; numbers recorded either way. Only scheduled if CMP-03 test 1 misses its budget or S13 FEM-04 bench 5 does (CMP-03 missed it; owner, 2026-11-11: CMP-10 goes ahead and takes over the direct-solve targets that fit on 32 GB, with S13 500 k+ cases routed to the GPU iterative solver, FEM-08). |
@@ -801,7 +839,7 @@ Status values: `Todo`, `Refining`, `Ready`, `In progress (agent/branch)`, `Revie
 | Direct solve, 499 k DOF 3-D elasticity (CMP-03 measured; target moved to CMP-10 + FEM-08, owner 2026-11-11) | ≤ 20 s analyse + factor + solve (CMP-03: AMD 413 s under load, ND 42.6 s idle; CMP-10 `NestedDissection`: grid 33.5 s, TET10 bracket 18.4 s) | vision FEA 500 k DOF < 30 s (S13 note §8.1 split) |
 | Modal, 8 modes incl. factorisation (CMP-04; narrowed 2026-12-03) | ≤ 40 s at 273 k DOF (guard); 499 k DOF recorded: 84.6 s (factor 37.4 s + Lanczos 45.3 s), larger models to CMP-09 / FEM-08 | FEM-07 < 60 s |
 | GPU PCG throughput, 1.03 M DOF elasticity (CMP-08) | ≥ 250 iterations/s | FEM-08 2 M DOF < 60 s |
-| MGPCG, 17 M DOF scalar Q1 (CMP-05) | < 2 s, ≤ 25 iterations at 129³ | GEN-03 1 M voxels < 2 s; vision topopt 1 M voxels × 100 iterations < 5 min |
+| MGPCG, 17 M DOF scalar Q1 (CMP-05) | < 2 s, ≤ 25 iterations at 129³ (CMP-05: 0.37–0.49 s and 11 iterations at 257³, 10 at 129³, F32 DX12; F64 Vulkan 1.13 s) | GEN-03 1 M voxels < 2 s; vision topopt 1 M voxels × 100 iterations < 5 min |
 | Primitives (CMP-01) | reduce ≥ 60 %, scan ≥ 30 % of copy bandwidth; sort ≥ 1 G pairs/s | AM-13, IMP-02 |
 | Brick lookups (CMP-02) | ≥ 0.5 G trilinear samples/s | IMP-02, IMP-05 |
 | UI thread | never blocks: all waits are on job threads (`ComputeCtx::finish`, `Readback::wait`) | vision 16 ms |
@@ -876,6 +914,24 @@ answered.
    needs fewer than half the iterations (625 vs 1319), so the F64 `solve_gpu` is **1.3× faster**
    than the F32 path to the same 1e-8 residual. For CSR-based PCG, "F64 whenever available"
    costs nothing; the question stays open for compute-bound operators (CMP-05, GEN-03).
+   **CMP-05 numbers (2026-12-04, RTX 5060 Ti, `benches/multigrid.rs`, release): MGPCG on
+   `Q1Poisson` 257³ (16 974 593 DOF), `simp_field` contrast 1e3, `x = 0` fixed, `Gmg` default
+   (6 levels to 9³), `pcg_gpu` to 1e-6, `check_every` 1:**
+
+   | Device, path | iterations | solve (best of 3) | ms / it | GPU busy | `Gmg::build` |
+   |---|---|---|---|---|---|
+   | DX12, F32 | 11 | 0.366–0.491 s | 33–45 | 337 ms | 0.37–0.65 s |
+   | Vulkan, F32 (`ForceF32`) | 11 | 0.365 s | 33 | 340 ms | 0.34 s |
+   | Vulkan, F64 | 11 | 1.131 s | 103 | 967 ms | 0.47 s |
+
+   (DX12 range: two runs while another worker used the machine.) The matrix-free stencil is
+   compute-heavier than CSR SpMV, so F64 is **3.1× slower** per MGPCG solve to 1e-6 at the same
+   iteration count. To 1e-8 with refinement (`solve_gpu` over `q1_poisson_csr`, 129³, Vulkan):
+   F32 path 3 outer / 15 inner, 0.45 s; F64 path 1 outer / 13 inner, 0.26 s — the F64 path
+   still wins there because each F32 outer step costs a CPU f64 residual and transfers. Data
+   for the open part: for loose matrix-free solves (S14 topopt at ≥ 1e-5, no `cpu_a`) F32 is
+   about 3× faster; for 1e-8 solves F64 is faster. GEN-03 (H8 elasticity, compute-bound) should
+   record its own pair before the owner decides.
 9. (2026-11-09, request to lane E / S00) Optional CI job with a Vulkan software adapter (Mesa
    lavapipe) so the F64 path runs in CI; until then the f64 gate is local (Testing).
 
@@ -1532,7 +1588,106 @@ for the golden file. `half` was already in use (CMP-07).
   `gpu_cholesky_1m` once on an idle machine. Open question 8: CSR numbers recorded; the F64 path
   is faster end to end here.
 
+### 2026-12-04 - CMP-05 geometric multigrid (lane F implementation)
+- **Landed** (`crates/amg-compute`, no new dependency): `mg` (`coarse_nodes`, `q1_poisson_csr`;
+  with `gpu`: `GridLevelOperator<R>`, `GmgOpts`, `Gmg<R>`, `Q1Poisson<R>`), WGSL in
+  `mg::wgsl`. Tests: `tests/multigrid.rs` (21: 10 per-precision pairs + `gpu_errors`) and unit
+  tests in `mg::assemble`. Bench: `benches/multigrid.rs`. Additions to CMP-08 / CMP-07 code are
+  under Interface changes.
+- **Operator:** `Q1Poisson` is matrix-free: one thread per node loads its 8 cell coefficients
+  and the 20 face/body-diagonal neighbours (the Q1 Laplacian element matrix `h·K̂` has
+  `K̂_aa = 1/3`, 0 for edge neighbours and `−1/12` for face and body diagonals, so the stencil
+  has 21 points; checked entry by entry against `testprob::q1_poisson`). Fixed nodes are
+  decoupled rows (`(Ax)_i = a_ii x_i`, free rows read fixed neighbours as 0), the testprob
+  convention. The diagonal is recomputed from the coefficients in each kernel, so the fine
+  level has no derived data to refresh.
+- **Hierarchy:** coarse nodes `⌈(n − 1)/2⌉ + 1` per axis (`coarse_nodes`): an odd cell count is
+  padded by one void cell per level, which is padding to `2^k·m + 1` without a padded copy of
+  the fine level. Coarse cell = mean of its 8 children, missing (padding) children as 0 (Wu,
+  Dick, Westermann 2016); coarse node `c` is fixed when fine node `min(2c, n − 1)` is (so a
+  Dirichlet face on the last node of an odd axis survives padding). Coarsening stops at
+  `max_coarse_dofs` or when an axis has < 3 nodes.
+- **V-cycle:** Chebyshev–Jacobi smoother per level (first pre-sweep from 0 = the smoother as a
+  preconditioner, saving one apply), residual + restriction fused in one kernel,
+  `R = (I − F_c) Pᵀ (I − F_f)`, `P` trilinear with the same masks, so the cycle is symmetric
+  (tested: `r₂·M r₁ = r₁·M r₂` to 1e-4 (f32) / 1e-11 (f64), positive, 0 at fixed nodes). The
+  coarsest level: `assemble` (readback, f64 CPU assembly), CMP-03 Cholesky with CMP-10 nested
+  dissection; per cycle the coarse right-hand side is copied to a persistent `MAP_READ` buffer,
+  read, solved on the CPU and written back. `cx.submit()` after each level's work lets the GPU
+  start while the next level is recorded.
+- **Deviation: `max_coarse_dofs` default 1 000 instead of 50 000.** The coarse solve runs once
+  per cycle with the GPU idle, so its size is on the critical path. DX12 F32 bench, 257³:
+  coarse 33³ (35 937 DOF) 10 iterations, solve 0.54 s, `Gmg::build` 1.24 s; 17³ 11 / 0.39 s /
+  0.56 s; 9³ 11 / 0.37 s / 0.37 s. Contrast 1e6: 33³ 12 / 0.58 s / 0.84 s vs 9³ 12 / 0.39 s /
+  0.33 s. 129³: 33³ 10 / 0.24 s / 1.01 s vs 9³ 10 / 0.048 s / 0.077 s. Design note §7.2 still
+  says "≤ 50 k DOF" (not edited here; lane F to update). GEN-03 (3 DOF per node) should measure
+  its own value; the option is per build.
+- **Deviation: `GridLevelOperator::update`** (new trait method) and `Gmg::build -> Self` (the
+  Interfaces block said `-> Gmg`, i.e. `Gmg<f32>`). `update` is how `Gmg::update` re-coarsens
+  without allocating: a coarsened level keeps an `Arc` of the finer level's coefficients.
+- **Chebyshev λmax estimate** reworked (CMP-08 code): its buffers (`D^{-1/2}`, three Lanczos
+  vectors, a scratch vector, dot partials) live in a workspace, and its dots are a fixed-tree
+  two-pass kernel (`dot_partials(1)` of the PCG backend + a plain final pass) instead of
+  `Primitives::dot`, which allocates per call. Same algorithm and start vector; the reduction
+  order differs, so λmax may differ from CMP-08's in the last bits (all CMP-08 tests pass
+  unchanged). `Chebyshev::update` re-estimates in place; `Gmg` keeps the workspaces (five more
+  vectors per level), `Chebyshev::new` drops them as before.
+- **Results (Done-when; RTX 5060 Ti, driver 32.0.16.1714 DX12 / 617.14 Vulkan; WARP = Microsoft
+  Basic Render Driver; tests in debug-optimised builds, bench in release; default `GmgOpts`,
+  `pcg_gpu` to 1e-6 with `check_every` 1):**
+  1. Met. Contrast 1e3, `x = 0` fixed, unit load: 129³ **10** iterations, 257³ **11** (ratio
+     1.10, bar 1.2; ≤ 25) on DX12 F32, Vulkan `ForceF32` and Vulkan F64 alike (6 levels at
+     257³: 257, 129, 65, 33, 17, 9). With the 50 000 coarse limit: 10 and 10.
+  2. Met. 257³ (16 974 593 DOF) solve on DX12 F32: best of 3 **0.366 s** (another run, machine
+     shared: 0.491 s; `AMG_STRICT_TIMING=1` passed), GPU busy 337 ms, bar 2 s; setup
+     (`Gmg::build`) 0.37–0.65 s, coefficient upload 0.13–0.26 s. F64 on Vulkan 1.131 s (no
+     bar). Table next to open question 8.
+  3. Recorded. Contrast 1e6: 129³ 10, 257³ 12 iterations on all three paths.
+  4. Met. 100³ (99 cells: 100 → 51 → 26 → 14 → 8 nodes) 10 iterations vs 97³ (96 = 2⁵·3
+     cells, no padding) 10 and 101³ 10, on both paths; non-cubic [100, 61, 46] (contrast 1e3
+     checkerboard) 10. Small case on every adapter incl. WARP: 33³ vs 35³ 9 / 9.
+  5. Met. 65³, three-plus levels: after `set_coefficients` + `Gmg::update`,
+     `gpu::buffers_created_on_this_thread` is unchanged (0 created); the next solve takes 6
+     iterations, the same as a fresh `Q1Poisson::new` + `Gmg::build` on the new field, with a
+     bit-identical solution (DX12 F32, Vulkan F32 and F64; 33³ on WARP). Transient readback
+     staging buffers inside `amg_jobs` (Lanczos scalars, coarse assembly) are not counted.
+  6. Met. 33³, contrast 1e3, three levels (`max_coarse_dofs` 1 000): `solve_gpu` with
+     `cpu_a = q1_poisson_csr` to 1e-9 differs from the Cholesky (ND) solution by 4.7e-13 (DX12
+     F32, 3 outer / 14 inner), 3.8e-13 (WARP F32), 5.6e-13 (Vulkan F64, 1 outer / 13 inner),
+     and the same from `pcg_cpu` (Jacobi, 1e-12, 222 iterations; references agree to 1e-8);
+     bar 1e-5. Plain MGPCG: 9 iterations on every path.
+- **Other tests:** `Q1Poisson::apply`/`diagonal` vs `q1_poisson_csr` (odd dims, scattered fixed
+  nodes), a coarse level vs the CPU-averaged assembly (odd axis padded), V-cycle symmetry and
+  positivity with 4 levels, bit-identical reruns, `Chebyshev::update` bit-identical to `new`
+  and allocation-free, errors (`Shape`, `Config`, `Unsupported` for f64 on DX12/WARP), a
+  single-level hierarchy (direct solve, ≤ 2 iterations).
+- **Busy feedback:** `Gmg::build` and `Gmg::update` report progress through their `JobCtx`
+  (coarsening, per-level smoother, coarse factorisation) and check cancel; at 257³ they take
+  0.34–0.65 s (measured above), `Q1Poisson::new` 0.07–0.26 s (upload; no `JobCtx` in its
+  Interfaces signature, callers run it in their solve job, as `GpuCsr::upload`). The solve is
+  `pcg_gpu`, which reports progress and cancels.
+- **Gates:** `cargo fmt -p amg-compute --check`, `cargo clippy -p amg-compute --all-targets
+  --all-features -- -D warnings` (also `--lib --tests --no-default-features`), `cargo clippy
+  --workspace --all-targets -- -D warnings`, `cargo nextest run -p amg-compute` on DX12 (210
+  passed, 7 skipped: the existing `#[ignore]` cases) and on the f64 gate
+  (`AMG_WGPU_BACKEND=vulkan AMG_REQUIRE_F64=1`, 210 passed, 7 skipped); `tests/multigrid.rs` and
+  `tests/iterative.rs` on WARP (41 passed; 129³+ grids skip on software adapters).
+- **Leftovers:** design note §7.2 coarse size (above). The per-cycle coarse wait means
+  `check_every` should be 1 with `Gmg` (documented); a GPU coarse solve (dense inverse of a
+  ≤ 1 000-DOF level) would remove the wait if GEN-03 needs it. Open question 8: MGPCG numbers
+  recorded; GEN-03 to add the H8 pair.
+
 ## Interface changes
+### 2026-12-04: from CMP-05 (lane F; applied, additive)
+- **`amg-compute` (CMP-08 code, same lane):** `Chebyshev::update` (public); the λmax estimate
+  uses a kept workspace and its own fixed-tree dots (see the CMP-05 log), `Chebyshev::new`'s
+  `prim` is unused; crate-private `Chebyshev::new_keeping_workspace`, `iter::gpu` is
+  `pub(crate)` with `uniform`, `bind`, `BindCache`, `check_len` `pub(crate)` (shared by `mg`),
+  `backend::{MAX_DOT_GROUPS, DOT_TILE}` `pub(super)`, WGSL `DOT_FINAL_PLAIN`.
+- **`amg-compute` (CMP-07 code):** public `gpu::buffers_created_on_this_thread` (thread-local
+  counter of buffers created by the crate: `GpuVec`, uniforms, staging, arena and timestamp
+  buffers); crate-private `gpu::count_buffer`. Additions beyond the CMP-05 Interfaces block are
+  marked "CMP-05 addition" there. No change to `amg-core`, `amg-jobs` or other lanes.
 ### 2026-12-04: from CMP-08 (lane F; applied, additive)
 - **`amg-compute` (CMP-07 code, same lane):** public `gpu::DispatchSpan { label, start, end }`
   and `ComputeCtx::take_spans()` (GPU start and end per dispatch; `take_timings` now derives from

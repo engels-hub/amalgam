@@ -70,6 +70,7 @@ impl UniformArena {
         self.cpu[offset as usize..(offset + size) as usize].copy_from_slice(bytes);
         let chunk = (offset / CHUNK) as usize;
         while self.chunks.len() <= chunk {
+            super::vec::count_buffer();
             self.chunks
                 .push(device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("amg compute uniforms"),
@@ -132,6 +133,7 @@ struct Timing {
 impl Timing {
     fn new(gpu: &Gpu) -> Timing {
         let queries = 2 * MAX_BATCH_DISPATCHES;
+        super::vec::count_buffer();
         Timing {
             query_set: gpu.device().create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("amg compute timestamps"),

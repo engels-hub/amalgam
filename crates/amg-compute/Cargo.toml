@@ -60,5 +60,9 @@ harness = false
 name = "iterative"
 harness = false
 
+[[bench]]
+name = "multigrid"
+harness = false
+
 [lints]
 workspace = true

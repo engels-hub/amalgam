@@ -4,7 +4,7 @@
 //!
 //! Today this crate has the GPU layer (CMP-07), the GPU primitives (CMP-01), the grids (CMP-02),
 //! the sparse direct solvers (CMP-03), the Lanczos eigen solver (CMP-04) and the iterative
-//! solvers (CMP-08):
+//! solvers (CMP-08) and the structured-grid multigrid (CMP-05):
 //! - [`precision`]: which floating-point precision GPU numeric kernels run in on a device.
 //! - [`gpu`] (feature `gpu`): typed buffers, kernels, the dispatch context and the WGSL prelude.
 //! - [`prim`]: reduce, dot, segmented reduce, scan, compaction, radix sort and `AtomicCounter`
@@ -17,6 +17,8 @@
 //! - [`iter`]: operators and preconditioners (CPU f64; GPU f32/f64: `GpuCsr`, Jacobi, block
 //!   Jacobi, Chebyshev), `pcg_cpu`, `pcg_gpu`, mixed-precision `refine` and `solve_gpu`, the
 //!   one place that picks the precision path (CMP-08).
+//! - [`mg`]: geometric multigrid for structured grids (`GridLevelOperator`, the `Gmg` V-cycle
+//!   preconditioner for MGPCG, the `Q1Poisson` reference operator) (CMP-05).
 //! - [`testprob`]: structured Q1 Poisson and elasticity problems and a TET10 bracket for tests
 //!   and benches.
 //!
@@ -27,6 +29,7 @@ pub mod eigen;
 mod error;
 pub mod grid;
 pub mod iter;
+pub mod mg;
 pub mod precision;
 pub mod prim;
 pub mod sparse;

@@ -56,6 +56,7 @@ impl fmt::Debug for GpuBrickGrid {
 }
 
 fn meta_buffer(gpu: &Gpu, meta: &Meta) -> wgpu::Buffer {
+    crate::gpu::count_buffer();
     let buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor {
         label: Some("brick grid meta"),
         size: size_of::<Meta>() as u64,

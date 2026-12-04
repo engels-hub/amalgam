@@ -17,9 +17,9 @@ use crate::prim::Primitives;
 use crate::{ComputeError, ComputeResult};
 
 /// Workgroups of the first dot pass at most; each covers a contiguous chunk.
-const MAX_DOT_GROUPS: u64 = 1024;
+pub(super) const MAX_DOT_GROUPS: u64 = 1024;
 /// Elements per workgroup of the first dot pass below which fewer groups are used.
-const DOT_TILE: u64 = 2048;
+pub(super) const DOT_TILE: u64 = 2048;
 /// Longest single wait for a state request: bounds how late a cancel is noticed.
 const WAIT_SLICE: Duration = Duration::from_millis(5);
 
@@ -331,6 +331,7 @@ impl<R: GpuReal> VectorBackend for GpuBackend<'_, R> {
         gpu.poll()?;
         let scal_bytes = (slot::COUNT * size_of::<R>()) as u64;
         let bytes = scal_bytes + 16;
+        crate::gpu::count_buffer();
         let staging = {
             // On a device destroyed since the last poll, creation and mapping raise
             // validation errors (a panic in the default handler); the scope discards them,
