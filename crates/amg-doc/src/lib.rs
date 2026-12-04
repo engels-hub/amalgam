@@ -71,8 +71,9 @@ pub use io::{
     save_job,
 };
 pub use materials::{
-    MassMaterial, assign_appearance, assign_material, assign_material_by_id, assign_material_in,
-    remove_unused_materials, update_from_library,
+    FaceAppearances, FaceOverrideProblem, FaceSelector, MassMaterial, assign_appearance,
+    assign_face_appearance, assign_material, assign_material_by_id, assign_material_in,
+    clear_face_appearances, remove_unused_materials, resolve_face_appearances, update_from_library,
 };
 pub use model::{
     BakedBody, BlobRef, BodyProps, Component, Design, DesignMeta, DesignMode, DesignSnapshot,

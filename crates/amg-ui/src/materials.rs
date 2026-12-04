@@ -19,12 +19,16 @@
 //! - **Appearance colours** ([`tint`]): bodies are drawn in the base colour of their
 //!   appearance (the material's default appearance unless the body has its own), so an
 //!   assignment is visible in the viewport. View state only.
+//! - **Render adapter** ([`render`], MAT-02): an S17 appearance as plain linear floats
+//!   (`RenderAppearance`, for RND-10) and as the RND-02 `amg_render::Material` the viewport
+//!   draws; the browser's swatches and its "Appearance" sheet group use it.
 //! - **Physical Material** command ([`PHYSICAL_MATERIAL_CMD`]) in SOLID ▸ Modify and
 //!   MESH ▸ Modify, S-key search, and the context menu of bodies (viewport and browser).
 
 pub mod drop;
 pub mod libs;
 pub mod panel;
+pub mod render;
 pub mod sheet;
 pub mod tint;
 

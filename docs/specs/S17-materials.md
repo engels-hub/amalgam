@@ -418,29 +418,41 @@ pub struct Appearance {
     pub id: AppearanceId,
     pub revision: u32,
     pub name: String,
-    pub base_color: Srgba8,
+    pub base_color: Srgba8,          // alpha = coverage (blended)
     pub metallic: f32,               // 0..=1
     pub roughness: f32,              // 0..=1
-    // ---- MAT-02 (serde defaults keep v1 files valid) ----
-    #[serde(default)] pub emissive: [f32; 3],          // linear RGB
-    #[serde(default)] pub transmission: f32,           // KHR_materials_transmission
-    #[serde(default = "ior_default")] pub ior: f32,     // 1.5
-    #[serde(default)] pub clearcoat: Option<Clearcoat>,
-    #[serde(default)] pub textures: Option<TextureSet>, // RND-10 (P2)
+    // ---- MAT-02: serde defaults keep MAT-01 files valid; defaults are not serialized
+    //      (JSON, TOML) and not hashed, so MAT-01 files, documents and hashes are unchanged ----
+    #[serde(default, skip_serializing_if = "is_black")] pub emissive: [f32; 3],   // linear RGB, >= 0
+    #[serde(default, skip_serializing_if = "is_zero")] pub transmission: f32,     // KHR_materials_transmission, 0..=1
+    #[serde(default = "ior_default", skip_serializing_if = "is_default_ior")] pub ior: f32, // 1..=MAX_IOR, default 1.5
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub clearcoat: Option<Clearcoat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub textures: Option<TextureSet>, // RND-10 (P2)
 }
+pub const DEFAULT_IOR: f32 = 1.5;
+pub const MAX_IOR: f32 = 5.0;
+/// Reference thickness of the 3MF `translucent` mapping (attenuation in 1/mm, Beer–Lambert).
+pub const TRANSLUCENT_REFERENCE_MM: f32 = 10.0;
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Clearcoat { pub factor: f32, pub roughness: f32 }
+pub struct Clearcoat { pub factor: f32, pub roughness: f32 }        // both 0..=1
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TextureSet { pub base_color: Option<String>, pub normal: Option<String>,
-                        pub orm: Option<String>, pub scale_mm: f64, pub triplanar: bool }
+                        pub orm: Option<String>, pub scale_mm: f64 /* > 0 */, pub triplanar: bool }
 impl Appearance {
     pub fn new(id: AppearanceId, name: impl Into<String>, base_color: Srgba8) -> Appearance;
+    pub fn has_extensions(&self) -> bool;            // any MAT-02 field not at its default
     pub fn validate(&self) -> Result<(), MaterialError>;
     pub fn content_hash(&self) -> [u8; 32];
-    /// 3MF mapping helpers for S12 (strings/values only, no XML).
+    /// 3MF mapping helpers for S12 (strings/values only, no XML). `displaycolor` = base colour;
+    /// `pbmetallic` = (metallic, roughness) always; `translucent` when transmission > 0:
+    /// attenuation_c = −ln(transmission · base_linear_c) / TRANSLUCENT_REFERENCE_MM,
+    /// refractive_index = [ior; 3], roughness. Emissive, clear coat, textures: no 3MF carrier.
     pub fn to_3mf(&self) -> ThreeMfDisplay;
+    /// Inverse; clamps foreign values so the result validates.
     pub fn from_3mf(id: AppearanceId, name: &str, d: &ThreeMfDisplay) -> Appearance;
 }
+/// A writer emits `translucentdisplayproperties` when `translucent` is set, else
+/// `pbmetallicdisplayproperties` (3MF has one display-properties group per base material).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThreeMfDisplay {
     pub displaycolor: String,                       // "#RRGGBBAA" sRGB
@@ -565,10 +577,53 @@ pub fn assign_appearance(design: &Design, bodies: &[BodyId], a: &Arc<Appearance>
 /// Removes every table entry no body references (one command list).
 pub fn remove_unused_materials(design: &Design) -> Vec<Command>;
 ```
-Per-face overrides (MAT-02) need an additive `BodyProps` field
-`face_appearances: Vec<(FaceSelector, AppearanceKey)>` (`#[serde(default)]`). `FaceSelector`
-is `EntityRef` faces for solids (DOC-06) or S07 face-group ids for meshes. It is requested from
-S01.
+Per-face overrides (MAT-02; additive S01 change, recorded in S01 Interface changes 2026-12-04):
+```rust
+// BodyProps gains (serde default, omitted while empty):
+//   pub face_appearances: Vec<(FaceSelector, AppearanceKey)>,   // later entries win
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FaceSelector {
+    Face(TopoRef),     // B-rep face of a solid, DOC-06 persistent reference (kind Face)
+    MeshGroup(u32),    // S07 FaceGroupId of a mesh body
+}
+impl FaceSelector { pub fn same_target(&self, other: &FaceSelector) -> bool; }
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FaceAppearances {
+    pub faces: BTreeMap<u32, Arc<Appearance>>,     // B-rep face index → appearance
+    pub groups: BTreeMap<u32, Arc<Appearance>>,    // mesh face-group id → appearance
+    pub warnings: Vec<(usize, ResolveWarning)>,    // applied, but the match needs a look
+    pub problems: Vec<(usize, FaceOverrideProblem)>, // not applied
+}
+impl FaceAppearances {
+    pub fn is_empty(&self) -> bool;
+    pub fn mesh_triangles(&self, mesh: &IndexedMesh) -> Vec<Option<Arc<Appearance>>>;
+}
+pub enum FaceOverrideProblem { Unresolved(ResolveError), OtherBody(BodyId), MissingGroup(u32),
+                               WrongBody, UnknownAppearance(AppearanceKey) }
+pub fn resolve_face_appearances(design: &Design, eval: &Evaluated,
+                                kernel: &dyn amg_brep::BrepKernel, body: BodyId) -> FaceAppearances;
+pub fn assign_face_appearance(design: &Design, body: BodyId, faces: &[FaceSelector],
+                              a: &Arc<Appearance>) -> Vec<Command>;
+pub fn clear_face_appearances(design: &Design, body: BodyId,
+                              faces: Option<&[FaceSelector]>) -> Vec<Command>;
+// appearance_users / remove_unused_materials count face overrides as users.
+```
+
+### `amg-ui::materials::render` (MAT-02 render adapter)
+```rust
+/// Plain linear floats for RND-10 (`amg-render` has no `amg-materials` dependency).
+pub struct RenderAppearance { pub base_color: [f32; 4] /* linear RGB + coverage */, pub metallic: f32,
+    pub roughness: f32, pub emissive: [f32; 3], pub transmission: f32, pub ior: f32,
+    pub clearcoat: f32, pub clearcoat_roughness: f32 }
+pub fn render_appearance(a: &Appearance) -> RenderAppearance;
+impl RenderAppearance {
+    pub fn preview_opacity(&self) -> f32;               // alpha · (1 − 0.75 · transmission)
+    pub fn to_material(&self) -> amg_render::Material;  // RND-02: emission added to the base
+                                                        // colour, coat pulls roughness by factor/2
+}
+pub fn render_material(a: &Appearance) -> amg_render::Material;
+pub fn swatch_color(a: &Appearance) -> egui::Color32;   // browser swatch, see-through if transmissive
+```
 
 ## Work packages
 | ID | Title | Deps | Pri | Status | Done when |
@@ -577,7 +632,7 @@ S01.
 | MAT-05 | Built-in library v1 data: the 17 materials of §Design "Built-in library v1" with cited `[[source]]` records, per-value provenance, conditions, AM info (Orca `slicer_type`, temperature ranges) and one default appearance each, plus ~12 generic appearances (plastics in common filament colours, brushed aluminium, steel, titanium, grey and clear resin) | MAT-01 | P0 | Done | `builtin()` loads and validates. Provenance tests (note §3.2) pass: density, in-plane E and one tensile strength are `measured` for every material; no `estimate` on density; every `src` resolves; every material has a `condition`. Plausibility-bounds test (note §3.4) passes for every material. Each FFF material whose TDS reports Z specimens has `z` strengths. Every material's `appearance` resolves. The PR description lists 10 randomly chosen values (seeded) next to the page or table of the cited document, checked by the reviewer. No source is MatWeb, CAMPUS, Granta or the Fusion library. |
 | MAT-07 | `LibrarySet`: user library directory (load, create, skip-and-report bad files), `library_mut` + `upsert`/`remove` with revision bump, `search`, `match_name` (3MF/STEP import), `drift` | MAT-01 | P0 | Done | Tests pass. (a) A temp dir with 3 valid files and 1 broken file loads 3 libraries and returns exactly one error naming the broken file. (b) Editing a value via `upsert_material` bumps `revision` by 1; an unchanged upsert does not. (c) `save` with a simulated crash between write and rename (test hook) leaves the old file intact. (d) `match_name("PLA")`, `("pla")` and `("PETG Basic")` (via `slicer_type`/family) return the expected built-ins; a user material with the same name wins. (e) `drift` returns each of the 4 variants in a fixture. (f) `search` over 5000 materials < 1 ms median (criterion). (g) The built-in library rejects `library_mut`. |
 | MAT-06 | Document integration (additive `amg-doc` change, flagged): `Design` material/appearance tables, 4 commands + 2 events, `body_material`/`body_appearance`/`material_users`, `assign_material`/`assign_appearance`/`remove_unused_materials`, "Update from library" command builder, `default_material` preference read by mass-property callers; minimal Phase 1 assignment (Python/CLI command + body context-menu combo if UI-07 is done, else deferred to MAT-03) | MAT-07, DOC-05, DOC-07 | P0 | Done | Tests pass. (a) `assign_material` of a built-in to 3 bodies applied as one transaction; one undo restores both the props and the table. (b) Save→load→save of the `.amg` keeps byte-identical `design.json` including materials. Loading with an empty `LibrarySet` resolves all body materials. (c) `RemoveMaterial` of a referenced material gives `CommandError::InUse`; `remove_unused_materials` removes exactly the unreferenced ones. (d) Bumping the library revision gives `Drift::LibraryNewer`, and the update command replaces the copy, undoable. (e) `BodyPropsChanged`/`MaterialChanged` events fire minimally (no `BodyGeometryChanged`). (f) A `Design` with 100 materials clones in < 1 µs (persistent map). |
-| MAT-02 | Full appearance: emissive, transmission/IOR, clearcoat, `TextureSet` refs; appearance library entries; `to_3mf`/`from_3mf` incl. `pbmetallic` and `translucent`; per-face appearance overrides (`BodyProps.face_appearances`, additive S01 request) for solids (`EntityRef`) and meshes (face groups); render adapter conversion in `amg-ui::materials` | MAT-06, DOC-06 | P1 | Todo | Tests pass. (a) MAT-01 appearance files still load unchanged. (b) `to_3mf`→`from_3mf` round-trips colour exactly and metallic/roughness within 1/255. (c) A per-face override on a fillet face survives an upstream sketch edit (DOC-06 resolution) in a golden test. (d) The mesh face-group override survives save/load. (e) The adapter output for a fixture appearance matches expected linear floats within 1e-6. |
+| MAT-02 | Full appearance: emissive, transmission/IOR, clearcoat, `TextureSet` refs; appearance library entries; `to_3mf`/`from_3mf` incl. `pbmetallic` and `translucent`; per-face appearance overrides (`BodyProps.face_appearances`, additive S01 request) for solids (`EntityRef`) and meshes (face groups); render adapter conversion in `amg-ui::materials` | MAT-06, DOC-06 | P1 | Review | Tests pass. (a) MAT-01 appearance files still load unchanged. (b) `to_3mf`→`from_3mf` round-trips colour exactly and metallic/roughness within 1/255. (c) A per-face override on a fillet face survives an upstream sketch edit (DOC-06 resolution) in a golden test. (d) The mesh face-group override survives save/load. (e) The adapter output for a fixture appearance matches expected linear floats within 1e-6. |
 | MAT-03 | Material browser (`amg-ui::materials`): "In this design" / built-in / user sections, search + filters, property sheet in display units with provenance tooltips and `estimate` warnings, drift badge + update, assign to selection, drag-drop onto browser-tree bodies and viewport bodies | UI-01, UI-04, UI-07, MAT-06 | P1 | Review | Manual test script (in the PR) passes: assign PLA to 2 selected bodies, drag Ti-6Al-4V onto a third in the viewport, undo/redo each, and drift badge appears after editing the library file. The panel draws in < 2 ms per frame with 5000 materials (search runs only on input change). Every action goes through `Command`s (verified by an undo test). |
 | MAT-08 | Material and appearance editor + user library management UI: duplicate to user library, edit with unit-aware fields (FND-10 parse/format) and live validation, provenance fields, colour picker, create/rename user libraries | MAT-03, MAT-07 | P1 | Todo | Manual test script passes: duplicate `petg.fff` into a new user library, change E in GPa, see validation reject ν = 0.6, save, restart, and the edited value is shown with `revision` 2. The library file diff contains only the changed lines. Invalid input never reaches `Library::upsert_*` (unit test on the form model). |
 | MAT-04 | Anisotropic printed-material models: `compliance_voigt`/`stiffness_voigt` for all three models, `rotate_stiffness` (Bond transformation), `isotropic_equivalent`, `Strength::tsai_wu`; upgrade FFF built-ins to `TransverselyIsotropic` (Z modulus from TDS, ν_pt/G_pt from cited literature, revision bump); CalculiX `*ELASTIC, TYPE=ENGINEERING CONSTANTS` line export for S13 cross-checks | MAT-01, MAT-05 | P2 | Todo | Tests pass. (a) `C · S = I` within 1e-12 (relative) for random admissible materials (proptest). (b) Isotropic `C` equals the Lamé form. (c) A transversely isotropic `C` is invariant under rotation about axis 3; a 90° rotation about axis 1 swaps E2/E3 in `engineering_constants` of the rotated compliance. (d) Tsai-Wu gives failure index 1 at uniaxial `Xt`, `Xc`, `Zt`, `Zc` and `S`. (e) Every FFF built-in has `e_t ≤ e_p` and passes admissibility. (f) The exported CalculiX line matches a hand-checked fixture. S13 consumes it (FEM orthotropic WP). |
@@ -978,6 +1033,102 @@ Leftovers:
   wider than its slot scrolls sideways instead of shrinking. The browser sizes its filters to
   the slot and lays the list and sheet out in the visible part only.
 
+### 2026-12-04 - MAT-02 full appearance, 3MF display mapping, per-face overrides, render adapter (lane G; status Review)
+**Landed** (no commit, no new dependency):
+- **`amg-materials` appearance model** (`appearance.rs`): `emissive` (linear RGB, ≥ 0, above 1
+  allowed like `KHR_materials_emissive_strength`), `transmission` (0..=1), `ior` (1..=5, default
+  1.5), `clearcoat: Option<Clearcoat { factor, roughness }>`, `textures:
+  Option<TextureSet { base_color, normal, orm, scale_mm, triplanar }>` (references only),
+  `has_extensions`, validation with field paths (`clearcoat.roughness`, `emissive.1`). Every
+  MAT-02 field is left out of JSON, TOML and `content_hash` while it has its default, so MAT-01 /
+  MAT-05 files, `design.json` copies and hashes are unchanged (no drift for existing documents).
+- **TOML** (reader/writer, format v1 unchanged): optional keys `emissive = [r, g, b]`,
+  `transmission`, `ior`, `clearcoat = { factor, roughness }`, `textures = { base_color, normal,
+  orm, scale_mm, triplanar }`, written only when not default (fixed point kept); unknown keys stay
+  errors. The custom TOML front end is untouched (only the appearance reader uses its existing
+  array / inline-table / bool values); its differential test still passes.
+- **3MF display mapping**: `to_3mf`/`from_3mf` with `ThreeMfDisplay`/`ThreeMfTranslucent` (see
+  Interfaces). `pbmetallic` is always filled, `translucent` when `transmission > 0`: per linear
+  channel `attenuation = −ln(transmission · base) / 10 mm` (`TRANSLUCENT_REFERENCE_MM`; 3MF stores
+  a Beer–Lambert coefficient in 1/mm, glTF a surface factor, so one reference wall thickness
+  links them; transmitted fractions below 1e-4 are clamped), `refractive_index = [ior; 3]`.
+  `from_3mf` inverts it from the channel with the most base colour and clamps foreign values.
+  Emissive, clear coat and textures have no 3MF carrier.
+- **Built-in appearance entries** (15 new, 33 in all; the 18 MAT-05 entries are unchanged):
+  `glass.clear`, `glass.frosted`, `resin.clear-transmissive`, `plastic.pmma-clear`,
+  `plastic.pc-clear`, `plastic.petg-translucent-blue`, `plastic.rubber-black`,
+  `paint.gloss-red`, `paint.metallic-blue` (clear coat), `emissive.white`, `emissive.red`,
+  `metal.chrome`, `metal.gold`, `metal.copper`, `metal.brass`. IORs are typical handbook values
+  (soda-lime 1.52, PMMA 1.49, PC 1.585, PETG 1.57); polished-metal colours are approximate
+  published linear F0 values converted to sRGB (file header). No material's default appearance
+  changed (that would need revision bumps).
+- **Per-face overrides** (`amg-doc`, additive S01 change, S01 Interface changes 2026-12-04):
+  `BodyProps.face_appearances: Vec<(FaceSelector, AppearanceKey)>`, `FaceSelector::{Face(TopoRef),
+  MeshGroup(u32)}`, `resolve_face_appearances` (DOC-06 resolution for solid faces, group ids for
+  meshes; unresolved overrides are reported, the face keeps the body appearance),
+  `assign_face_appearance` / `clear_face_appearances`; face overrides count as appearance users
+  (`RemoveAppearance` → `InUse`, "remove unused" keeps them).
+- **Render adapter** (`amg-ui::materials::render`): `RenderAppearance` (all parameters as linear
+  `f32`) for RND-10, and `to_material()` → RND-02 `amg_render::Material` with deterministic
+  approximations (opacity `alpha · (1 − 0.75 · transmission)`, emission added to the base colour,
+  roughness pulled towards the coat roughness by `factor / 2`). `swatch_color` for the browser.
+- **Material browser** (MAT-03 panel): swatches come from the adapter (clear and translucent
+  appearances look see-through), and the property sheet has an "Appearance" group for the
+  material's default appearance (name, colour with opacity, metallic, roughness, plus
+  transmission / IOR / emission / clear coat / textures where set). Visible UI change: the row
+  stays at **Review** for the owner's look.
+
+**Done-when evidence**
+- (a) `amg-materials/tests/appearance.rs`: `a_mat01_appearance_file_loads_with_defaults_and_saves_byte_identical`
+  (a MAT-01-written file loads with every extension at its default and the MAT-02 writer
+  reproduces it byte for byte), `a_mat01_fixture_library_still_loads` (the MAT-01 "every property
+  kind" fixture), `a_mat01_hashes_and_json_are_unchanged` (content hash = the MAT-01 formula and
+  `design.json` keys = the MAT-01 keys for the MAT-01 file and all 18 MAT-05 built-ins),
+  `a_mat01_document_json_deserializes` (a MAT-06 `design.json` appearance copy round-trips to the
+  same text). All earlier MAT-01/05/06/07 tests pass unchanged.
+- (b) `b_builtin_appearances_round_trip_through_3mf` (all 33 built-ins), `b_mapping_values`, and
+  the proptest `b_random_appearances_round_trip_through_3mf` (2000 cases): colour exact,
+  metallic / roughness within 1/255 (also after printing every number with 6 decimals as an XML
+  writer would), transmission within 1/255, IOR within 1e-5.
+- (c) Golden `tests/golden/materials/face_override_fillet.json`, run by
+  `amg-features/tests/materials_face_override.rs` (`--features occt`) with the DOC-13 corpus
+  harness on real S04 features: a 100 × 60 sketch extruded 40 mm, top front edge filleted r 5; the
+  override is put on the fillet face (Cylinder, 785.398 mm²); the sketch is widened to 140 mm
+  (`sketch_edit` moves three lines) and the design is saved and reloaded; the stored reference
+  resolves `Exact` with no warning and the override lands on exactly one face, the new fillet
+  face (Cylinder, centroid (70, 1.8169, 38.1831), 1099.557 mm², checked by fingerprint); the rest
+  of the body keeps its appearance.
+- (d) `amg-doc/tests/face_appearances.rs::d_mesh_face_group_override_survives_save_and_load`: a
+  direct-mode mesh body with three face groups, two group overrides (one transmissive glass),
+  `.amg` save → load: equal `BodyProps`, MAT-02 fields of the copies intact, `design.json` a fixed
+  point, and after recompute the overrides cover exactly the triangles of their groups.
+- (e) `amg-ui` `materials::render::tests::e_adapter_output_matches_expected_linear_floats`: a
+  tinted, translucent, clear-coated, emissive fixture; every float within 1e-6 of hand values
+  (sRGB decoded independently in f64) for `RenderAppearance` and the RND-02 `Material`.
+
+**Deviations and clarifications**
+- `FaceSelector::Face` stores the `TopoRef` of `EntityRef::Topo` (the spec said `EntityRef`
+  faces): only face references make sense there, and `BodyProps::check` rejects a non-face kind.
+- Face overrides are resolved at the end of the timeline, on demand
+  (`resolve_face_appearances`), not inside recompute; the stored reference is not rewritten
+  ("Accept match" is not needed for an exact or warned match).
+- 3MF: the S17 helpers produce values only; `amg-io`'s 3MF writer and reader are not changed
+  (S12 owns the XML; request below). `ior = 1.0` comes back from 3MF as 1.5, because 3MF's default
+  refractive index is 1 (means "not given").
+
+**Leftovers** (proposed follow-ups)
+- **Viewport.** The viewport still draws flat base colours through the INS-10 tint hook (MAT-03);
+  drawing the full RND-02 material per body (metallic, roughness, transmission as opacity) needs
+  an additive per-body `Material` hook in the `amg-ui` scene adapter (lane D), and per-face
+  overrides need per-face materials in one instance (S10 / S11). Requests recorded under Interface
+  changes below.
+- **Appearance dialog** (Fusion's Appearance command: appearance library, drag onto bodies and
+  faces, "In this design" list, replace) as a new lane-G UI WP on top of the builders here; the
+  face pick uses `topo_ref_at` + `assign_face_appearance` (one undo step).
+- **3MF** (S12): write `pbmetallic`/`translucent` display properties from `to_3mf` and read them
+  with `from_3mf`; export per-face overrides of meshes and solids as per-triangle base-material
+  indices.
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -1009,3 +1160,25 @@ MAT-06). Details are in the S01 spec's Interface changes (2026-11-15 - MAT-06).
   `LibrarySet::search`, for lists that are not a `LibrarySet`).
 - `amg-ui` framework (lane D): `BrowserProvider::{accepts_drop, on_drop}` default methods,
   `icons::cmd::MATERIALS_SET`; details in S11 Interface changes (2026-12-03 - MAT-03).
+
+### 2026-12-04: MAT-02 landed (additive)
+- `amg-materials`: `Appearance` MAT-02 fields, `Clearcoat`, `TextureSet`, `ThreeMfDisplay`,
+  `ThreeMfTranslucent`, `DEFAULT_IOR`, `MAX_IOR`, `TRANSLUCENT_REFERENCE_MM`,
+  `Appearance::{has_extensions, to_3mf, from_3mf}` (lane G's own crate).
+- `amg-doc` (lane E): `BodyProps.face_appearances`, `FaceSelector`, `FaceAppearances`,
+  `FaceOverrideProblem`, `resolve_face_appearances`, `assign_face_appearance`,
+  `clear_face_appearances`; `appearance_users` / `remove_unused_materials` count face overrides.
+  Details in the S01 spec's Interface changes (2026-12-04 - MAT-02).
+- **Requests (open):**
+  - **S11 (lane D), `amg-ui` scene adapter:** an additive per-body material hook next to
+    `LayerOut::body_tints` (for example `body_materials: Option<Arc<BTreeMap<BodyId,
+    amg_render::Material>>>`), so the materials layer can draw metallic, roughness and
+    transmission (`materials::render::render_material`) instead of a flat tint; INS-10 keeps
+    precedence as today.
+  - **S10 / S11, per-face appearance:** a way to draw a B-rep face range or a set of mesh
+    triangles of one instance with another `Material` (for example per-face material indices in
+    `MeshData` plus a small per-instance material table), fed from
+    `amg_doc::resolve_face_appearances` (B-rep face index / mesh group → appearance).
+  - **S12 (lane G, IO):** `amg-io` 3MF: write `pbmetallicdisplayproperties` /
+    `translucentdisplayproperties` from `Appearance::to_3mf` and read them with `from_3mf`
+    (today they are skipped); export per-face overrides as per-triangle base-material indices.

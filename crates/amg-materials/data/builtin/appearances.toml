@@ -1,6 +1,12 @@
 # Built-in appearances (MAT-05): generic glTF metallic-roughness looks. The colours are chosen
 # by eye as generic filament, resin and metal looks; they are not measured product colours.
 # base_color is sRGB as authored (3MF displaycolor), metallic/roughness as in glTF 2.0.
+#
+# MAT-02 entries (below the MAT-05 set) use the glTF extensions: transmission
+# (KHR_materials_transmission), ior (KHR_materials_ior; typical handbook values: soda-lime glass
+# 1.52, PMMA 1.49, polycarbonate 1.585, PETG 1.57), clearcoat (KHR_materials_clearcoat) and
+# emissive (linear RGB). Polished-metal colours are approximate published linear F0
+# reflectances (for example Real-Time Rendering, 4th ed., table 9.2) converted to sRGB.
 
 [[appearance]]
 id = "plastic.white-matte"
@@ -143,5 +149,140 @@ id = "metal.stainless"
 revision = 1
 name = "Stainless steel"
 base_color = "#B4B7BAFF"
+metallic = 1.0
+roughness = 0.3
+
+[[appearance]]
+id = "glass.clear"
+revision = 1
+name = "Glass - clear"
+base_color = "#F7FAFAFF"
+metallic = 0.0
+roughness = 0.02
+transmission = 1.0
+ior = 1.52
+
+[[appearance]]
+id = "glass.frosted"
+revision = 1
+name = "Glass - frosted"
+base_color = "#F2F5F5FF"
+metallic = 0.0
+roughness = 0.5
+transmission = 0.9
+ior = 1.52
+
+[[appearance]]
+id = "resin.clear-transmissive"
+revision = 1
+name = "Resin - clear, polished (transmissive)"
+base_color = "#EEF3F5FF"
+metallic = 0.0
+roughness = 0.05
+transmission = 0.9
+
+[[appearance]]
+id = "plastic.pmma-clear"
+revision = 1
+name = "Acrylic (PMMA) - clear"
+base_color = "#F5F8F8FF"
+metallic = 0.0
+roughness = 0.02
+transmission = 0.95
+ior = 1.49
+
+[[appearance]]
+id = "plastic.pc-clear"
+revision = 1
+name = "Polycarbonate - clear"
+base_color = "#F2F6F7FF"
+metallic = 0.0
+roughness = 0.03
+transmission = 0.95
+ior = 1.585
+
+[[appearance]]
+id = "plastic.petg-translucent-blue"
+revision = 1
+name = "PETG - translucent blue"
+base_color = "#3F86E0FF"
+metallic = 0.0
+roughness = 0.3
+transmission = 0.6
+ior = 1.57
+
+[[appearance]]
+id = "plastic.rubber-black"
+revision = 1
+name = "Rubber - black"
+base_color = "#1A1A1BFF"
+metallic = 0.0
+roughness = 0.9
+
+[[appearance]]
+id = "paint.gloss-red"
+revision = 1
+name = "Paint - gloss red, clear coat"
+base_color = "#B0101EFF"
+metallic = 0.0
+roughness = 0.4
+clearcoat = { factor = 1.0, roughness = 0.03 }
+
+[[appearance]]
+id = "paint.metallic-blue"
+revision = 1
+name = "Paint - metallic blue, clear coat"
+base_color = "#1B3F8CFF"
+metallic = 0.6
+roughness = 0.35
+clearcoat = { factor = 1.0, roughness = 0.05 }
+
+[[appearance]]
+id = "emissive.white"
+revision = 1
+name = "Emissive - white (LED)"
+base_color = "#FFFFFFFF"
+metallic = 0.0
+roughness = 0.5
+emissive = [1.0, 1.0, 1.0]
+
+[[appearance]]
+id = "emissive.red"
+revision = 1
+name = "Emissive - red (LED)"
+base_color = "#FF3020FF"
+metallic = 0.0
+roughness = 0.5
+emissive = [1.0, 0.03, 0.01]
+
+[[appearance]]
+id = "metal.chrome"
+revision = 1
+name = "Chrome - polished"
+base_color = "#C4C5C4FF"
+metallic = 1.0
+roughness = 0.05
+
+[[appearance]]
+id = "metal.gold"
+revision = 1
+name = "Gold - polished"
+base_color = "#FFE59EFF"
+metallic = 1.0
+roughness = 0.15
+
+[[appearance]]
+id = "metal.copper"
+revision = 1
+name = "Copper - polished"
+base_color = "#FAD1C2FF"
+metallic = 1.0
+roughness = 0.2
+
+[[appearance]]
+id = "metal.brass"
+revision = 1
+name = "Brass - satin"
+base_color = "#F5E4AEFF"
 metallic = 1.0
 roughness = 0.3

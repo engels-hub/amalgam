@@ -635,6 +635,75 @@ pub fn sheet(m: &Material, sys: UnitSystem) -> Vec<SheetGroup> {
     out
 }
 
+/// The "Appearance" group of a material's default appearance (MAT-02): name, colour and the
+/// glTF parameters; the MAT-02 extensions only where they are set.
+pub fn appearance_group(a: &amg_materials::Appearance) -> SheetGroup {
+    let info = |label: &str, value: String| SheetRow {
+        label: label.to_owned(),
+        value,
+        provenance: None,
+        estimate: false,
+    };
+    let [r, g, b, alpha] = a.base_color.0;
+    let mut colour = format!("#{r:02X}{g:02X}{b:02X}");
+    if alpha < 255 {
+        colour.push_str(&format!(" ({} opaque)", percent(f64::from(alpha) / 255.0)));
+    }
+    let mut rows = vec![
+        info("Appearance", a.name.clone()),
+        info("Colour", colour),
+        info("Metallic", number(f64::from(a.metallic))),
+        info("Roughness", number(f64::from(a.roughness))),
+    ];
+    if a.transmission > 0.0 {
+        rows.push(info("Transmission", percent(f64::from(a.transmission))));
+    }
+    if a.transmission > 0.0 || a.ior != amg_materials::DEFAULT_IOR {
+        rows.push(info("Index of refraction", number(f64::from(a.ior))));
+    }
+    if a.emissive.iter().any(|c| *c != 0.0) {
+        let [er, eg, eb] = a.emissive.map(|v| number(f64::from(v)));
+        rows.push(info("Emission (linear RGB)", format!("{er}, {eg}, {eb}")));
+    }
+    if let Some(c) = &a.clearcoat {
+        rows.push(info(
+            "Clear coat",
+            format!(
+                "{}, roughness {}",
+                percent(f64::from(c.factor)),
+                number(f64::from(c.roughness))
+            ),
+        ));
+    }
+    if let Some(t) = &a.textures {
+        let maps: Vec<&str> = [
+            ("base colour", &t.base_color),
+            ("normal", &t.normal),
+            ("ORM", &t.orm),
+        ]
+        .into_iter()
+        .filter_map(|(n, v)| v.as_ref().map(|_| n))
+        .collect();
+        let projection = if t.triplanar { ", triplanar" } else { "" };
+        rows.push(info(
+            "Textures",
+            format!(
+                "{} ({} mm{projection})",
+                if maps.is_empty() {
+                    "none".to_owned()
+                } else {
+                    maps.join(", ")
+                },
+                number(t.scale_mm)
+            ),
+        ));
+    }
+    SheetGroup {
+        title: "Appearance",
+        rows,
+    }
+}
+
 /// `Dimension` of a value the sheet shows (tests).
 #[cfg(test)]
 fn dim_of(kind: Kind) -> amg_core::units::Dimension {
@@ -753,6 +822,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn appearance_group_shows_the_extensions_that_are_set() {
+        let lib = amg_materials::builtin();
+        let app = |local: &str| {
+            std::sync::Arc::clone(
+                lib.appearance(&amg_materials::AppearanceId::new("amg.builtin", local).unwrap())
+                    .unwrap(),
+            )
+        };
+        let plain = appearance_group(&app("metal.steel"));
+        assert_eq!(plain.title, "Appearance");
+        let labels: Vec<&str> = plain.rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["Appearance", "Colour", "Metallic", "Roughness"]);
+        assert_eq!(plain.rows[1].value, "#8F9399");
+
+        let glass = appearance_group(&app("glass.clear"));
+        let row =
+            |g: &SheetGroup, l: &str| g.rows.iter().find(|r| r.label == l).unwrap().value.clone();
+        assert_eq!(row(&glass, "Transmission"), "100 %");
+        assert_eq!(row(&glass, "Index of refraction"), "1.52");
+        let paint = appearance_group(&app("paint.gloss-red"));
+        assert_eq!(row(&paint, "Clear coat"), "100 %, roughness 0.03");
+        let led = appearance_group(&app("emissive.white"));
+        assert_eq!(row(&led, "Emission (linear RGB)"), "1, 1, 1");
+        let clear = appearance_group(&app("resin.clear"));
+        assert_eq!(row(&clear, "Colour"), "#E6EEF2 (70.196 % opaque)");
     }
 
     #[test]

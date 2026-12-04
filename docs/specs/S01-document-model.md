@@ -2331,3 +2331,34 @@ Small changes in `recompute.rs`; no change to `Dependency`, `design.json` or `EN
   multi-step group would undo only its last step; nothing in the app opens groups yet.
 - No behaviour change without groups. Test: `tests/commands.rs`
   `undo_group_merges_steps_and_cancel_restores`.
+
+### 2026-12-04 - MAT-02 (lane G, S17 per-face appearance overrides) - additive, `BodyProps` + `amg_doc::materials`
+The S17 request of the 2026-10-20 refinement ("`face_appearances`", see S17 §`amg-doc`
+additions), implemented by lane G. Flagged for lane E review; all additive, existing tests unchanged,
+`FORMAT_VERSION` unchanged.
+- **`BodyProps.face_appearances: Vec<(FaceSelector, AppearanceKey)>`**,
+  `#[serde(default, skip_serializing_if = "Vec::is_empty")]`: `design.json` of documents without
+  overrides is byte-identical, older files load. The only struct literals without `..` were in
+  `amg-doc` itself (`model.rs` default and one test), so no other crate needed a change.
+  `BodyProps::check` refuses a `FaceSelector::Face` whose `TopoRef.kind` is not `Face`.
+- **`FaceSelector`** (`amg_doc::materials`, re-exported): `Face(TopoRef)` (a DOC-06 face
+  reference of a solid; the S17 text said `EntityRef` faces, the `TopoRef` inside
+  `EntityRef::Topo` is stored so nothing else can be put there) or `MeshGroup(u32)` (an S07
+  `FaceGroupId`). `same_target` (equal, or face references with the same persistent name).
+- **Resolution**: `resolve_face_appearances(&Design, &Evaluated, &dyn BrepKernel, BodyId) ->
+  FaceAppearances { faces: BTreeMap<u32, Arc<Appearance>> /* B-rep face index */, groups:
+  BTreeMap<u32, Arc<Appearance>> /* mesh group id */, warnings: Vec<(usize, ResolveWarning)>,
+  problems: Vec<(usize, FaceOverrideProblem)> }` (+ `is_empty`, `mesh_triangles(&IndexedMesh)`).
+  Face references go through `naming::resolve` at the end of the timeline; later entries win;
+  anything that does not resolve (`Unresolved(ResolveError)`, `OtherBody`, `MissingGroup`,
+  `WrongBody`, `UnknownAppearance`) is reported, never guessed.
+- **Builders**: `assign_face_appearance(&Design, BodyId, &[FaceSelector], &Arc<Appearance>) ->
+  Vec<Command>` (`SetAppearance` if needed + one `SetBodyProps`, replacing an override of the same
+  face) and `clear_face_appearances(&Design, BodyId, Option<&[FaceSelector]>) -> Vec<Command>`.
+- **Behaviour change (MAT-06 API)**: `Design::appearance_users` and `remove_unused_materials`
+  count face overrides, so `RemoveAppearance` of an appearance used only by a face override gives
+  `CommandError::InUse` and "remove unused" keeps it.
+- Tests: `amg-doc/tests/face_appearances.rs` (mesh face groups through save/load, builders,
+  usage, problems) and the golden `amg-features/tests/materials_face_override.rs`
+  (`tests/golden/materials/face_override_fillet.json`: a fillet-face override after an upstream
+  sketch edit and a save/load, `--features occt`).

@@ -12,7 +12,7 @@ use amg_core::units::{
 };
 
 use super::doc::{self, Tab, Val};
-use crate::appearance::{Appearance, Srgba8};
+use crate::appearance::{Appearance, Clearcoat, Srgba8, TextureSet};
 use crate::elastic::Elastic;
 use crate::error::MaterialError;
 use crate::id::{AppearanceId, MaterialId, valid_token};
@@ -352,6 +352,11 @@ impl Rd<'_> {
                 "base_color",
                 "metallic",
                 "roughness",
+                "emissive",
+                "transmission",
+                "ior",
+                "clearcoat",
+                "textures",
             ],
             &p,
         )?;
@@ -372,6 +377,60 @@ impl Rd<'_> {
         }
         if let Some(r) = t.get("roughness") {
             a.roughness = self.float(r, &p, "roughness")? as f32;
+        }
+        // MAT-02 extensions (all optional; absent = default).
+        if let Some(e) = t.get("emissive") {
+            let items = match e.as_array() {
+                Some(items) if items.len() == 3 => items,
+                _ => return Err(self.bad_at(&p, "emissive", "expected [r, g, b]")),
+            };
+            for (i, v) in items.iter().enumerate() {
+                a.emissive[i] = self.float(v, &p, "emissive")? as f32;
+            }
+        }
+        if let Some(v) = t.get("transmission") {
+            a.transmission = self.float(v, &p, "transmission")? as f32;
+        }
+        if let Some(v) = t.get("ior") {
+            a.ior = self.float(v, &p, "ior")? as f32;
+        }
+        if let Some(v) = t.get("clearcoat") {
+            let cp = format!("{path}.clearcoat");
+            let c = self.table(v, &cp)?;
+            self.keys_at(c, &["factor", "roughness"], &cp)?;
+            let f = |key: &str| match c.get(key) {
+                Some(v) => self.float(v, &cp, key).map(|x| x as f32),
+                None => Err(self.bad_at(&cp, key, "missing key")),
+            };
+            a.clearcoat = Some(Clearcoat {
+                factor: f("factor")?,
+                roughness: f("roughness")?,
+            });
+        }
+        if let Some(v) = t.get("textures") {
+            let tp = format!("{path}.textures");
+            let tt = self.table(v, &tp)?;
+            self.keys_at(
+                tt,
+                &["base_color", "normal", "orm", "scale_mm", "triplanar"],
+                &tp,
+            )?;
+            let scale_mm = match tt.get("scale_mm") {
+                Some(v) => self.float(v, &tp, "scale_mm")?,
+                None => return Err(self.bad_at(&tp, "scale_mm", "missing key")),
+            };
+            let triplanar = match tt.get("triplanar") {
+                None => false,
+                Some(Val::Bool(b)) => *b,
+                Some(_) => return Err(self.bad_at(&tp, "triplanar", "expected true or false")),
+            };
+            a.textures = Some(TextureSet {
+                base_color: self.opt_string(tt, "base_color", &tp)?,
+                normal: self.opt_string(tt, "normal", &tp)?,
+                orm: self.opt_string(tt, "orm", &tp)?,
+                scale_mm,
+                triplanar,
+            });
         }
         a.validate().map_err(|e| match e {
             MaterialError::Invalid {
