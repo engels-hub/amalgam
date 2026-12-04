@@ -801,8 +801,8 @@ pub fn migrate_study(from: u32, v: serde_json::Value) -> Result<serde_json::Valu
 // `tetgen` (= native + amg_tetgen.lib, AGPL). Without `native`: available() == false and
 // every call returns Unavailable.
 pub const fn available() -> bool;
-pub fn version() -> String;                       // "fTetWild 8118f810… amg1" (cache key)
-pub fn api_version() -> Option<i32>;              // None without `native`
+pub fn version() -> String;                       // "fTetWild 8118f810… amg2" (cache key)
+pub fn api_version() -> Option<i32>;              // None without `native`; 2 since FEM-27
 pub const NATIVE_STACK: usize;                    // 64 MB: native calls run on their own thread
 #[derive(Clone, Debug, PartialEq)]
 pub struct Params {
@@ -811,7 +811,7 @@ pub struct Params {
     pub eps_rel: f64,                             // envelope / bbox diagonal, 1e-3
     pub max_its: u32,                             // 80
     pub stop_energy: f64,                         // 10
-    pub threads: u32,                             // 0 = all (TBB global_control)
+    pub threads: u32,                             // 0 = all (TBB global_control); speed only
     pub verbose: bool,
 }
 /// Background sizing mesh (fTetWild's in-process sizing field, note §12).
@@ -822,7 +822,9 @@ pub struct TetOutput { pub vertices: Vec<[f64; 3]>, pub tets: Vec<[u32; 4]> }
 pub enum TetWildError { Unavailable, Cancelled, Failed(String), Input(String) }
 /// One closed (or not: fTetWild repairs) triangle surface → TET4 inside it. `cancel` is polled
 /// from fTetWild's loops (worst gap 0.21 s at 140k tets); progress = (stage 1..5, fraction).
-/// Calls are serialised per process (fTetWild has global state).
+/// Calls are serialised per process (fTetWild has global state). FEM-27 (C API 2): the output
+/// depends only on the input, `params` (threads aside) and `background`: bit-identical at any
+/// thread count, machine load and call history.
 pub fn tetrahedralize(
     vertices: &[[f64; 3]], faces: &[[u32; 3]], params: &Params, background: Option<BackgroundMesh<'_>>,
     cancel: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(u32, f64) + Sync),
@@ -973,7 +975,7 @@ note §10. "Corpus" = `testdata/fem/corpus/` (note §11).
 | FEM-24 | Study geometry simplification: per-study exclusion of small features (fillets, holes below a size) and bodies via BREP-16 defeature on a study-private copy; the design is not touched | FEM-17, BREP-16 | P2 | Todo | 1. Removing fillets < 2 mm on a bracket fixture leaves the design's bodies unchanged (hash) and meshes the simplified copy. 2. BCs on removed faces give a diagnostic. 3. Out-of-date tracking includes the simplification settings. |
 | FEM-25 | CalculiX `.inp` export (C3D10, ties, BCs, loads, static and frequency steps) + differential tests against CalculiX (`ccx`, GPL, test-only, optional in CI) | FEM-04, FEM-07, FEM-16 | P2 | Todo | 1. The exported LE10 deck runs in ccx 2.21+ and its σyy at D agrees with ours within 1 %. 2. On 3 corpus parts, max displacement and max von Mises agree with ccx within 2 % (same mesh). 3. The export uses `VOIGT_ORDER` mapping explicitly (unit test on an anisotropic material line, MAT-04). |
 | FEM-26 | Out-of-process mesher: a helper executable (`amg-mesher`, built with `amg-tetwild-sys`) that runs fTetWild / TetGen on a surface sent over binary I/O (stdin/stdout or a temp file) and returns the TET4 mesh; `amg-fem` spawns it behind the `TetMesher` trait. A native crash becomes `FemError::Mesher`, cancel kills the child, progress comes as lines on stdout; `Auto` falls back TetGen → fTetWild when TetGen crashes. In-process calls stay available for tests (FEM-02 log, note §12) | FEM-02 | P1 | Todo | 1. TetGen on `thingi10k-94016` (segfaults in-process, FEM-02) returns `FemError::Mesher` and the caller keeps running; under `Auto` the body is meshed by fTetWild. 2. A child killed mid-run (simulated crash) gives `FemError::Mesher` with the exit code. 3. Cancel returns `Cancelled` within 1 s on the 120k-tet case (kill). 4. The full corpus runs 3 times in one process without a crash of the caller; per-body overhead of the helper < 0.3 s plus I/O (measured and recorded). 5. The helper is found next to the app binary and in test target dirs; a missing helper gives `MesherUnavailable`. |
-| FEM-27 | Deterministic fTetWild corpus smoke: `corpus_smoke` flips on l_bracket (ambiguous tags 0.60 % alone, 1.04–1.12 % under gate load) because fTetWild's TBB scheduling changes the mesh; find the cause and make the result independent of load and thread count (e.g. a deterministic thread setting through `MeshSettings`/`FTetWild::threads` for tests, or a sturdier ambiguous-tag assignment), without loosening the < 1 % criterion | FEM-02 | P1 | Todo | 1. `corpus_smoke` gives identical per-body rows (tets, ambiguous %) over 5 runs with a parallel CPU load running (e.g. a concurrent `cargo build`), and l_bracket stays < 1 % ambiguous. 2. If the fix is a thread setting, user-facing meshing keeps its multi-threaded default and its time on the corpus is recorded before and after. 3. Root cause written in the Refinement log. |
+| FEM-27 | Deterministic fTetWild corpus smoke: `corpus_smoke` flips on l_bracket (ambiguous tags 0.60 % alone, 1.04–1.12 % under gate load) because fTetWild's TBB scheduling changes the mesh; find the cause and make the result independent of load and thread count (e.g. a deterministic thread setting through `MeshSettings`/`FTetWild::threads` for tests, or a sturdier ambiguous-tag assignment), without loosening the < 1 % criterion | FEM-02 | P1 | Review | 1. `corpus_smoke` gives identical per-body rows (tets, ambiguous %) over 5 runs with a parallel CPU load running (e.g. a concurrent `cargo build`), and l_bracket stays < 1 % ambiguous. 2. If the fix is a thread setting, user-facing meshing keeps its multi-threaded default and its time on the corpus is recorded before and after. 3. Root cause written in the Refinement log. |
 
 ## Testing
 - **Unit:** quadrature exactness; TET10 shape functions (partition of unity, Kronecker delta);
@@ -1395,8 +1397,90 @@ resolution, placement) always runs in the job with the panel spinner; `busy_audi
 - Prescribed displacement, remote force, moment, contacts, mesh, solve and results commands:
   their WPs (FEM-16, FEM-18, FEM-19, …).
 
+### 2026-12-04 - FEM-27 Deterministic fTetWild corpus smoke (Review)
+**Root cause.** fTetWild was not deterministic even with one thread. A probe meshed l_bracket
+3 times per process at 1 TBB thread with no load and got 4717, 4825, 4980 tets with 0.66 to
+0.82 % ambiguous tags; with all threads, alone or with 16 busy threads, it got 4.6k to 5.4k tets
+and 0.42 to 0.96 %. The gate failure (1.04 to 1.12 % under load) was one more sample of this
+spread. Load and TBB scheduling were not the main cause. Four sources, in fTetWild 8118f810
+and geogram 1.9.6:
+1. `floatTetWild::sort_input_faces` (TriangleInsertion.cpp) shuffles the triangle insertion
+   order with an `std::mt19937` seeded from `std::random_device`, so the order is new on every
+   call. This is the main cause.
+2. `GEO::random_shuffle` (geogram `basic/algorithm.h`) also seeds from `std::random_device`.
+   geogram's BDEL Delaunay uses it for the BRIO vertex order, which changes the cell numbering
+   that fTetWild's later index-ordered passes depend on.
+3. Two generators are process-wide and never reset: fTetWild's `Random` (seed 42, used to
+   shuffle the edges in the simplification's independent sets) and geogram's
+   `Numeric::random_engine` (point-location hints). So a mesh also depended on what the
+   process had meshed before.
+4. TBB: `find_cutting_tets` and the tracked-surface pass of triangle insertion collect tet ids
+   in a `tbb::concurrent_vector`, whose order depends on scheduling, and process them in that
+   order. Vertex smoothing moves colour classes smaller than `2 · num_threads` to the serial
+   pass, so the result also depended on the thread count.
+
+The tag transfer itself is deterministic (rayon `map`/`collect` keeps the order). It does react
+strongly to small mesh changes on sharp, coarse parts: `gusset_bracket` gave 0.41 % in one old
+run and gives 1.94 % now.
+
+**Landed (real fix in the port, no thread setting).**
+- `ports/ftetwild/amg-deterministic.patch` (fTetWild): fixed seed 5489 for the insertion
+  shuffle; `Random::reset()`; sorting of the two `concurrent_vector` results before use; a fixed
+  smoothing threshold of 32 (`2 · 16` threads on the dev machine, so the result there is
+  unchanged).
+- `ports/ftetwild/geogram-deterministic.patch`: fixed seed in `GEO::random_shuffle`.
+- Wrapper: `floatTetWild::Random::reset()` and `GEO::Numeric::random_reset()` at the start of
+  every call; version string `amg2`; `AMG_FTW_API_VERSION` 2 (no declaration changed, the
+  contract did). `amg-tetwild-sys` checks for 2, so a stale install tree fails the build with
+  "re-run vcpkg install" instead of quietly meshing non-reproducibly. Port version
+  `2026-09-23#1`.
+- Docs: `amg-tetwild-sys` crate docs and `tetrahedralize`, `Params::threads`, `FTetWild`
+  (reproducible; `threads` changes only the speed), Interfaces above.
+- Tests: `corpus::smoke_rows_identical_under_load` (default run, about 90 s: 5 runs of the
+  smoke bodies with every hardware thread kept busy, at threads 0 (through `tet_mesh`, exactly
+  like `corpus_smoke`), 1, 0, 3, 0; rows and `content_hash` must be equal, l_bracket < 1 %),
+  `amg_tetwild_sys::…::results_are_reproducible` (bit-identical `TetOutput` at 0, 1 and 3
+  threads under load, after another call in between; version `amg2`),
+  `mesh::mesher::tests::user_facing_ftetwild_uses_all_hardware_threads`.
+
+**Done-when evidence.**
+1. `corpus_smoke` was run 5 times as separate processes while 16 busy-loop processes ran.
+   All 5 gave identical rows: brep_box 2470 tets 0 %, brep_cylinder 3824 / 0 %, l_bracket
+   5077 / **0.750 %** (15 / 2000), hex_nut 2633 / 0 %, thingi10k-122866 1086 / 0 %.
+   `smoke_rows_identical_under_load` asserts the same in-process, mesh hashes included.
+2. The fix is not a thread setting: user-facing meshing keeps `threads = 0`, all hardware
+   threads (unit test). Full corpus, release, same machine and load (another worker running):
+   before, 46 meshed, 45 / 46 ok (that run happened to be lucky on gusset_bracket), median
+   2.87 s, p95 17.0 s, max 99.1 s; after, 46 meshed, 44 / 46 = 95.7 % ok (`gusset_bracket`
+   1.94 %, `thingi10k-125947` 1.39 %, the same two bodies as FEM-02), median 2.47 s, p95 18.2 s,
+   max 89.6 s. The total was 318 s before and 309 s after.
+3. Root cause: above.
+
+**Deviations.** None from the Done-when items. The fix is in the vcpkg port (lane F's own) rather
+than a test-only thread setting, so meshes in the app are reproducible too, and mesh cache
+keys (`version()` = `amg2`) change once.
+
+**Leftovers.**
+- After merge, every vcpkg install tree needs `vcpkg install` again (about 1.5 min with the
+  binary cache; Interface changes). Until then `amg-tetwild-sys` refuses to build against
+  it.
+- Results are reproducible per platform and standard library: `std::shuffle` differs between
+  MSVC and libstdc++, so Linux meshes differ from Windows ones (each one is stable).
+- Tag-transfer robustness on coarse sharp parts (`gusset_bracket` 1.94 %, `thingi10k-125947`
+  1.39 %) is unchanged; a candidate WP if FEM-03 needs it (for example, assign straddling
+  facets from the corner patches' majority, or split along feature edges).
+- `brep_plate_with_holes` has a volume error of 0.987 % with the fixed seed, close to the 1 %
+  criterion (it was 0.818 % in the old run). Watch it if fTetWild parameters change.
+
 ## Interface changes
 Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs".
+### 2026-12-04: FEM-27 (lane F; flagged for the coordinator)
+- No shared crate changed. Lane F's own `ports/ftetwild` gains two patches and a wrapper
+  change; `AMG_FTW_API_VERSION` is now 2 and the port version is `2026-09-23#1`.
+- **Every vcpkg install tree (the shared `vcpkg_installed`, each worker's `AMG_VCPKG_INSTALLED`)
+  needs a `vcpkg install` after the merge** (only `ftetwild` rebuilds, about 1.5 min, then
+  cached). Until then `amg-tetwild-sys` stops the build with an API version mismatch.
+
 ### 2026-12-04: FEM-05 (lane F; additive)
 - `amg-ui` (shared crate, lane F module `amg-ui::sim` only): new dependency `amg-fem`
   (workspace crate, already allowed by the layering test: `amg-ui` may use every domain crate;

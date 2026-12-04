@@ -1,0 +1,16 @@
+diff --git a/src/lib/geogram/basic/algorithm.h b/src/lib/geogram/basic/algorithm.h
+index 5d776a5..c24c328 100644
+--- a/src/lib/geogram/basic/algorithm.h
++++ b/src/lib/geogram/basic/algorithm.h
+@@ -208,8 +208,9 @@ namespace GEO {
+     inline void random_shuffle(
+         const ITERATOR& begin, const ITERATOR& end
+     ) {
+-	std::random_device rng;
+-	std::mt19937 urng(rng());
++	// Amalgam (ports/ftetwild, S13 FEM-27): a fixed seed instead of std::random_device, so
++	// that the BRIO order of the Delaunay vertices (and fTetWild's mesh) is reproducible.
++	std::mt19937 urng(5489u);
+ 	std::shuffle(begin, end, urng);
+     }
+ 

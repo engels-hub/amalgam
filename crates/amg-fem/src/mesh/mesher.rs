@@ -126,9 +126,14 @@ pub fn tet_mesh(
 /// ε = min(1e-3 · body diagonal, 0.1 · smallest size) = at most 0.02 · global size (note §4.2,
 /// FEM-02 measurement: 0.05 · smallest size made the 120k-tet case take 39 s, 0.1 · 24 s). The
 /// boundary lies within ε of the input, so `TetMesh::envelope` = the largest ε used.
+///
+/// Reproducible (FEM-27): the same input and sizes give a bit-identical mesh whatever the thread
+/// count, the machine load and what was meshed before (`amg-tetwild-sys` API version 2), so
+/// [`TetMesh::content_hash`] is stable for an unchanged study.
 #[derive(Clone, Debug, Default)]
 pub struct FTetWild {
-    /// Optional overrides (tests, benchmarks): TBB threads (0 = all), optimisation iterations.
+    /// Optional overrides (tests, benchmarks): TBB threads (0 = all hardware threads, the
+    /// default and the user-facing setting); changes the speed, never the mesh.
     pub threads: u32,
     /// fTetWild's optimisation iterations (0 = its default, 80).
     pub max_its: u32,
@@ -307,5 +312,20 @@ impl MeshAccumulator {
 
     pub(crate) fn finish(self) -> TetMesh {
         TetMesh::from_tet4(self.nodes, self.elems, self.elem_body, self.envelope)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// FEM-27 Done-when 2: the determinism fix is not a thread setting. User-facing meshing
+    /// (`tet_mesh` → `mesher` → `FTetWild::default()`) keeps all hardware threads (0), and so
+    /// does the FFI default.
+    #[test]
+    fn user_facing_ftetwild_uses_all_hardware_threads() {
+        assert_eq!(FTetWild::default().threads, 0);
+        #[cfg(feature = "tetwild")]
+        assert_eq!(amg_tetwild_sys::Params::default().threads, 0);
     }
 }

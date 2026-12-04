@@ -14,6 +14,12 @@
 //! The C side serialises calls (fTetWild keeps a global logger and statistics), never lets a
 //! C++ exception escape, and turns geogram assertions into errors instead of aborting.
 //!
+//! Results are reproducible (C API version 2, S13 FEM-27): the same input and [`Params`] give a
+//! bit-identical mesh whatever [`Params::threads`], the machine load and what the process meshed
+//! before. Upstream fTetWild and geogram seed shuffles from `std::random_device`, keep
+//! process-wide generators and collect some TBB results in scheduling order; the port's
+//! `amg-deterministic.patch` and `geogram-deterministic.patch` fix all three.
+//!
 //! Without the `native` feature nothing is linked and [`available`] is `false`;
 //! [`tetrahedralize`] then returns [`TetWildError::Unavailable`].
 //!
@@ -32,8 +38,8 @@ pub mod tetgen;
 pub mod ffi {
     use std::ffi::{c_char, c_int, c_void};
 
-    /// `AMG_FTW_API_VERSION`.
-    pub const API_VERSION: i32 = 1;
+    /// `AMG_FTW_API_VERSION` (2 since FEM-27: reproducible results, same declarations).
+    pub const API_VERSION: i32 = 2;
     pub const AMG_FTW_OK: i32 = 0;
     pub const AMG_FTW_CANCELLED: i32 = 1;
     pub const AMG_FTW_ERROR: i32 = 2;
@@ -110,7 +116,7 @@ pub struct Params {
     pub max_its: u32,
     /// Stop energy (default 10).
     pub stop_energy: f64,
-    /// TBB threads; 0 = all hardware threads.
+    /// TBB threads; 0 = all hardware threads. Changes the speed, never the result (FEM-27).
     pub threads: u32,
     /// Keep fTetWild's console log.
     pub verbose: bool,
@@ -238,7 +244,9 @@ pub const NATIVE_STACK: usize = 64 * 1024 * 1024;
 /// fraction)`: stage 1 simplify, 2 Delaunay, 3 triangle insertion, 4 optimisation, 5 interior
 /// extraction.
 ///
-/// Blocks the calling thread; one call runs at a time per process (others wait).
+/// Blocks the calling thread; one call runs at a time per process (others wait). The output is
+/// a function of `vertices`, `faces`, `params` (thread count aside) and `background` only
+/// (crate docs, FEM-27).
 ///
 /// # Errors
 /// [`TetWildError::Unavailable`] without the `native` feature, [`TetWildError::Input`] for an
@@ -531,6 +539,49 @@ mod tests {
                 ..Params::default()
             };
             assert!(tetrahedralize(&v, &f, &p, None, &|| false, &|_, _| {}).is_ok());
+        }
+
+        /// FEM-27: the same input gives a bit-identical mesh at 0 (all), 1 and 3 threads, while
+        /// every core is busy, and after another body was meshed in between (fTetWild and
+        /// geogram generators restart per call; upstream seeded shuffles from random_device).
+        #[test]
+        fn results_are_reproducible() {
+            use std::sync::atomic::AtomicBool;
+            assert!(version().ends_with(" amg2"), "{}", version());
+            let (v, f) = cube();
+            // A cube with a slanted top: no cospherical symmetry to hide order effects.
+            let v: Vec<[f64; 3]> = v
+                .into_iter()
+                .map(|p| [p[0], p[1], p[2] * (1.0 + 0.03 * p[0] + 0.02 * p[1])])
+                .collect();
+            let p = |threads| Params {
+                edge_length_abs: Some(1.2),
+                threads,
+                ..Params::default()
+            };
+            let run =
+                |threads| tetrahedralize(&v, &f, &p(threads), None, &|| false, &|_, _| {}).unwrap();
+            let stop = AtomicBool::new(false);
+            let n = std::thread::available_parallelism().map_or(4, |n| n.get());
+            std::thread::scope(|s| {
+                for _ in 0..n {
+                    s.spawn(|| {
+                        let mut x = 1u64;
+                        while !stop.load(Ordering::Relaxed) {
+                            x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(7));
+                        }
+                    });
+                }
+                let first = run(0);
+                assert!(first.tets.len() > 500, "{} tets", first.tets.len());
+                // Something else in between: the process-wide generators advance.
+                let (cv, cf) = cube();
+                let _ = tetrahedralize(&cv, &cf, &p(0), None, &|| false, &|_, _| {}).unwrap();
+                for threads in [1, 3, 0] {
+                    assert_eq!(run(threads), first, "threads {threads}");
+                }
+                stop.store(true, Ordering::Relaxed);
+            });
         }
 
         #[test]

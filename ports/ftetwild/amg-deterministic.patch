@@ -1,0 +1,79 @@
+diff --git a/src/Mesh.hpp b/src/Mesh.hpp
+index c121794..b10e127 100644
+--- a/src/Mesh.hpp
++++ b/src/Mesh.hpp
+@@ -29,9 +29,19 @@ namespace floatTetWild {
+ class Random
+ {
+ public:
+-    static int next(int min, int max)
++    // Amalgam (S13 FEM-27): the generator is reachable so that every meshing call can restart
++    // it (it used to carry its state from one call to the next).
++    static std::mt19937& generator()
+     {
+         static std::mt19937 gen(42);
++        return gen;
++    }
++
++    static void reset() { generator().seed(42); }
++
++    static int next(int min, int max)
++    {
++        std::mt19937& gen = generator();
+         int res = (gen()-std::mt19937::min())/double(std::mt19937::max()-std::mt19937::min())*(max-min)+min;
+ 
+         return res;
+diff --git a/src/TriangleInsertion.cpp b/src/TriangleInsertion.cpp
+index 43e6ef0..3aca653 100644
+--- a/src/TriangleInsertion.cpp
++++ b/src/TriangleInsertion.cpp
+@@ -149,8 +149,9 @@ void floatTetWild::sort_input_faces(const std::vector<Vector3>&  input_vertices,
+ 
+     if (mesh.params.not_sort_input)
+         return;
+-    std::random_device rd;  // obtain a random number from hardware
+-    std::mt19937 g(rd());   // seed the generator
++    // Amalgam (S13 FEM-27): a fixed seed instead of std::random_device, so the insertion order
++    // (and with it the mesh) is the same on every run.
++    std::mt19937 g(5489u);
+ 
+     std::shuffle(sorted_f_ids.begin(), sorted_f_ids.end(), g);
+ 
+@@ -1139,7 +1140,10 @@ void floatTetWild::find_cutting_tets(int                           f_id,
+ 
+             tbb_t_ids.push_back(t_id);
+         });
+-        for (int t_id : tbb_t_ids) {
++        // Amalgam (S13 FEM-27): the concurrent_vector's order depends on TBB scheduling.
++        std::vector<int> sorted_t_ids(tbb_t_ids.begin(), tbb_t_ids.end());
++        std::sort(sorted_t_ids.begin(), sorted_t_ids.end());
++        for (int t_id : sorted_t_ids) {
+             queue_t_ids.push(t_id);
+             is_visited[t_id] = true;
+         }
+@@ -2503,7 +2507,10 @@ bool floatTetWild::insert_boundary_edges_get_intersecting_edges_and_points(
+                 return;
+             tbb_t_ids.push_back(t_id);
+         });
++        // Amalgam (S13 FEM-27): the concurrent_vector's order depends on TBB scheduling.
++        const size_t n_before = t_ids.size();
+         t_ids.insert(t_ids.end(), tbb_t_ids.begin(), tbb_t_ids.end());
++        std::sort(t_ids.begin() + n_before, t_ids.end());
+ #else
+         for (int t_id = 0; t_id < mesh.tets.size(); t_id++) {
+             if (mesh.tets[t_id].is_removed)
+diff --git a/src/VertexSmoothing.cpp b/src/VertexSmoothing.cpp
+index 95843f0..a83b78d 100644
+--- a/src/VertexSmoothing.cpp
++++ b/src/VertexSmoothing.cpp
+@@ -148,7 +148,9 @@ void floatTetWild::vertex_smoothing(Mesh& mesh, const AABBWrapper& tree)
+     std::vector<int>              serial_set;
+     // mesh.one_ring_vertex_sets(tbb::task_scheduler_init::default_num_threads()*2, concurrent_sets,
+     // serial_set);
+-    mesh.one_ring_vertex_sets(mesh.params.num_threads * 2, concurrent_sets, serial_set);
++    // Amalgam (S13 FEM-27): a fixed threshold (was 2 * num_threads), so which colour classes
++    // run in the serial pass, and with it the result, does not depend on the thread count.
++    mesh.one_ring_vertex_sets(32, concurrent_sets, serial_set);
+ 
+     for (const auto& s : concurrent_sets) {
+         tbb::parallel_for(size_t(0), size_t(s.size()), [&](size_t i) {

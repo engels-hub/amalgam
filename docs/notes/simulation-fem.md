@@ -402,8 +402,10 @@ from MESH-28). Default settings (10 % model-based size, `MeshSettings::default()
 Times: median 2.8 s, p95 18.6 s, max 107.6 s (`brep_plate_with_holes`, 205k input triangles,
 106k tets); the next slowest are `thingi10k-125947` 32.6 s (69k tets), `brep_filleted_box`
 18.6 s, `thingi10k-94016` 17.4 s. "poor" elements: 2 on `heat_sink`, 1 on `thingi10k-475828`,
-0 elsewhere. Tet counts differ between runs by a few % (TBB-parallel fTetWild is not
-deterministic).
+0 elsewhere. Tet counts differed between runs by a few %. FEM-27 found that the cause was
+`std::random_device`-seeded shuffles in fTetWild and geogram, not TBB. Since port `amg2` every
+mesh is reproducible, and the run of 2026-12-04 gives 44 / 46 with median 2.47 s, p95 18.2 s and
+max 89.6 s (S13 Refinement log, FEM-27).
 
 **TetGen** (`tetgen` feature, the 38 bodies that pass `is_clean`, `thingi10k-94016` excluded
 because TetGen crashes on it, see below): 38 / 38 meet every criterion (volume error ≤ 0.044 %,

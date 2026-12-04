@@ -23,7 +23,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Must equal `AMG_FTW_API_VERSION` in `ports/ftetwild/wrapper/amg_tetwild.h`.
-const API_VERSION: &str = "1";
+const API_VERSION: &str = "2";
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");

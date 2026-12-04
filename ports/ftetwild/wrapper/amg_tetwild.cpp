@@ -4,11 +4,13 @@
 #include <floattetwild/AmgCancel.h>
 #include <floattetwild/FloatTetwild.h>
 #include <floattetwild/Logger.hpp>
+#include <floattetwild/Mesh.hpp>
 #include <floattetwild/Parameters.h>
 
 #include <geogram/basic/assert.h>
 #include <geogram/basic/common.h>
 #include <geogram/basic/logger.h>
+#include <geogram/basic/numeric.h>
 #include <geogram/mesh/mesh.h>
 
 #include <oneapi/tbb/global_control.h>
@@ -97,6 +99,10 @@ int32_t amg_ftw_tetrahedralize(const double *vertices, size_t nv, const uint32_t
         }
         std::lock_guard<std::mutex> lock(g_call_mutex);
         init_once();
+        // Reproducible meshes (S13 FEM-27): both process-wide generators restart on every call,
+        // so a mesh does not depend on what this process meshed before.
+        floatTetWild::Random::reset();
+        GEO::Numeric::random_reset();
         spdlog::set_level(params->verbose != 0 ? spdlog::level::info : spdlog::level::off);
         floatTetWild::logger().set_level(params->verbose != 0 ? spdlog::level::info
                                                                : spdlog::level::off);
@@ -224,7 +230,7 @@ void amg_ftw_result_free(amg_ftw_result *r)
 
 const char *amg_ftw_version(void)
 {
-    return "fTetWild " AMG_FTW_COMMIT " amg1";
+    return "fTetWild " AMG_FTW_COMMIT " amg2";
 }
 
 int32_t amg_ftw_api_version(void)

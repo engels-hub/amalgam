@@ -6,6 +6,8 @@
 //! - `corpus_full` (`--ignored`, run it with `--release`): all ≥ 40 bodies, Done-when 2 / 3
 //!   numbers. Writes a Markdown table to `$AMG_FEM_CORPUS_REPORT` when set.
 //! - `corpus_120k_tets` (`--ignored`): the 120k-tet timing case (< 30 s).
+//! - `smoke_rows_identical_under_load` (default run, FEM-27): the smoke bodies give identical
+//!   rows and meshes over 5 runs with every core busy and different thread counts.
 //!
 //! Done-when 2 (FEM-02): ≥ 95 % mesh with no error, 0 inverted TET4, volume within 1 % of the
 //! input (where the input encloses a volume: watertight), ambiguous tags < 1 % of boundary facets.
@@ -24,8 +26,8 @@ use std::time::Instant;
 
 use amg_core::Point3;
 use amg_fem::mesh::{
-    MeshSettings, MesherChoice, PatchInfo, SizeMode, SurfaceBody, SurfaceInput, TetMesh, is_clean,
-    tet_mesh,
+    FTetWild, MeshSettings, MesherChoice, PatchInfo, SizeField, SizeMode, SurfaceBody,
+    SurfaceInput, TetMesh, TetMesher, is_clean, tet_mesh, transfer_patches,
 };
 use amg_fem::{BodyIx, PatchId};
 use amg_jobs::JobCtx;
@@ -362,16 +364,150 @@ fn run_corpus(filter: impl Fn(&Entry) -> bool, title: &str) {
     // TetGen: reported only (it is the clean-input fast path; Auto falls back to fTetWild).
 }
 
+/// The `corpus_smoke` bodies.
+const SMOKE: [&str; 5] = [
+    "brep_box",
+    "brep_cylinder",
+    "l_bracket",
+    "hex_nut",
+    "thingi10k-122866",
+];
+
 #[test]
 fn corpus_smoke() {
-    let ids = [
-        "brep_box",
-        "brep_cylinder",
-        "l_bracket",
-        "hex_nut",
-        "thingi10k-122866",
-    ];
-    run_corpus(|e| ids.contains(&e.id.as_str()), "smoke");
+    run_corpus(|e| SMOKE.contains(&e.id.as_str()), "smoke");
+}
+
+/// Busy-loops on every hardware thread until dropped (the "parallel CPU load" of FEM-27).
+struct CpuLoad {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    threads: Vec<std::thread::JoinHandle<u64>>,
+}
+
+impl CpuLoad {
+    fn start() -> CpuLoad {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let n = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let threads = (0..n)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    let mut x = 1u64;
+                    while !stop.load(Ordering::Relaxed) {
+                        for _ in 0..1024 {
+                            x = std::hint::black_box(
+                                x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1),
+                            );
+                        }
+                    }
+                    x
+                })
+            })
+            .collect();
+        CpuLoad { stop, threads }
+    }
+}
+
+impl Drop for CpuLoad {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
+/// One smoke row as FEM-27 compares it: tets, boundary facets, ambiguous facets and the mesh's
+/// content hash (nodes, elements and patch tags).
+#[derive(Debug, PartialEq, Eq)]
+struct SmokeRow {
+    id: String,
+    tets: usize,
+    facets: usize,
+    ambiguous: usize,
+    hash: [u8; 32],
+}
+
+/// FEM-27 Done-when 1 and 2: the `corpus_smoke` rows are identical over 5 runs while every
+/// hardware thread is kept busy, and l_bracket stays below 1 % ambiguous tags. Runs 1, 3 and 5
+/// mesh exactly like `corpus_smoke` (`tet_mesh`, fTetWild with its default of all hardware
+/// threads, the user-facing setting); runs 2 and 4 force 1 and 3 TBB threads, so the result
+/// does not depend on the thread count either. Before FEM-27, l_bracket alone gave 4.6k-5.4k
+/// tets and 0.42-0.96 % ambiguous tags from run to run, at any thread count.
+#[test]
+fn smoke_rows_identical_under_load() {
+    let bodies: Vec<(Entry, SurfaceBody)> = manifest()
+        .into_iter()
+        .filter(|e| SMOKE.contains(&e.id.as_str()))
+        .filter_map(|e| load(&e).map(|b| (e, b)))
+        .collect();
+    if bodies.is_empty() {
+        eprintln!("smoke bodies not fetched (git-LFS pointers): skipped");
+        return;
+    }
+    let settings = MeshSettings {
+        mesher: MesherChoice::FTetWild,
+        ..MeshSettings::default()
+    };
+    let _load = CpuLoad::start();
+    let mut runs: Vec<Vec<SmokeRow>> = Vec::new();
+    for threads in [0u32, 1, 0, 3, 0] {
+        let t = Instant::now();
+        let rows: Vec<SmokeRow> = bodies
+            .iter()
+            .map(|(e, body)| {
+                let input = SurfaceInput {
+                    bodies: vec![body.clone()],
+                };
+                let m = if threads == 0 {
+                    tet_mesh(&input, &settings, &JobCtx::detached()).expect("meshed")
+                } else {
+                    let size = SizeField::build(&input, &settings).expect("size field");
+                    let mesher = FTetWild {
+                        threads,
+                        ..FTetWild::default()
+                    };
+                    let mut m = mesher
+                        .mesh(&input, &size, &JobCtx::detached())
+                        .expect("meshed");
+                    transfer_patches(&mut m, &input, &JobCtx::detached()).expect("tags");
+                    m
+                };
+                SmokeRow {
+                    id: e.id.clone(),
+                    tets: m.elem_count(),
+                    facets: m.tags.facets,
+                    ambiguous: m.tags.ambiguous,
+                    hash: m.content_hash(),
+                }
+            })
+            .collect();
+        eprintln!(
+            "run {} (threads {threads}, {:.1} s): {}",
+            runs.len() + 1,
+            t.elapsed().as_secs_f64(),
+            rows.iter()
+                .map(|r| format!(
+                    "{} {} tets {}/{} ambiguous",
+                    r.id, r.tets, r.ambiguous, r.facets
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        runs.push(rows);
+    }
+    for (i, run) in runs.iter().enumerate().skip(1) {
+        assert_eq!(run, &runs[0], "run {} differs from run 1", i + 1);
+    }
+    if let Some(r) = runs[0].iter().find(|r| r.id == "l_bracket") {
+        assert!(
+            r.ambiguous * 100 < r.facets,
+            "l_bracket: {}/{} ambiguous tags (>= 1 %)",
+            r.ambiguous,
+            r.facets
+        );
+    }
 }
 
 #[test]

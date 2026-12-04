@@ -8,6 +8,9 @@
 #   process with both has one TBB (ADR-003, FEM-02 Done-when 5).
 # - GMP is MPIR (LGPL-3.0), built as a DLL by the `mpir` overlay port (ADR-012).
 # - amg-cancel.patch adds cooperative cancellation and progress (src/AmgCancel.{h,cpp}).
+# - amg-deterministic.patch and geogram-deterministic.patch make the mesh reproducible (S13
+#   FEM-27): fixed shuffle seeds instead of std::random_device, a resettable process-wide
+#   generator, sorted TBB results and smoothing sets that do not depend on the thread count.
 vcpkg_check_linkage(ONLY_STATIC_LIBRARY)
 
 set(FTW_COMMIT 8118f810478e0e65a7bf2d8cecdc5e203a876e97)
@@ -19,6 +22,7 @@ vcpkg_from_github(
     HEAD_REF master
     PATCHES
         amg-cancel.patch
+        amg-deterministic.patch
 )
 
 vcpkg_from_github(
@@ -26,6 +30,8 @@ vcpkg_from_github(
     REPO BrunoLevy/geogram
     REF v1.9.6
     SHA512 a039f2626e0c98a432fb517552191bbd3ac7f8759b57b8bf650d9f815e5b34ae895da29a3bc18feb538909d930031635d7bb80c08dc06aee5355fbc8a2d1497a
+    PATCHES
+        geogram-deterministic.patch
 )
 # geogram's git submodules, at the commits v1.9.6 pins.
 vcpkg_from_github(

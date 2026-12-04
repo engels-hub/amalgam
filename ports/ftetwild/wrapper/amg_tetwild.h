@@ -2,7 +2,11 @@
  *
  * One call meshes one closed (or dirty) triangle surface into a TET4 mesh. Calls are
  * serialised inside the library: fTetWild keeps process-global state (logger, statistics).
- * No C++ exception crosses this boundary. Units are whatever the caller uses (Amalgam: mm). */
+ * No C++ exception crosses this boundary. Units are whatever the caller uses (Amalgam: mm).
+ *
+ * Since API version 2 (S13 FEM-27) the result is reproducible: the same input and parameters
+ * give a bit-identical mesh whatever the thread count, the machine load and what the process
+ * meshed before (fixed shuffle seeds, generators restarted per call, sorted TBB results). */
 #ifndef AMG_TETWILD_H
 #define AMG_TETWILD_H
 
@@ -13,8 +17,9 @@
 extern "C" {
 #endif
 
-/* Bumped when a declaration below changes; amg-tetwild-sys checks it. */
-#define AMG_FTW_API_VERSION 1
+/* Bumped when a declaration below or the contract changes (2: reproducible results);
+ * amg-tetwild-sys checks it. */
+#define AMG_FTW_API_VERSION 2
 
 /* Result codes. */
 #define AMG_FTW_OK 0
