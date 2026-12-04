@@ -7,7 +7,11 @@
 //! ([`PrintSetup::add_command`]).
 //!
 //! `amg-doc` has no extension-registration table yet, so the version check and the migration
-//! hook ([`migrate_print_setup`]) are applied by [`PrintSetup::from_record`] itself. Resolving
+//! hook ([`migrate_print_setup`]) are applied by [`PrintSetup::from_record`] itself.
+//!
+//! Record v2 (AM-04) adds the cosmetic face groups of each item ([`PlateItem::cosmetic`]):
+//! faces whose finish matters, kept free of support by the orientation search. A v1 record
+//! migrates to v2 on load with no cosmetic groups ([`migrate_print_setup`]). Resolving
 //! items to meshes and the hand-off glue (`resolve_plate`, `handoff_plate`) belong to AM-06.
 //!
 //! Call [`link`] from a binary or test so the module is linked in (registry convention).
@@ -17,12 +21,15 @@ use amg_am::machine::Machine;
 use amg_am::overhang::AnalysisSettings;
 use amg_am::place::Placement;
 use amg_doc::{BodyId, Command, Design, ExtKey, ExtRecord};
+use amg_mesh::{FaceId, IndexedMesh};
+
+use crate::mesh::{MeshEntityRef, resolve_group};
 use serde::{Deserialize, Serialize};
 
 /// Extension kind of a print setup.
 pub const PRINT_SETUP_KIND: &str = "am.print_setup";
-/// Current record version (2 after AM-04 adds cosmetic face groups).
-pub const PRINT_SETUP_VERSION: u32 = 1;
+/// Current record version (2 since AM-04: cosmetic face groups per item).
+pub const PRINT_SETUP_VERSION: u32 = 2;
 
 /// Forces this module to be linked (registry `link()` convention).
 pub fn link() {}
@@ -46,6 +53,10 @@ pub struct PlateItem {
     pub placement: Placement,
     /// Filament slot (multi-material), if assigned.
     pub filament: Option<u8>,
+    /// Cosmetic face groups of the body (record v2, AM-04): the orientation search keeps
+    /// support off them. Resolved by group id, else by fingerprint ([`resolve_cosmetic`]).
+    #[serde(default)]
+    pub cosmetic: Vec<MeshEntityRef>,
 }
 
 /// One build plate.
@@ -129,6 +140,7 @@ impl PrintSetup {
                 body,
                 placement,
                 filament: None,
+                cosmetic: Vec::new(),
             });
         }
         id
@@ -276,18 +288,75 @@ pub fn setups(d: &Design) -> Vec<(ExtKey, Result<PrintSetup, AmFeatureError>)> {
         .collect()
 }
 
-/// Migrates a record's data from `from` to [`PRINT_SETUP_VERSION`]. Version 1 is current, so
-/// there is nothing to do yet; AM-04 adds the v1→v2 step here.
+/// Migrates a record's data from `from` to [`PRINT_SETUP_VERSION`], one step at a time.
+/// v1 → v2 (AM-04): every plate item gains `cosmetic: []`.
 pub fn migrate_print_setup(
     from: u32,
-    v: serde_json::Value,
+    mut v: serde_json::Value,
 ) -> Result<serde_json::Value, amg_doc::MigrationError> {
-    match from {
-        1 => Ok(v),
-        _ => Err(amg_doc::MigrationError(format!(
-            "no migration from print setup v{from}"
-        ))),
+    let bad = |m: &str| amg_doc::MigrationError(format!("print setup v{from}: {m}"));
+    let mut at = from;
+    while at < PRINT_SETUP_VERSION {
+        match at {
+            1 => {
+                let plates = v
+                    .get_mut("plates")
+                    .and_then(serde_json::Value::as_array_mut)
+                    .ok_or_else(|| bad("`plates` is not a list"))?;
+                for p in plates {
+                    let items = p
+                        .get_mut("items")
+                        .and_then(serde_json::Value::as_array_mut)
+                        .ok_or_else(|| bad("a plate's `items` is not a list"))?;
+                    for it in items {
+                        let obj = it
+                            .as_object_mut()
+                            .ok_or_else(|| bad("a plate item is not an object"))?;
+                        obj.entry("cosmetic")
+                            .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+                    }
+                }
+            }
+            _ => {
+                return Err(amg_doc::MigrationError(format!(
+                    "no migration from print setup v{at}"
+                )));
+            }
+        }
+        at += 1;
     }
+    Ok(v)
+}
+
+/// The faces of `item`'s cosmetic groups in `mesh` (ascending, deduplicated), and how many
+/// references resolved only by fingerprint or not at all (callers warn).
+pub fn resolve_cosmetic(item: &PlateItem, mesh: &IndexedMesh) -> CosmeticFaces {
+    let mut out = CosmeticFaces::default();
+    for r in &item.cosmetic {
+        match resolve_group(mesh, r) {
+            Ok(g) => {
+                if g.quality != amg_doc::MatchQuality::Exact {
+                    out.by_fingerprint += 1;
+                }
+                out.faces.extend(mesh.groups.faces_of(g.group));
+            }
+            Err(_) => out.unresolved += 1,
+        }
+    }
+    out.faces.sort_unstable();
+    out.faces.dedup();
+    out
+}
+
+/// Result of [`resolve_cosmetic`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CosmeticFaces {
+    /// The faces, ascending.
+    pub faces: Vec<FaceId>,
+    /// References found by geometry only (the group id is gone).
+    pub by_fingerprint: usize,
+    /// References that no longer resolve.
+    pub unresolved: usize,
 }
 
 // ---- hand-off glue (AM-06) -----------------------------------------------------------------
@@ -296,7 +365,7 @@ pub fn migrate_print_setup(
 #[derive(Clone, Debug)]
 pub enum ItemGeom {
     /// The body's mesh, body-local.
-    Mesh(std::sync::Arc<amg_mesh::IndexedMesh>),
+    Mesh(std::sync::Arc<IndexedMesh>),
     /// The item cannot be handed off.
     Unresolved(UnresolvedReason),
 }

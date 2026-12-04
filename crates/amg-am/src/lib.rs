@@ -9,11 +9,14 @@
 //! AM-07 adds [`printability`] (thin walls, small features, layer islands and bridges from a
 //! sliced preview). AM-15 adds [`resin`] (suction cups, trapped resin, enclosed cavities with
 //! drain-hole suggestions, the per-layer cross-section area and islands at the pixel grid).
+//! AM-04 adds [`orient`] (build-orientation optimisation: stable hull poses, normal clusters,
+//! Fibonacci candidates, pattern-search refinement, score presets and guards; CPU reference).
 
 mod error;
 pub mod handoff;
 pub mod import;
 pub mod machine;
+pub mod orient;
 pub mod overhang;
 pub mod place;
 pub mod printability;

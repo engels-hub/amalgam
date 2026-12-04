@@ -3,8 +3,8 @@
 //! AM-11 (Phase 1 workspace):
 //! - **Workspace and toolbar.** The *Manufacture* workspace with the ADDITIVE tab: groups
 //!   *Setup* (New Setup, Add Bodies, Remove), *Place* (Place on Plate, Drop, Move/Rotate,
-//!   Centre), *Analyse* (Overhang Analysis and Overhang Settings since AM-12; Auto-Orient and
-//!   Arrange registered and disabled until AM-04 / AM-05) and *Output* (Send to Slicer, Export 3MF, Manufacture Settings).
+//!   Centre), *Analyse* (Overhang Analysis and Overhang Settings since AM-12; Auto-Orient since
+//!   AM-04; Arrange registered and disabled until AM-05) and *Output* (Send to Slicer, Export 3MF, Manufacture Settings).
 //!   Every command is also in S-key search. Every edit of a setup is one `Command::SetExt` (or
 //!   `AddExt` for a new setup) in one [`CommitBatch`], so it is one undo entry.
 //! - **Setup browser** ([`browser::SetupBrowser`]): Print Setups → setup (with the machine) →
@@ -43,6 +43,11 @@
 //! overlay with the MESH-11 legend, marks islands, small features and bridges on the plate and
 //! lists the findings per item in the Plate panel.
 //!
+//! AM-04 ([`orient`]): Auto-Orient searches the build orientations of one item (presets,
+//! thorough search, cosmetic faces stored on the item) as a job with progress and stop, ranks
+//! the best 5 with a score breakdown and the AM-02 metrics against the current orientation,
+//! previews the chosen one on the plate and applies it as one undo entry.
+//!
 //! AM-15 ([`resin`]): on a resin machine the same toggle also runs `amg_am::resin` (suction
 //! cups, trapped resin, enclosed cavities with drain-hole suggestions, the per-layer
 //! cross-section and islands at the pixel grid) as a job, highlights the pockets on the plate,
@@ -53,6 +58,7 @@ pub mod browser;
 pub mod dialogs;
 pub mod layer;
 pub mod machine_edit;
+pub mod orient;
 pub mod output;
 pub mod overhang;
 pub mod printability;
@@ -88,6 +94,7 @@ pub use dialogs::{
 };
 pub use layer::{AmLayer, ItemStatus, fit_message};
 pub use machine_edit::{EDIT_MACHINE_TITLE, EditMachineDialog, MachineEditor, MachineFields};
+pub use orient::{AUTO_ORIENT_TITLE, AutoOrientDialog, OrientOutcome};
 pub use settings::{AmSettings, SettingsDialog};
 pub use tools::PlaceOnPlateTool;
 
@@ -341,10 +348,6 @@ fn has_items(env: &CmdEnv<'_>) -> Enablement {
     }
 }
 
-fn later_orient(_: &CmdEnv<'_>) -> Enablement {
-    Enablement::disabled("Arrives with AM-04 (orientation)")
-}
-
 fn later_arrange(_: &CmdEnv<'_>) -> Enablement {
     Enablement::disabled("Arrives with AM-05 (arrange)")
 }
@@ -472,6 +475,13 @@ fn run_overhang_settings(cx: &mut AppCx<'_>) {
     match OverhangSettingsDialog::new(cx) {
         Ok(d) => cx.open_dialog(Box::new(d)),
         Err(why) => cx.notify(Notification::info("Overhang Settings", why)),
+    }
+}
+
+fn run_auto_orient(cx: &mut AppCx<'_>) {
+    match AutoOrientDialog::new(cx) {
+        Ok(d) => cx.open_dialog(Box::new(d)),
+        Err(why) => cx.notify(Notification::info(AUTO_ORIENT_TITLE, why)),
     }
 }
 
@@ -670,12 +680,20 @@ fn commands() -> Vec<Cmd> {
             id: AUTO_ORIENT,
             icon: crate::icons::cmd::AM_AUTO_ORIENT,
             label: "Auto-Orient…",
-            tooltip: "Find good build orientations (arrives with AM-04)",
-            keywords: &["orientation", "optimise", "optimize", "orient"],
+            tooltip: "Find the best build orientations of an item: least support, lowest height, best surface or resin",
+            keywords: &[
+                "orientation",
+                "optimise",
+                "optimize",
+                "orient",
+                "support",
+                "rotate",
+                "cosmetic",
+            ],
             group: GROUP_ANALYSE,
             pinned: false,
-            action: CmdAction::Run(run_later),
-            enabler: Enabler::When(later_orient),
+            action: CmdAction::Run(run_auto_orient),
+            enabler: Enabler::When(has_items),
         },
         Cmd {
             id: ARRANGE,
