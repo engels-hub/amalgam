@@ -92,7 +92,7 @@ N, MPa). Types from S13 (`amg_fem::model::*`, `amg_features::sim::*`) and S08
 
 ```rust
 // ───────────────────────────── amg_topopt (crate root) ─────────────────────────────
-// Deps: amg-core, amg-jobs, amg-compute, amg-fem, amg-implicit, amg-mesh; serde, thiserror (GEN-01).
+// Deps: amg-core, amg-jobs, amg-compute, amg-fem, amg-implicit, amg-mesh; serde, thiserror (GEN-01); rayon (GEN-02).
 // GEN-01 landed (crates/amg-topopt/src/{lib,grid,fe,opt}.rs): `Axis`, `AxisDir`, `TopoptError`,
 // `grid::{Resolution, GridFrame, MAX_VOXELS, DEFAULT_VOXELS, PREVIEW_VOXELS}`,
 // `fe::{FeSettings, SolveInfo, estimate_bytes, dof_vector_bytes}` and the serialized `opt` types
@@ -121,12 +121,16 @@ impl AxisDir {                                   // GEN-01
     pub fn label(self) -> String;                // "+Z", "-X"
 }
 
-pub mod grid {                                   // GEN-02
+pub mod grid {                                   // GEN-01 (frame, sizing), GEN-02 (rest)
     use super::*;
     /// Axis-aligned element grid. Element (i,j,k) spans origin + (i,j,k)⊙h .. +1; x fastest.
     pub const MAX_VOXELS: u64 = 8_000_000;       // GEN-01: precheck `too-many-voxels`
     pub const DEFAULT_VOXELS: u64 = 1_000_000;   // QUESTIONS #92
     pub const PREVIEW_VOXELS: u64 = 125_000;     // QUESTIONS #92
+    pub const MAX_MG_LEVELS: u32 = 12;           // GEN-02
+    pub const BOUNDS_PADDING: f64 = 0.1;         // GEN-02: default bounds padding per side
+    pub const THIN_PRESERVE_SHARE: f64 = 0.2;    // GEN-02: thin-preserve warning threshold
+    pub const NO_OWNER: u16 = u16::MAX;          // GEN-02: `DesignGrid::owner` of free cells
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct GridFrame { pub origin: Point3, pub h: [f64; 3], pub dims: [u32; 3] }
     impl GridFrame {                             // landed in GEN-01
@@ -140,27 +144,51 @@ pub mod grid {                                   // GEN-02
         pub fn elem_at(&self, p: Point3) -> Option<[u32; 3]>;
         pub fn bounds(&self) -> Aabb3;
         /// bounds → h (`Voxels(n)`: cell volume V/n; additive: h_build = h·tan α) → dims =
-        /// ceil(size/h). GEN-02's `build_grid` adds symmetry alignment and MG rounding on top.
+        /// ceil(size/h). No symmetry or MG rounding (the GEN-01 precheck estimate).
         pub fn plan(bounds: &Aabb3, resolution: Resolution, build: Option<(AxisDir, f64)>) -> Result<GridFrame, TopoptError>;
+        // GEN-02 additions:
+        pub fn elem_center_ijk(&self, ijk: [u32; 3]) -> Point3;   // origin + (ijk + ½)⊙h
+        pub fn node_index(&self, ijk: [u32; 3]) -> usize;         // x fastest, 0..=dims
+        pub fn node_ijk(&self, n: usize) -> [u32; 3];
+        pub fn node_position(&self, ijk: [u32; 3]) -> Point3;     // origin + ijk⊙h
+        pub fn h_min(&self) -> f64;
+        /// `plan`'s h on the symmetric hull of `bounds`; each symmetry plane on node plane m
+        /// with dims = 2m; dims multiples of 2^(mg_levels−1), extra cells split evenly except
+        /// along an additive build axis (grid starts at the build-plate side). Planes returned
+        /// in input order. Invalid: bad bounds/planes, mg_levels > MAX_MG_LEVELS, > MAX_VOXELS.
+        pub fn plan_aligned(bounds: &Aabb3, resolution: Resolution, build: Option<(AxisDir, f64)>,
+                            symmetry: &[(Axis, f64)], mg_levels: u32) -> Result<(GridFrame, Vec<SymmetryPlane>), TopoptError>;
     }
     #[repr(u8)]
     #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
     pub enum Cell { Void = 0, Design = 1, Preserve = 2, Obstacle = 3 }
-    /// Symmetry plane on a node plane of the grid (normal = axis).
+    impl Cell {
+        pub fn priority(self) -> u8;               // Preserve 3 > Obstacle 2 > Design 1 > Void 0
+        pub fn fixed_density(self) -> Option<f32>; // Preserve 1, Obstacle/Void 0, Design None
+    }
+    /// Symmetry plane on a node plane of the grid (normal = axis); dims[axis] == 2·node_plane.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
     pub struct SymmetryPlane { pub axis: Axis, pub node_plane: u32 }
-    /// One closed body of the design space (world frame) with its offset.
+    impl SymmetryPlane { pub fn mirror(&self, i: u32) -> u32; }   // 2·node_plane − 1 − i
+    /// One closed body of the design space (world frame) with its offset (≥ 0).
+    #[derive(Clone, Debug)]
     pub struct SpaceBody { pub sdf: Arc<amg_implicit::MeshSdf>, pub bounds: Aabb3, pub offset: f64, pub label: String }
+    impl SpaceBody {
+        pub fn new(sdf: Arc<amg_implicit::MeshSdf>, offset: f64, label: impl Into<String>) -> SpaceBody; // bounds = mesh box
+        /// MESH-03 BVH + winding tree (cancellable) + MeshSdf (band offset + 2 mm).
+        pub fn from_mesh(mesh: Arc<amg_mesh::IndexedMesh>, offset: f64, label: impl Into<String>, ctx: &JobCtx) -> Result<SpaceBody, TopoptError>;
+    }
     #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub enum Resolution { Voxels(u64), Size(f64) }
     impl Default for Resolution { fn default() -> Self; }   // Voxels(DEFAULT_VOXELS)
     impl Resolution { pub fn is_valid(&self) -> bool; }
+    #[derive(Clone, Debug)]
     pub struct DesignSpace {
         pub preserves: Vec<SpaceBody>,
         pub obstacles: Vec<SpaceBody>,
         pub starting_shape: Option<SpaceBody>,
         pub restrict_to_starting_shape: bool,
-        pub bounds: Option<Aabb3>,                // None = bbox of preserves, start, extra, +10 %
+        pub bounds: Option<Aabb3>,                // None = default_bounds
         pub extra_bounds: Vec<Aabb3>,             // load-target boxes from the caller
         /// World planes `x_axis = at`; must be axis-aligned (the caller checks tilt).
         pub symmetry: Vec<(Axis, f64)>,
@@ -169,18 +197,33 @@ pub mod grid {                                   // GEN-02
         pub build: Option<(AxisDir, f64 /* α, rad */)>,
         pub mg_levels: u32,                       // dims rounded to multiples of 2^(levels−1)
     }
+    impl Default for DesignSpace { fn default() -> Self; }   // empty, default resolution, 1 level
+    #[derive(Clone, Debug)]
     pub struct DesignGrid {
         pub frame: GridFrame,
         pub cells: Vec<Cell>,                     // len == elem_count
-        pub initial: Vec<f32>,                    // initial densities (Design cells)
-        pub symmetry: Vec<SymmetryPlane>,
-        pub warnings: Vec<amg_fem::FemDiagnostic>, // thin preserves, clipped bounds
+        pub owner: Vec<u16>,                      // preserve/obstacle index of fixed cells, else NO_OWNER
+        pub initial: Vec<f32>,                    // initial x̄ per element (fixed cells included)
+        pub symmetry: Vec<SymmetryPlane>,         // DesignSpace::symmetry order
+        pub warnings: Vec<amg_fem::FemDiagnostic>, // codes::*
     }
     impl DesignGrid {
         pub fn count(&self, c: Cell) -> usize;
+        /// The element mirrored into the lower half across every plane.
+        pub fn representative(&self, e: usize) -> usize;
         /// Element → design variable (after symmetry reduction); `u32::MAX` for fixed cells.
         pub fn variable_map(&self) -> (Vec<u32>, usize);
     }
+    pub mod codes {                               // DesignGrid::warnings (all Warning)
+        pub const THIN_PRESERVE: &str = "thin-preserve";
+        pub const PRESERVE_CLIPPED: &str = "preserve-clipped";
+        pub const PRESERVE_NO_CELLS: &str = "preserve-no-cells";
+        pub const ASYMMETRIC_SPACE: &str = "asymmetric-design-space";
+    }
+    /// bbox of preserves (+ offsets), starting shape and extra boxes, + BOUNDS_PADDING·max side.
+    pub fn default_bounds(space: &DesignSpace) -> Option<Aabb3>;
+    /// Errors: PreserveInObstacle (a cell centre inside a preserve and an obstacle body, lowest
+    /// pair named), EmptySpace, Invalid, AngleRange, Cancelled.
     pub fn build_grid(space: &DesignSpace, initial_fraction: f64, ctx: &JobCtx) -> Result<DesignGrid, TopoptError>;
 }
 
@@ -672,7 +715,7 @@ targets in note §11.
 | ID | Title | Deps | Pri | Status | Done when |
 |---|---|---|---|---|---|
 | GEN-01 | Generative study data model: `GenStudy` record (`gen.study`, v1), `to_record`/`from_record`, `command`, `new_gen_study_command`, `gen_studies`, `inputs_hash`, `outcome_state` (out-of-date), `pending`, `precheck`; `ExtRegistration` + migration stub (workspace UI moved to GEN-13) | FEM-01, FEM-13, DOC-05, DOC-07, MAT-06 | P1 | Done | 1. A study with 2 preserves, 1 obstacle, 1 symmetry plane, 2 load cases, 2 materials and 2 methods round-trips `to_record`/`from_record` and a `.amg` save→load→save with byte-identical `design.json`. 2. `SetExt` edits undo/redo to equal records. 3. Editing a preserve body's upstream feature, a material or a BC flips existing outcomes to `OutOfDate`; renaming the study does not. 4. `precheck` table test: no preserve, a load on a non-preserve face, a material without yield with `MinMass`, a tilted symmetry plane, overhang 70°, a memory estimate above the budget, each a named diagnostic. 5. A v2 record gives `TooNew`, a garbled one `Decode` (no panic). |
-| GEN-02 | Design-space voxelisation: `GridFrame`, `build_grid` (bounds default and padding, resolution, symmetry alignment, MG-friendly dims, additive aspect), cell classification from `MeshSdf` with offsets, thin-preserve and overlap diagnostics | IMP-03, MESH-03, BREP-08 | P1 | Todo | 1. Box preserve 20 mm and sphere obstacle r = 10 mm with offset 2 at h = 1: every cell state equals the analytic rule of note §4.3 (`d ≤ offset + 0.5 h` for preserves, `d ≤ 12` for the sphere), evaluated in f64 at the cell centres. 2. Symmetry plane x = 0 lies on a node plane and the cell states are mirror-identical. 3. A 0.5 mm plate preserve at h = 1 still gets one cell layer and a thin-preserve warning. 4. Overlapping preserve/obstacle → `PreserveInObstacle` naming both. 5. With `build = (+Z, 55°)`, `hz / hx = tan 55°` within 1e-12. 6. Bench `topopt/voxelize-1m`: 1 M-triangle preserve set into 1 M voxels < 5 s. |
+| GEN-02 | Design-space voxelisation: `GridFrame`, `build_grid` (bounds default and padding, resolution, symmetry alignment, MG-friendly dims, additive aspect), cell classification from `MeshSdf` with offsets, thin-preserve and overlap diagnostics | IMP-03, MESH-03, BREP-08 | P1 | Review | 1. Box preserve 20 mm and sphere obstacle r = 10 mm with offset 2 at h = 1: every cell state equals the analytic rule of note §4.3 (`d ≤ offset + 0.5 h` for preserves, `d ≤ 12` for the sphere), evaluated in f64 at the cell centres. 2. Symmetry plane x = 0 lies on a node plane and the cell states are mirror-identical. 3. A 0.5 mm plate preserve at h = 1 still gets one cell layer and a thin-preserve warning. 4. Overlapping preserve/obstacle → `PreserveInObstacle` naming both. 5. With `build = (+Z, 55°)`, `hz / hx = tan 55°` within 1e-12. 6. Bench `topopt/voxelize-1m`: 1 M-triangle preserve set into 1 M voxels < 5 s. |
 | GEN-14 | Voxel FE CPU reference: `h8_stiffness` (any box aspect), matrix-free node-wise operator (f64, rayon), projector constraints, MG hierarchy (re-discretised coarse levels, trilinear transfers, Chebyshev–Jacobi, CMP-03 coarse Cholesky), `VoxelFe` with `Backend::Cpu`, compliance, element energy, centroid von Mises, adjoint solve | CMP-03 | P1 | Todo | 1. `Ke` is symmetric, PSD with exactly 6 zero eigenvalues (1e-10), and equals a 3×3×3-Gauss integration within 1e-12. 2. Patch test (uniform strain on a 4×4×4 block) gives exact stress (1e-10). 3. Cantilever 200×20×20 voxels, tip load: tip deflection within 3 % of Timoshenko. 4. MG-PCG iteration count to 1e-8 grows by < 50 % from 32³ to 128³ (mesh independence). 5. Pin/frictionless/symmetry projectors: a half model with symmetry gives the full model's compliance within 1e-6 relative. 6. Same inputs give bit-identical results across 1/4/16 threads. |
 | GEN-03 | GPU voxel FE: WGSL matrix-free H8 operator (generic over `R: GpuReal`, node-wise, no atomics), GPU MG V-cycle (smoother, transfers, coarse level via CPU Cholesky), CMP-08 PCG driver, warm start, `Backend::Gpu`, memory estimate, device-loss handling | GEN-14, CMP-05, CMP-08, CMP-01 | P1 | Todo | 1. On 64³ random-density fields (x̄ ∈ [0.001, 1]) GPU displacements match the CPU f64 reference within 1e-4 in the relative energy norm. 2. Bench `budget/topopt-solve-1m`: 1 M voxels (100³ cantilever, SIMP field) from zero to rel. residual 1e-4 < 2 s; iteration counts recorded in note §5.3. 3. 8 M voxels: measured device memory ≤ 1.5 GB and one solve < 20 s. 4. Two runs are bit-identical. 5. A cancelled solve returns `Cancelled` within 1 s; a simulated device loss returns `TopoptError::Gpu`, not a hang. 6. Both precision paths pass item 1 (tolerance 1e-4 holds for f32 and f64): f32 on any device (CI WARP included) and f64 via S15's local f64 gate (`AMG_COMPUTE_PRECISION=f64`; skipped with a log line on devices without `SHADER_F64`). |
 | GEN-15 | Voxel BCs from S13 load cases: `bc::voxel_case` (constraints → node projectors on preserve cells; force, pressure, bearing, moment, remote force as area-weighted nodal loads; gravity as design-dependent load), `build_problem` glue in `amg-features::sim::generative` (bodies → `SpaceBody`, `resolve_load_case`, `target_triangles`) | GEN-02, GEN-14, FEM-13, FEM-03 | P1 | Todo | 1. For each load variant on the box, cylinder-with-hole and L-bracket fixtures, the nodal resultant force and moment equal the requested ones within 1e-9 relative. 2. All constrained and loaded nodes belong to `Preserve` cells; a target on a non-preserve face gives a diagnostic naming the BC. 3. Pin on a hole: the shaft-like preserve can rotate about the hole axis (zero reaction torque on the CPU solve). 4. A GEN-14 cantilever built through `build_problem` from a `.amg` fixture gives the programmatic model's compliance within 1 %. |
@@ -874,6 +917,97 @@ targets in note §11.
   budget. GEN-13: precheck panel and Generate gating use `precheck`; GEN-18 stores headers with
   `inputs_hash(material, method, ..)` computed on the run's snapshot.
 
+### 2026-12-04 - GEN-02 design-space voxelisation (lane F)
+- **Landed** in `crates/amg-topopt`: `src/grid.rs` (frame additions, `Cell`, `SymmetryPlane`,
+  `GridFrame::plan_aligned`) and `src/grid/build.rs` (`SpaceBody`, `DesignSpace`, `DesignGrid`,
+  `default_bounds`, `build_grid`, `codes`); tests `tests/voxelize.rs` (15 tests), bench
+  `benches/voxelize.rs`. Interfaces above are the landed signatures. `MeshSdf` (IMP-03) and
+  `MeshSpatial` (MESH-03) are reused unchanged; no new SDF code. New dependency `rayon`
+  (workspace, already in THIRD_PARTY; row updated); dev: `amg-mesh` with `corpus` (benchmark
+  and geodesic spheres), `criterion`.
+- **Design as built.**
+  - Frame (`plan_aligned`): `plan`'s cell size computed on the bounds' symmetric hull (the
+    bounds mirrored across each plane), each symmetry plane on node plane `m` with
+    `dims = 2m`, every dim rounded up to a multiple of `2^(mg_levels − 1)`; the extra cells are
+    split evenly, except along an additive build axis where the grid starts exactly at the
+    build-plate side of the bounds (+Z: bottom, −Z: top) so GEN-06's supported first layer is
+    the plate. Cell counts use `ceil(len/h − 1e-9)` (no sliver layer from rounding).
+  - Membership: centre `c` belongs to a body with threshold `t` when
+    `unsigned(c) ≤ t || is_inside(c)` (= `signed(c) ≤ t` for `t ≥ 0`, independent of the
+    band; a body whose band is not above `t` gets a wider `MeshSdf` over the same spatial
+    index). `t = offset + ½·h_min` for preserves, `offset` for obstacles and the starting shape.
+    Evaluation is an octree descent over the body's box (16³ top boxes in parallel, 2³ leaves):
+    a box whose centre has no surface within `half_diagonal + t` is classified by one inside
+    test (closed meshes only; open meshes are evaluated per cell). Pure per-point queries, so
+    the result is bit-identical for 1/4/16 threads (tested).
+  - Order (note §4.3): Preserve (lowest-index preserve owns the cell), Obstacle, Design (centre
+    inside the design bounds' symmetric hull and, if restricted, inside the starting shape),
+    Void (MG padding, outside a restricting start). Then each mirror orbit takes its
+    highest-priority state (Preserve > Obstacle > Design > Void) with that cell's owner and the
+    larger initial density, so states are exactly mirror-identical even when tessellations are
+    not; more than 5 % of fixed cells changed → `asymmetric-design-space` warning.
+  - `initial` has one value per element (fixed cells at their `x̄`: preserve 1, else 0;
+    design: `initial_fraction`, 1 inside the starting shape). `owner` (new, additive) maps
+    fixed cells to their body for overlays and GEN-15 diagnostics.
+  - `variable_map`: mirrored design cells share the variable of their lower-half
+    representative; numbered in element order.
+- **Evidence** (16-thread dev machine; `cargo nextest run -p amg-topopt`: 24 tests pass).
+  1. Box preserve 20 mm (offset 0) + sphere obstacle r = 10 (geodesic, 81 920 tris, deviation
+     7.1e-4 mm) offset 2 at h = 1, 3 MG levels (dims 56×28×28, 43 904 cells: 9 240 preserve,
+     7 243 obstacle, 25 853 design, 1 568 void): every cell equals the analytic rule
+     (`d_box ≤ 0.5`, `|c − centre| ≤ 12`, in bounds → Design, else Void) evaluated in f64 at
+     the centres, including the 13 cells within the tessellation deviation of the 12 mm shell;
+     smallest margin of the other cells to a threshold 7.9e-3 mm (the box is placed off the
+     lattice so no distance ties exactly, e.g. no 0.3/0.4/0.5 edge triple). Initial densities
+     and owners checked per cell.
+  2. Plane x = 0 with asymmetric input bounds (−17.3..16.1): dims 48×18×28, node plane 24 at
+     x = 0 exactly (|x| < 1e-12 asserted), states and initial densities mirror-identical, 7 702
+     variables = design/2, mirrored cells share variables, no asymmetry warning; an asymmetric
+     preserve set is mirrored (still identical) and warns. Three off-centre planes with 4 MG
+     levels: dims multiples of 8, all planes on node planes within 1e-12, orbits of 8 share a
+     variable.
+  3. 0.5 mm plate at h = 1 at nine offsets across a cell (z0 = 0 … 0.999): every column in
+     the footprint has 1–2 preserve layers and `thin-preserve` names the plate; a 20 mm block
+     and an r = 10 sphere at h = 1 do not warn.
+  4. Preserves {Foot, Boss}, obstacles {Clearance, Bolt}, Bolt overlapping Boss →
+     `PreserveInObstacle { preserve: "Boss", obstacle: "Bolt" }` (message names both).
+     Face contact with the obstacle offset reaching into the preserve's dilation is not an
+     error (the preserve keeps the shared cell).
+  5. `build = (+Z, 55°)`, `Voxels(50 k)`: `hz/hx − tan 55° = 0.0` (< 1e-12 asserted), hx = hy;
+     with −Z the grid top equals the bounds top, with +Z the bottom.
+  6. `topopt/voxelize-1m` (criterion, release, S07 1 003 520-tri benchmark sphere scaled to
+     r = 50 mm, `Voxels(1 M)` → 1 020 000 voxels, 305 921 preserve): **37.1 ms**;
+     `voxelize-1m-with-index` (plus BVH and winding tree) **190.6 ms**; budget 5 s. The test
+     `done_when_6_budget_voxelize_1m` asserts index + grid < 5 s under `AMG_STRICT_TIMING=1`
+     (dev-optimised profile: 0.189 s + 0.041 s).
+  - Also: default bounds (preserve offsets, start, extra boxes, 10 %), narrow band widened
+    (same cells as a wide band), starting shape initial/restrict, clipped and empty preserve
+    warnings, invalid inputs (fraction, resolution, duplicate/outside/NaN planes, 40 levels,
+    > 8 M voxels, negative offset, bad angle) are errors, cancel → `Cancelled`.
+  - Busy feedback: `build_grid` reports progress per body through `JobCtx` and checks cancel
+    per 16³ box; with the index build it takes ≈ 0.2 s at 1 M voxels, so callers must run it
+    in a job (GEN-18 `RunOutcome`'s voxelise phase); nothing here runs on the UI thread.
+- **Deviations.**
+  - Overlap rule: note §4.3 "a preserve cell that is also inside an obstacle" is implemented
+    as "a cell centre inside a preserve body and an obstacle body, both proper" (no dilation,
+    no offset). With the dilated/offset regions, a preserve touching an obstacle face (bolt
+    clearance on a boss) would be an error; now the preserve wins those cells silently.
+  - Thin-preserve measure: a preserve cell in a run of one or two preserve cells along some
+    axis (not "non-preserve neighbours on both sides"): with the half-cell dilation a sub-cell
+    plate gets one *or two* layers depending on its position, which the neighbour rule misses.
+    Warning when ≥ 20 % (`THIN_PRESERVE_SHARE`) of a preserve's cells are thin.
+  - Symmetry: the design region is the bounds' symmetric hull (so a plane off the bounds'
+    centre still gives a symmetric grid); a plane outside the bounds is `Invalid`.
+  - `initial` covers every element (not only design cells); `owner`, `representative`,
+    `default_bounds`, `SpaceBody::{new, from_mesh}`, the `GridFrame` node helpers and
+    `codes` are additions.
+- **Leftovers.** GEN-01's `GenStudy::design_bounds`/`estimate_frame` (amg-features) still use
+  their own padding constant and `plan` without symmetry/MG rounding; GEN-18 should build the
+  `DesignSpace` and may switch the estimate to `plan_aligned` once GEN-03 fixes `mg_levels`.
+  `PreserveInObstacle` is only known after voxelisation, so the precheck cannot report it;
+  GEN-18 surfaces it as a run error naming both bodies. GEN-15 `build_problem` tessellates
+  bodies (BREP-08 at h/4) and builds `SpaceBody::from_mesh`.
+
 ## Interface changes
 Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs"
 and as short notes in S08, S13, S15 and S16.
@@ -886,3 +1020,8 @@ and as short notes in S08, S13, S15 and S16.
   dev-dependency `zip` (existing workspace dependency, already used by `amg-doc`; the GEN-01
   test reads `design.json` out of saved containers). No other lane's code and no shared API
   (`amg-core`, `amg-doc`, `amg-jobs`, `amg-fem`) touched.
+### 2026-12-04: GEN-02 (lane F; additive)
+- `amg-topopt` (lane F) only: new `grid` items listed under Interfaces; new dependency `rayon`
+  (workspace; THIRD_PARTY row updated), dev-dependencies `amg-mesh` (`corpus`) and `criterion`.
+  No shared crate (`amg-core`, `amg-jobs`, `amg-doc`, `amg-mesh`, `amg-implicit`, `amg-fem`)
+  changed.

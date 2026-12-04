@@ -619,6 +619,8 @@ dependencies = [
  "amg-implicit",
  "amg-jobs",
  "amg-mesh",
+ "criterion 0.8.2",
+ "rayon",
  "serde",
  "thiserror 2.0.21",
 ]

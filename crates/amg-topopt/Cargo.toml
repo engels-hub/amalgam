@@ -17,6 +17,17 @@ amg-mesh.workspace = true
 # GEN-01: serialized study types and errors (existing workspace dependencies).
 serde.workspace = true
 thiserror.workspace = true
+# GEN-02: parallel voxelisation (existing workspace dependency).
+rayon.workspace = true
+
+[dev-dependencies]
+# `corpus`: the S07 1 M-triangle benchmark sphere and geodesic spheres (test support only).
+amg-mesh = { workspace = true, features = ["corpus"] }
+criterion.workspace = true
+
+[[bench]]
+name = "voxelize"
+harness = false
 
 [lints]
 workspace = true

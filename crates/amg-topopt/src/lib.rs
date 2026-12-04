@@ -9,8 +9,9 @@
 //! What is here so far (GEN-01): the serialized data types the study record stores
 //! ([`Axis`], [`AxisDir`], [`grid::Resolution`], [`grid::GridFrame`], [`fe::FeSettings`],
 //! [`opt`]'s objective, limits, manufacturing methods, settings and outcome metrics), the grid
-//! sizing and memory estimate the study precheck uses, and [`TopoptError`]. Later WPs add the
-//! behaviour (voxelisation GEN-02, FE GEN-14/GEN-03, optimisation GEN-04..) without changing the
+//! sizing and memory estimate the study precheck uses, and [`TopoptError`]. GEN-02 added the
+//! design-space voxelisation ([`grid::build_grid`]). Later WPs add the behaviour (FE
+//! GEN-14/GEN-03, optimisation GEN-04..) without changing the
 //! serde shapes of these types: a shape change needs a `gen.study` version bump and a migration
 //! step in `amg_features::sim::generative`.
 //!
