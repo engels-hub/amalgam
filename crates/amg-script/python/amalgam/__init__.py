@@ -30,6 +30,13 @@ Sketches are edited in blocks; each block is one undo entry::
         e.dimension(c, d)       # a diameter driven by the parameter d
     [p.area for p in s.profiles]
 
+Features are added with the fields of their dialogs; omitted fields keep the defaults::
+
+    ext = doc.features.solid.extrude(profiles=s, distance=30)   # == add("solid.extrude", ...)
+    ext.edit(distance="d * 2", operation="join")
+    ext.values                  # {"profiles": [...], "distance": "d * 2", ...}
+    doc.features.schema("solid.extrude")
+
 Conventions:
 
 - Floats are internal units: mm, mm², mm³, radians, grams, seconds. Strings are expressions
@@ -58,7 +65,9 @@ from amalgam._native import (
     Face,
     FaceGroup,
     Feature,
+    FeatureCreator,
     FeatureFailed,
+    Features,
     FieldError,
     InspectError,
     IoError,
@@ -112,7 +121,9 @@ __all__ = [
     "Face",
     "FaceGroup",
     "Feature",
+    "FeatureCreator",
     "FeatureFailed",
+    "Features",
     "FieldError",
     "InspectError",
     "IoError",

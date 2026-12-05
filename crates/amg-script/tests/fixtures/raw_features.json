@@ -1,0 +1,844 @@
+{
+  "_about": "SCR-02 Done-when 1: serde data (the `data` of `Feature.data`, current version) of every registered feature kind without a dialog, for `add_raw`. References point at the fixture design of tests/features.rs, whose ids are `ids`. `dialog_args`: selection arguments for dialog kinds whose fields depend on each other (EntityRef JSON).",
+  "ids": {
+    "component_a": 2,
+    "occurrence_a": 3,
+    "component_b": 4,
+    "occurrence_b": 5,
+    "sketch": 6,
+    "mesh": 7,
+    "box_a": 8,
+    "box_b": 15
+  },
+  "dialog_args": {
+    "solid.combine": {
+      "target": [
+        {
+          "Body": {
+            "origin": 8,
+            "slot": 0
+          }
+        }
+      ],
+      "tools": [
+        {
+          "Body": {
+            "origin": 15,
+            "slot": 0
+          }
+        }
+      ]
+    },
+    "implicit.combine": {
+      "target": [
+        {
+          "Body": {
+            "origin": 8,
+            "slot": 0
+          }
+        }
+      ],
+      "tools": [
+        {
+          "Body": {
+            "origin": 15,
+            "slot": 0
+          }
+        }
+      ]
+    }
+  },
+  "raw": {
+    "assembly.as_built_joint": {
+      "captured": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "kind": "Rigid",
+      "limits": [],
+      "motion_axis": "Z",
+      "origin": {
+        "align": {
+          "angle": {
+            "Inline": "0 deg"
+          },
+          "flip": false,
+          "offset": [
+            {
+              "Inline": "0 mm"
+            },
+            {
+              "Inline": "0 mm"
+            },
+            {
+              "Inline": "0 mm"
+            }
+          ],
+          "x_axis": null
+        },
+        "at": "ComponentOrigin",
+        "path": [
+          3
+        ],
+        "z_hint": null
+      },
+      "other": [
+        5
+      ],
+      "slide_axis": null
+    },
+    "assembly.bodies_to_components": {
+      "moves": [
+        {
+          "body": {
+            "origin": 8,
+            "slot": 0
+          },
+          "to": 2,
+          "transform": [
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      ]
+    },
+    "assembly.capture_position": {
+      "joint_states": [],
+      "moves": [
+        [
+          3,
+          [
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        ]
+      ]
+    },
+    "assembly.joint": {
+      "from": {
+        "align": {
+          "angle": {
+            "Inline": "0 deg"
+          },
+          "flip": false,
+          "offset": [
+            {
+              "Inline": "0 mm"
+            },
+            {
+              "Inline": "0 mm"
+            },
+            {
+              "Inline": "0 mm"
+            }
+          ],
+          "x_axis": null
+        },
+        "at": "ComponentOrigin",
+        "path": [
+          5
+        ],
+        "z_hint": null
+      },
+      "kind": "Rigid",
+      "limits": [],
+      "motion_axis": "Z",
+      "slide_axis": null,
+      "to": {
+        "align": {
+          "angle": {
+            "Inline": "0 deg"
+          },
+          "flip": false,
+          "offset": [
+            {
+              "Inline": "0 mm"
+            },
+            {
+              "Inline": "0 mm"
+            },
+            {
+              "Inline": "0 mm"
+            }
+          ],
+          "x_axis": null
+        },
+        "at": "ComponentOrigin",
+        "path": [
+          3
+        ],
+        "z_hint": null
+      }
+    },
+    "assembly.joint_origin": {
+      "origin": {
+        "align": {
+          "angle": {
+            "Inline": "0 deg"
+          },
+          "flip": false,
+          "offset": [
+            {
+              "Inline": "0 mm"
+            },
+            {
+              "Inline": "0 mm"
+            },
+            {
+              "Inline": "0 mm"
+            }
+          ],
+          "x_axis": null
+        },
+        "at": "ComponentOrigin",
+        "path": [
+          3
+        ],
+        "z_hint": null
+      }
+    },
+    "assembly.rigid_group": {
+      "members": [
+        [
+          3
+        ],
+        [
+          5
+        ]
+      ],
+      "relative": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      ]
+    },
+    "core.base": {
+      "bodies": []
+    },
+    "gen.outcome_body": {
+      "blob_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "build": null,
+      "opts": {
+        "blend": null,
+        "cell_size": null,
+        "iso": 0.5,
+        "smoothing": 0.5
+      },
+      "outcome": 0,
+      "output": "Mesh",
+      "payload": "1111111111111111111111111111111111111111111111111111111111111111",
+      "study": {
+        "id": 1,
+        "kind": "fem.study"
+      }
+    },
+    "io.import_brep": {
+      "bodies": [
+        {
+          "material": null,
+          "name": "cube",
+          "slot": 0,
+          "transform": [
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      ],
+      "placement": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "source": {
+        "blake3": "0000000000000000000000000000000000000000000000000000000000000000",
+        "declared_unit": null,
+        "file_name": "cube.step",
+        "format": "Step",
+        "path_hint": null
+      }
+    },
+    "io.import_mesh": {
+      "bodies": [
+        {
+          "material": null,
+          "name": "cube",
+          "slot": 0,
+          "transform": [
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      ],
+      "materials": [],
+      "placement": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "source": {
+        "blake3": "0000000000000000000000000000000000000000000000000000000000000000",
+        "declared_unit": null,
+        "file_name": "cube.stl",
+        "format": "Stl",
+        "path_hint": null
+      },
+      "unit": "Millimetre",
+      "up_axis": "Z"
+    },
+    "mesh.combine": {
+      "keep_tools": false,
+      "op": "Union",
+      "output": "Replace",
+      "target": {
+        "origin": 7,
+        "slot": 0
+      },
+      "tools": [
+        {
+          "origin": 7,
+          "slot": 1
+        }
+      ]
+    },
+    "mesh.convert": {
+      "angle": {
+        "Inline": "1 deg"
+      },
+      "body": {
+        "origin": 7,
+        "slot": 0
+      },
+      "method": "Faceted",
+      "tolerance": {
+        "Inline": "0.01 mm"
+      }
+    },
+    "mesh.erase_fill": {
+      "body": {
+        "origin": 7,
+        "slot": 0
+      },
+      "groups": [
+        {
+          "group": 1,
+          "fingerprint": {
+            "area": 100.0,
+            "centroid": [
+              5.0,
+              5.0,
+              10.0
+            ],
+            "mean_normal": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "aabb": {
+              "min": [
+                0.0,
+                0.0,
+                10.0
+              ],
+              "max": [
+                10.0,
+                10.0,
+                10.0
+              ]
+            },
+            "primitive": null
+          }
+        }
+      ],
+      "fairing": "Biharmonic"
+    },
+    "mesh.face_groups": {
+      "body": {
+        "origin": 7,
+        "slot": 0
+      },
+      "opts": {
+        "angle_threshold": {
+          "Inline": "30 deg"
+        },
+        "curvature_threshold": null,
+        "min_group_faces": 16
+      },
+      "output": "NewBody"
+    },
+    "mesh.plane_cut": {
+      "body": {
+        "origin": 7,
+        "slot": 0
+      },
+      "cap": true,
+      "keep": "Positive",
+      "plane": {
+        "Origin": {
+          "offset": {
+            "Inline": "5 mm"
+          },
+          "plane": "XY"
+        }
+      },
+      "snap_tolerance": {
+        "Inline": "0.001 mm"
+      }
+    },
+    "mesh.reduce": {
+      "body": {
+        "origin": 7,
+        "slot": 0
+      },
+      "output": "Replace",
+      "params": {
+        "boundary_weight": {
+          "Inline": "1000"
+        },
+        "feature_angle": {
+          "Inline": "45 deg"
+        },
+        "max_error": null,
+        "min_triangle_quality": {
+          "Inline": "0.1"
+        },
+        "preserve_attributes": true,
+        "preserve_boundary": true,
+        "preserve_group_borders": true,
+        "target": {
+          "Ratio": {
+            "Inline": "0.5"
+          }
+        }
+      }
+    },
+    "mesh.remesh": {
+      "body": {
+        "origin": 7,
+        "slot": 0
+      },
+      "output": "Replace",
+      "params": {
+        "feature_angle": {
+          "Inline": "45 deg"
+        },
+        "groups": null,
+        "iterations": 5,
+        "preserve_boundary": true,
+        "preserve_group_borders": true,
+        "project_to_input": true,
+        "sizing": {
+          "Uniform": {
+            "RelativeToMean": {
+              "Inline": "1"
+            }
+          }
+        }
+      }
+    },
+    "mesh.repair": {
+      "body": {
+        "origin": 7,
+        "slot": 0
+      },
+      "opts": {
+        "fill_holes": true,
+        "fix_non_manifold": true,
+        "max_rounds": 3,
+        "orient": true,
+        "remove_degenerate": true,
+        "remove_duplicates": true,
+        "remove_self_intersections": true,
+        "remove_small_shells": {
+          "max_faces": 12,
+          "max_volume_fraction": 0.001
+        },
+        "weld": true,
+        "weld_tolerance": {
+          "Inline": "0.00001 mm"
+        }
+      },
+      "output": "Replace"
+    },
+    "mesh.reverse_normal": {
+      "body": {
+        "origin": 7,
+        "slot": 0
+      },
+      "groups": null
+    },
+    "mesh.separate": {
+      "body": {
+        "origin": 7,
+        "slot": 0
+      }
+    },
+    "mesh.shell": {
+      "body": {
+        "origin": 7,
+        "slot": 0
+      },
+      "output": "Replace",
+      "robust": false,
+      "side": "Inside",
+      "thickness": {
+        "Inline": "1 mm"
+      },
+      "voxel": null
+    },
+    "mesh.smooth": {
+      "body": {
+        "origin": 7,
+        "slot": 0
+      },
+      "output": "Replace",
+      "params": {
+        "fix_boundary": true,
+        "groups": null,
+        "iterations": 10,
+        "method": {
+          "Taubin": {
+            "lambda": {
+              "Inline": "0.5"
+            },
+            "mu": {
+              "Inline": "-0.53"
+            }
+          }
+        },
+        "preserve_group_borders": false
+      }
+    },
+    "mesh.soft_move": {
+      "body": {
+        "origin": 7,
+        "slot": 0
+      },
+      "groups": [
+        {
+          "group": 1,
+          "fingerprint": {
+            "area": 100.0,
+            "centroid": [
+              5.0,
+              5.0,
+              10.0
+            ],
+            "mean_normal": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "aabb": {
+              "min": [
+                0.0,
+                0.0,
+                10.0
+              ],
+              "max": [
+                10.0,
+                10.0,
+                10.0
+              ]
+            },
+            "primitive": null
+          }
+        }
+      ],
+      "params": {
+        "translate": [
+          {
+            "Inline": "0 mm"
+          },
+          {
+            "Inline": "0 mm"
+          },
+          {
+            "Inline": "1 mm"
+          }
+        ],
+        "rotate": [
+          {
+            "Inline": "0 deg"
+          },
+          {
+            "Inline": "0 deg"
+          },
+          {
+            "Inline": "0 deg"
+          }
+        ],
+        "falloff": "Smooth",
+        "radius": {
+          "Inline": "5 mm"
+        }
+      },
+      "output": "Replace"
+    },
+    "mesh.wrap": {
+      "body": {
+        "origin": 7,
+        "slot": 0
+      },
+      "offset": null,
+      "output": "NewBody",
+      "voxel": {
+        "Inline": "1 mm"
+      }
+    },
+    "sketch.sketch": {
+      "dims": {},
+      "links": {},
+      "plane": "OriginXY",
+      "sketch": {
+        "constraints": {},
+        "entities": {},
+        "next_constraint": 0,
+        "next_entity": 0,
+        "params": {
+          "flags": [],
+          "values": []
+        },
+        "plane": {
+          "normal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "origin": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "x": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "y": [
+            0.0,
+            1.0,
+            0.0
+          ]
+        }
+      }
+    },
+    "test.add_mesh": {
+      "bodies": 1,
+      "label": "mesh"
+    },
+    "test.box": {
+      "size": [
+        10.0,
+        20.0,
+        30.0
+      ]
+    },
+    "test.brep_box": {
+      "size": [
+        10.0,
+        20.0,
+        30.0
+      ]
+    },
+    "test.brep_fillet": {
+      "body": {
+        "origin": 8,
+        "slot": 0
+      },
+      "edges": [],
+      "radius": 1.0
+    },
+    "test.brep_prism": {
+      "points": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          10.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          10.0,
+          0.0
+        ]
+      ],
+      "z0": 0.0,
+      "height": 5.0,
+      "op": "New",
+      "target": null
+    },
+    "test.counter": {
+      "deps": [],
+      "value": 1,
+      "fail": false
+    },
+    "test.joint": {
+      "item": {
+        "RigidGroup": {
+          "members": [
+            [
+              3
+            ],
+            [
+              5
+            ]
+          ],
+          "relative": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0,
+              1.0,
+              0.0,
+              0.0,
+              0.0,
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0,
+              1.0,
+              0.0,
+              0.0,
+              0.0,
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ]
+        }
+      }
+    },
+    "test.param_box": {
+      "size": [
+        {
+          "Inline": "10 mm"
+        },
+        {
+          "Inline": "20 mm"
+        },
+        {
+          "Inline": "30 mm"
+        }
+      ]
+    },
+    "test.probe": {
+      "body": {
+        "origin": 8,
+        "slot": 0
+      },
+      "refs": []
+    },
+    "test.slow": {
+      "ms": {
+        "Inline": "1"
+      },
+      "tag": 0,
+      "panic": false
+    }
+  }
+}

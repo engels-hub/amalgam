@@ -281,27 +281,56 @@ pub fn resolutions(doc: &mut ScriptDoc, feature: amg_doc::FeatureId, cancel: &am
 pub fn accept_matches(doc: &mut ScriptDoc, feature: amg_doc::FeatureId, cancel: &amg_jobs::CancelToken)
     -> Result<usize, ScriptError>;
 
-// ===== amg_script::features — generated binding core (SCR-02), Python-free ================
+// ===== amg_script::features — generated binding core (SCR-02, landed 2026-12-05) ==========
 pub mod features {
-    use amg_features::dialog::{DialogRegistration, FieldValues};
+    use amg_doc::{Command, ComponentId, Design, EntityRef, Evaluated, FeatureBox, FeatureId, ParamId};
+    use amg_features::dialog::{DialogRegistration, DialogSchema, EntityFilter, FieldErrors,
+                               FieldKey, FieldSpec, FieldValues};
+    use super::{ScriptError, select::{Handle, SelectView}};
     /// Python-side value before conversion (built by `py`, unit-tested without Python).
-    #[derive(Clone, Debug)]
-    pub enum ArgValue { Str(String), Float(f64), Int(i64), Bool(bool),
-                        Handles(Vec<super::select::Handle>), Refs(Vec<amg_doc::EntityRef>), Param(amg_doc::ParamId) }
-    /// Overlays `args` on `base` per the schema (§7 table); `Field` error names the bad key.
-    pub fn to_field_values(reg: &DialogRegistration, base: FieldValues,
-                           args: &[(String, ArgValue)], view: &super::select::SelectView<'_>)
-                           -> Result<FieldValues, super::ScriptError>;
-    /// `AddFeature` for a dialog kind (defaults + args → `build`).
-    pub fn add_command(reg: &DialogRegistration, doc: &mut super::ScriptDoc, args: &[(String, ArgValue)],
-                       context: amg_doc::ComponentId, name: Option<String>) -> Result<amg_doc::Command, super::ScriptError>;
-    /// `EditFeature` (`read` → overlay → `build(values, Some(old))`).
-    pub fn edit_command(reg: &DialogRegistration, doc: &mut super::ScriptDoc, id: amg_doc::FeatureId,
-                        args: &[(String, ArgValue)]) -> Result<amg_doc::Command, super::ScriptError>;
-    /// Any registered kind from its serde data (`FeatureRegistration::deserialize` + `validate`).
-    pub fn raw_feature(kind: &str, data: serde_json::Value) -> Result<amg_doc::FeatureBox, super::ScriptError>;
-    /// Python attribute path of a kind: "solid.extrude" → ["solid", "extrude"]; '-' → '_'.
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum ArgValue { None /* empty selection */, Str(String), Float(f64), Int(i64), Bool(bool),
+                        Handles(Vec<Handle>), Refs(Vec<EntityRef>), Param(ParamId) }
+    impl ArgValue { pub fn type_name(&self) -> &'static str; pub fn has_handles(&self) -> bool; }
+    /// Where `add_command` adds: component (the dialog's active component), name, timeline index.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct AddOptions { pub context: ComponentId, pub name: Option<String>, pub at: Option<usize> }
+    impl AddOptions { pub fn new(context: ComponentId) -> AddOptions; }
+    pub const PYTHON_KEYWORDS: &[&str];                  // keyword.kwlist (35)
+    pub const RESERVED_ARGS: &[&str];                    // ["name", "at"]: no field may use them
+    pub const NAMESPACE_ATTRS: &[&str];                  // ["add", "add_raw", "kinds", "schema"]
+    pub fn is_python_name(s: &str) -> bool;              // ASCII identifier, not a keyword
+    /// A field's Python name: the key, or `<key>_` for a keyword key (class_, from_, with_).
+    pub fn py_name(key: FieldKey) -> String;
+    pub fn field_spec<'s>(schema: &'s DialogSchema, name: &str) -> Option<&'s FieldSpec>;  // by py_name
+    /// "solid.extrude" → ["solid", "extrude"]; '-' → '_', keyword → `_` suffix, digit → `_` prefix.
     pub fn attr_path(kind: &str) -> Vec<String>;
+    /// The dialog's values with an empty preselection.
+    pub fn defaults(reg: &DialogRegistration, design: &Design, evaluated: &Evaluated) -> FieldValues;
+    /// Overlays `args` (named by py_name) on `base` per the schema (note §7 table); a bound
+    /// model parameter stays bound. `view` is needed only for `Handles`.
+    /// `Field` error: the Python name, what is wrong and the valid values.
+    pub fn to_field_values(reg: &DialogRegistration, base: FieldValues, args: &[(String, ArgValue)],
+                           design: &Design, view: Option<&SelectView<'_>>) -> Result<FieldValues, ScriptError>;
+    /// The commands the dialog commits for defaults + args (`AddFeature`, or `NewComponent` +
+    /// `AddFeature` for the "new_component" operation), `name`/`at` set. One undo entry.
+    pub fn add_command(reg: &DialogRegistration, design: &Design, evaluated: &Evaluated,
+                       args: &[(String, ArgValue)], view: Option<&SelectView<'_>>, opts: &AddOptions)
+                       -> Result<Vec<Command>, ScriptError>;
+    /// Dialog edit mode: `read` → overlay → `build(values, Some(old))`; `EditFeature` if the
+    /// feature changed + `SetParamExpr` per bound expression field whose text changed. Empty
+    /// when nothing changes (no args, or values equal to `read`'s: `build` is not called).
+    pub fn edit_command(reg: &DialogRegistration, design: &Design, id: FeatureId,
+                        args: &[(String, ArgValue)], view: Option<&SelectView<'_>>)
+                        -> Result<Vec<Command>, ScriptError>;
+    /// Any registered kind from its serde data (`FeatureBox::from_parts` + `validate`).
+    pub fn raw_feature(kind: &str, data: serde_json::Value) -> Result<FeatureBox, ScriptError>;
+    pub fn raw_command(kind: &str, data: serde_json::Value, opts: &AddOptions) -> Result<Command, ScriptError>;
+    /// "<value> <canonical unit>" (exact `Display`), bare for Dim::NONE; `Field` if not finite.
+    pub fn literal(key: &str, value: f64, dim: amg_core::Dimension) -> Result<String, ScriptError>;
+    pub fn canonical_unit(key: &str, dim: amg_core::Dimension) -> Result<&'static str, ScriptError>;
+    pub fn filter_names(f: EntityFilter) -> String;      // "a face, an edge or a body"
+    pub fn field_errors(errs: &FieldErrors) -> ScriptError;   // first key, others appended
 }
 
 // ===== amg_script::sketch — sketch scripting (SCR-10, landed 2026-12-05) ==================
@@ -547,6 +576,24 @@ class Profile:       # id, area, centroid, bbox, holes, sources, contains(point)
 # SketchError(AmalgamError): refused call (status None) or solve failure (status, groups
 #   [{"kind", "constraints"}], unsatisfied, max_residual).
 # dir: "+z", "-x", "y" or (x, y, z); point: (x, y, z) or an Entity (its centroid).
+# SCR-02 (features; fields = the dialog's, `schema(kind)`; omitted fields keep the defaults):
+class Document:   # + features: Features
+class Features:   # doc.features and its namespaces (doc.features.solid, ...); dir() lists them
+    def add(self, kind, *, name=None, at=None, **fields) -> Feature     # one undo entry
+    def add_raw(self, kind, data: dict, *, name=None, at=None) -> Feature  # any registered kind
+    def kinds(self) -> list[str]                     # dialog kinds under this namespace
+    def schema(self, kind) -> list[dict]             # {"name", "key", "label", "group", "tooltip",
+        # "type": "selection" (accepts, min, max) | "expression" (unit, default) |
+        # "choice" (options, labels, style) | "bool" | "int" (min, max) | "text" | "flip"}
+    # __getattr__: doc.features.solid -> Features; doc.features.solid.extrude -> FeatureCreator
+class FeatureCreator:  # kind: str; schema(); __call__(*, name=None, at=None, **fields) == add(kind, ...)
+class Feature:    # + edit(**fields) (dialog edit mode; bound params keep their binding; no-op: no
+                  #   entry); values: dict (py names; expr text, choice id, refs as dicts);
+                  #   edit_raw(data) (any kind)
+# Field values: expression str | number (mm, rad; bare for dimensionless) | Param; choice id str;
+#   bool; int; str; selections: Entity, Selection, Body, Profile, SketchEntity, Sketch (its
+#   profiles), construction Feature, origin name ("xy", "yz", "xz", "x", "y", "z", "origin"),
+#   EntityRef dict, a list of these, or None (empty). A keyword key is `<key>_` (class_, from_, with_).
 # AmalgamError(.hint) > CommandError, FieldError(.field), FeatureFailed(.features), RecomputeError,
 #   IoError, InspectError, NotFoundError, StaleEntityError, Cancelled.  Ctrl+C -> KeyboardInterrupt.
 ```
@@ -564,7 +611,7 @@ All lane E. SCR-01..06 keep their original meaning; SCR-05 lost `study run` (now
 | SCR-01 | pyo3 module: `python` feature (`abi3-py312`), `amalgam._native` + pure-Python `amalgam` package, maturin `pyproject.toml`, wheel with OCCT/vcpkg DLLs (delvewheel); `Document` (open/new/save/undo/redo/transaction), `params` (get/set/add/rename/delete, values with units), timeline (features list, suppress, rename, delete, move, marker), raw `apply(dict)` (externally tagged `Command` JSON), `bodies` (name, kind, visible, volume/area/bbox), `export`/`properties` via `ops`, exception hierarchy, GIL released in Rust work, Ctrl+C polling | SCR-07, DOC-05 | P1 | Done | 1. In a clean venv on Windows, `pip install <wheel>` then `python -c "import amalgam; print(amalgam.__version__)"` works with no other env vars; the same with CPython 3.12 and the newest 3.x (CI). 2. pytest suite (`tests/py/test_doc.py`, ≥ 40 tests) covers every class/method listed, including: set a parameter → recompute → body volume changes as expected; `with doc.transaction()` makes one undo entry; an invalid expression raises `CommandError` with the `ParamError` text. 3. `doc.apply({"AddParam": {...}})` round-trips: the same JSON from `Command` serde. 4. Ctrl+C during a slow recompute raises `KeyboardInterrupt` within 200 ms and the document stays usable. 5. `import amalgam` cold < 500 ms on the reference machine (measured with `-X importtime`). 6. Wheel licence check: `THIRD_PARTY.md` lists pyo3, maturin, delvewheel. |
 | SCR-09 | Selectors: `amg_script::select` (`entities`, `filter`, `order`, `children`, `to_entity_ref`) and the Python `Selection`/`Face`/`Edge`/`Vertex` handles, `StaleEntityError`; mesh face groups; `feature.resolutions` and `doc.accept_matches(feature)` (naming note §7) | SCR-01, DOC-06, BREP-02, BREP-09 | P1 | Done | 1. On a box with a through-hole and filleted top edges: `faces().normal("+z").largest()` is the top face; `faces().kind("cylinder").radius(2.5)` has exactly the hole face; `edges().created_by(fillet)` count equals the fillet's face count; `nearest(p)` is checked against brute force on 1 000 random points. 2. A handle turned into a feature input via `to_entity_ref` survives the DOC-11 corpus edits used by SOL-05 (same entity resolved, `MatchQuality::Exact`). 3. Using a handle after an edit raises `StaleEntityError`. 4. Ordering ties are broken by index (determinism test over 2 runs and 1 vs 16 threads). 5. Selector on a 10 k-face body < 20 ms (criterion). |
 | SCR-10 | Sketch scripting: `doc.sketches.add(plane)`, `with sketch.edit() as e:` (`point`, `line`, `circle`, `arc_3pt`, `rectangle`, `center_rectangle`, `polygon`, `constraint(kind, ...)`, `dimension(entity, expr)`, `construction`), `sketch.profiles`, `sketch.dimensions`; one `EditFeature` per `edit()` block via `SketchFeature::apply` | SCR-01, SK-19 | P1 | Done | 1. A script draws a fully constrained 40×20 rectangle with a centred Ø8 circle dimensioned by the parameter `d`; `sketch.profiles` has 2 regions with areas 800 − 16π and 16π (1e-9 relative); changing `d` re-solves. 2. A failing edit (conflicting constraint) raises with the solver diagnosis and leaves the sketch unchanged (undo stack unchanged). 3. One `edit()` block is one undo entry. 4. 1 000-line sketch built in one block in < 200 ms (excluding solve). |
-| SCR-02 | Generated feature API: `amg_script::features` (`to_field_values`, `add_command`, `edit_command`, `raw_feature`, `attr_path`), `doc.features.add(kind, **kw)`, generated namespaces (`doc.features.solid.extrude(...)`), `feature.edit(**kw)`, `feature.values`, `add_raw(kind, dict)` for kinds without a dialog | SOL-01, SCR-09, SCR-10 | P1 | Todo | 1. A test enumerates `amg_doc::registry().kinds()`: every kind is creatable either through `add` (dialog) or `add_raw` (a serde fixture per kind), and none needs hand-written glue. 2. For every `DialogRegistration`: `add(kind)` with defaults on a fixture input gives the same `FeatureBox` JSON as `build(defaults(..))`, and `feature.edit()` with no args leaves the feature byte-identical. 3. Every `FieldKey` is a valid non-keyword Python identifier. 4. Wrong types, unknown keys, unknown choice ids and out-of-range ints raise `FieldError` naming the key and the valid values. 5. `distance=30` and `distance="30 mm"` give identical features. 6. Python rebuild of the `sol01_*` golden extrudes matches their golden volumes. |
+| SCR-02 | Generated feature API: `amg_script::features` (`to_field_values`, `add_command`, `edit_command`, `raw_feature`, `attr_path`), `doc.features.add(kind, **kw)`, generated namespaces (`doc.features.solid.extrude(...)`), `feature.edit(**kw)`, `feature.values`, `add_raw(kind, dict)` for kinds without a dialog | SOL-01, SCR-09, SCR-10 | P1 | Review | 1. A test enumerates `amg_doc::registry().kinds()`: every kind is creatable either through `add` (dialog) or `add_raw` (a serde fixture per kind), and none needs hand-written glue. 2. For every `DialogRegistration`: `add(kind)` with defaults on a fixture input gives the same `FeatureBox` JSON as `build(defaults(..))`, and `feature.edit()` with no args leaves the feature byte-identical. 3. Every `FieldKey` is a valid non-keyword Python identifier, or a keyword reached through its PEP 8 Python name `<key>_` (amended 2026-12-05, see the SCR-02 log entry); Python names are unique per kind. 4. Wrong types, unknown keys, unknown choice ids and out-of-range ints raise `FieldError` naming the key and the valid values. 5. `distance=30` and `distance="30 mm"` give identical features. 6. Python rebuild of the `sol01_*` golden extrudes matches their golden volumes. |
 | SCR-11 | Python parity regression: `amg-cli run <script.py> [-- args]` (embedded interpreter, `python` feature), `tests/scripts/` rebuilding the S04 golden designs and the owner's Fusion references (SOL-29) in Python, CI `golden` job | SCR-02, SCR-05, SOL-29 | P1 | Todo | 1. Every SOL-29 Rust parity script has a Python twin; both give the same `design.json` hash and volumes within 1e-12 relative. 2. `amg-cli run` exits 1 with the traceback on stderr for a raising script and 130 on Ctrl+C. 3. The CI `golden` job runs the scripts (skipping owner data when `AMG_TESTDATA_DIR` is unset) in < 3 min. 4. The 50-feature bench part built from Python recomputes after a first-sketch edit within the < 500 ms vision budget (same as SOL-29; script overhead excluded and reported). |
 | SCR-03 | Embedded interpreter + console: `runtime` (discovery, delay-load, `embed` FFI module, script thread, `RunSource`, output capture, async-exception cancel, completion), `host::{Mirror, MirrorQueue}` + undo groups (`History::begin_group`/`end_group`, journal records), `amg-ui::script` console panel (`PanelDef`, history, multi-line input, tab completion, Stop), "Script running" enablement | UI-01, UI-02, SCR-01, QUESTIONS #56 | P1 | Todo | 1. Kittest: typing `doc.params.add("w", "10 mm")` in the console adds the parameter and Ctrl+Z removes it in one step. 2. With no Python found, the app starts normally and the console shows the not-found message with the searched locations (test overrides discovery). 3. A script with an infinite pure-Python loop stops within 200 ms of Stop; the interpreter is still usable after. 4. Mirror property test: 200 random command scripts through a shadow `ScriptDoc` + `MirrorQueue` into a second `Document` leave both `design.json` byte-identical; a forced id mismatch gives `Diverged` and stops the run. 5. During a 2 s script the UI frame time stays < 16 ms (tracing spans) and document commands show "Script running". 6. A script of 300 `AddParam` commands finishes in < 300 ms in the app (no per-command frame wait). 7. Undo after a run that created 5 features removes all 5 in one step; a crash mid-run recovers the applied part (DOC-14 recovery test). |
 | SCR-13 | Script manager dialog (`amg-ui::script`): scripts and add-ins folders, list with run/stop/edit (opens the file in the system editor)/open folder, new-script template, recent runs with status and duration, Python path in prefs, `amalgam.debug.listen()` (debugpy if installed) | SCR-03 | P2 | Todo | 1. Kittest: a script dropped into the scripts folder appears without restart, runs from the dialog, and its failure shows the line number. 2. New-script template runs unchanged and prints the design name. 3. Re-running after editing a helper module in the script's folder uses the new code. 4. `debug.listen()` without debugpy raises a clear `ImportError` message; with debugpy, a VS Code attach hits a breakpoint (manual check, recorded in the log). |
@@ -1028,7 +1075,122 @@ All lane E. SCR-01..06 keep their original meaning; SCR-05 lost `study run` (now
   `SketchFeature::apply` makes a block O(n²) in its size (82.8 ms at 1 000 lines; a 10 000-line
   block would need a non-cloning batch API in lane B).
 
+### 2026-12-05 - SCR-02 (generated feature API; lane E)
+- **Landed:** `amg_script::features` (Interfaces above): `ArgValue` (with `None`),
+  `AddOptions`, `to_field_values`, `add_command`, `edit_command`, `raw_feature`,
+  `raw_command`, `defaults`, `attr_path`, `py_name` / `field_spec` (keyword keys),
+  `is_python_name`, `literal`, `canonical_unit`, `filter_names`, `field_errors`. Python:
+  `doc.features` (`Features`: `add(kind, *, name, at, **fields)`, `add_raw(kind, data, *,
+  name, at)`, `kinds()`, `schema(kind)`, `__getattr__` / `__dir__` namespaces),
+  `FeatureCreator` (`doc.features.solid.extrude(...)`, `kind`, `schema()`), `Feature.edit(**fields)`,
+  `Feature.values`, `Feature.edit_raw(data)`. Nothing in amg-script names a feature kind:
+  everything comes from `amg_features::dialog::registrations()` and `amg_doc::registry()`.
+- **Behaviour to know (SCR-06, SCR-11, SCR-15):**
+  - `add` = the dialog's OK: `defaults` (empty preselection, current evaluated state; the
+    design is recomputed first, GIL released) → arguments overlaid → `build` →
+    `dialog::new_feature_commands` (`NewComponent` + `AddFeature` for "new_component"), labelled
+    with the dialog title, at the marker of the root component (`at=` index, `name=`). Inline
+    expressions become model parameters `d<n>` through the command layer, as from the dialog.
+  - `edit` = the dialog's edit mode: `read` → overlay → `build(values, Some(old))`; an
+    `EditFeature` only if the feature changed, plus `SetParamExpr` for a bound expression field
+    whose text changed (the feature keeps its parameter), labelled "Edit <title>". When the
+    overlaid values equal `read`'s, nothing is built or applied (`edit()` and
+    `edit(**f.values)` are no-ops, no undo entry), as the dialog does nothing when values are
+    unchanged.
+  - `values` holds only schema keys (some `read`s return helper keys outside the schema, e.g.
+    `construct.axis`), by Python name; expressions as their text (a bound field reads as the
+    parameter's text), selections as `EntityRef` dicts, so `edit(**values)` round-trips.
+  - Numbers in expression fields are written as exact literals in the canonical unit (`mm`,
+    `rad`, `mm^3`, bare for dimensionless): `distance=30` and `"30 mm"` store the same
+    expression. A `Param` writes its name, so the field follows the parameter.
+  - Selections accept entities and selections (resolved in one selector call; stale handles
+    raise `StaleEntityError`), bodies, profiles, sketch entities, sketches (their profiles),
+    construction features, origin names, reference dicts, lists of these, or `None` (empty).
+    The filter (entity kinds) and `max` are checked at once; a missing pick (`min`) is
+    reported by `build`, as at the dialog's OK.
+  - Errors are `FieldError` with `.field` = the Python name; messages list the valid fields,
+    option ids, range, entity kinds or the accepted types. A kind without a dialog gives
+    `FieldError("kind")` pointing to `add_raw`; an unknown kind `NotFoundError`.
+- **Done-when evidence** (Windows 11; the machine is shared with the GEN-06 worker; module
+  built with `maturin develop --profile dev --features extension-module,occt,test-features`):
+  1. `tests/features.rs::dw1_every_registered_kind_is_creatable_through_add_or_add_raw`: 82
+     registered kinds, 47 through `add_command` (dialog) on a fixture design (two components,
+     a two-profile sketch, a two-body test mesh, two boxes, synthetic topo refs and origin
+     items), 35 through `raw_command` with one serde fixture each in
+     `tests/fixtures/raw_features.json`; every command applies. The test fails on a new kind
+     without a dialog or fixture and on a stale fixture. Python
+     `test_dw1_every_registered_kind_has_a_dialog_or_a_raw_fixture` checks the same coverage
+     against the module's `registered_kinds()`.
+  2. `dw2_add_with_defaults_equals_build_of_defaults_and_edit_changes_nothing`: for all 47
+     registrations, the applied `AddFeature`'s `FeatureBox` JSON equals `build(defaults)` (with
+     fixture picks for required selections; `NewComponent` dialogs included); `edit()` and
+     `edit(**values)` give no commands; feature JSON and undo count are unchanged. Python
+     `test_creator_equals_add_and_edit_round_trips`.
+  3. `dw3_every_field_key_is_a_non_keyword_python_identifier`: 520 fields; every Python name
+     is a non-keyword identifier, unique per kind, maps back to its key, and is not `name` /
+     `at`; attribute paths are identifiers, unique, never both creator and namespace, and do not
+     hide `add` / `add_raw` / `kinds` / `schema`. Four keys are Python keywords
+     (`solid.align.from`, `solid.hole.class`, `solid.replace_face.with`, `solid.thread.class`):
+     **Done-when 3 amended (coordinator decision 2026-12-05):** they are reached as `from_`,
+     `class_`, `with_` (PEP 8 trailing underscore) consistently in kwargs, `schema()`, `values`
+     and `FieldError`, because renaming lane A's keys would break their stored dialog state
+     and was out of this WP's lane. Python `test_dw3_...` checks it with `keyword.iskeyword`.
+  4. `dw4_bad_values_raise_field_errors_naming_the_key_and_valid_values`: 1 168 bad values
+     over every field of every dialog (wrong type per field kind, unknown option ids, unknown
+     keys, entity kinds a filter refuses, too many picks), plus a test registration with an
+     `Int { 1, 5 }` field (no production dialog has one) for out-of-range ints: each is a
+     `Field` error naming the Python name and listing the valid values. Python `test_dw4_...`
+     and `test_selection_kinds_are_checked`; a refused call leaves the undo count unchanged.
+  5. `dw5_distance_30_and_30_mm_give_identical_features`: `30`, `30.0`, `"30 mm"` and
+     `" 30 mm "` give equal feature JSON and model parameter `"30 mm"`; a generic pass over all
+     164 expression fields checks number == "<number> <canonical unit>". Python `test_dw5_...`
+     (three documents, equal `data` and parameters, volume 6000 mm³).
+  6. `occt::dw6_sol01_goldens_rebuilt_through_add_command` and Python `test_dw6_sol01_*`
+     (sketches + `doc.features.solid.extrude`): `new_body`, `join_box`, `cut_box`,
+     `intersect_box`, `cut_split_piece0/1` and `two_regions` volumes match
+     `tests/golden/solid/sol01_*.toml` within their `rel` (1e-9).
+- **Tests:** `cargo nextest run -p amg-script`: 53 passed (8 new in `tests/features.rs`, 5 unit
+  tests in `features`); `--features occt --test features`: 9 passed (DW6 included). pytest: 73
+  passed, 0 skipped (14 in `tests/py/test_features.py`). `cargo fmt -p amg-script --check`,
+  `cargo clippy --workspace --all-targets` and `cargo clippy -p amg-script --all-targets
+  --features python,occt` clean with `-D warnings`.
+- **Busy feedback:** no UI code. `add` recomputes through `py::blocking::run` (GIL released,
+  Ctrl+C polled) before reading the defaults; resolving entity handles goes through
+  `PyDocument::select` (same). Measured with the dev-profile module: `add` of an extrude
+  6-9 ms including the recompute of the previous feature (61 ms once, first OCCT use),
+  `edit` 0.09 ms, `values` 0.03 ms, `schema` 0.09 ms.
+- **Findings for lane A (S04), not changed here:** `solid.revolve`'s `build(read(f), Some(f))`
+  turns a parameter-bound taper (`{"Param": id}`) into `{"Inline": "0 deg"}` (`build_side`
+  always writes a zero taper). The dialog round trip is therefore not identity for revolve;
+  `edit_command` does not call `build` when nothing changed, so scripts are unaffected unless
+  they change a revolve field. The test keeps it as `KNOWN_ASYMMETRIC` so a fix shows up.
+  Filed as S04 WP SOL-32.
+- **Deviations:** `to_field_values` takes the `Design` and an optional `SelectView` (not a
+  required view); `add_command` / `edit_command` take `&Design` (+ `&Evaluated`) and return
+  `Vec<Command>` (the dialog may commit `NewComponent` + `AddFeature`; an edit may be
+  `EditFeature` + `SetParamExpr`, or nothing) instead of one command on a `&mut ScriptDoc`;
+  `ArgValue::None` added for clearing a selection; Python resolves handles to references
+  itself, so the core never needs a view from Python. `Done-when 3` amended as above.
+- **Leftovers:** `add` always uses the root component (no `context=` argument yet);
+  `values` of a kind without a dialog raises `FieldError("kind")` (use `data`); no `.pyi`
+  stubs (SCR-06); the raw fixtures reference the Rust fixture design's ids, so Python only
+  checks their coverage, not that they apply.
+
 ## Interface changes
+Landed with SCR-02 (2026-12-05), additive:
+- **This spec:** `amg_script::features` as in Interfaces (signatures differ from the planned
+  ones, see the SCR-02 log: `Option<&SelectView>`, `&Design`, `Vec<Command>`, `AddOptions`,
+  `ArgValue::None`, `raw_command`, `py_name`); Python `Document.features`, `Features`,
+  `FeatureCreator`, `Feature.{edit, values, edit_raw}`. Done-when 3 amended (keyword keys reached
+  as `<key>_`).
+- **Requests to S04 (lane A):** (1) no new `FieldKey` that is a Python keyword (the four that
+  exist, `from`, `class` ×2, `with`, stay and are reached as `<key>_`); SCR-02's test lists them
+  and fails on a fifth. (2) `solid.revolve`: `build(read(f), Some(f))` should keep a
+  parameter-bound taper (today it writes `0 deg`); SCR-02's test lists revolve as the only
+  dialog whose round trip is not identity. Tracked as lane A bug WP **SOL-32** (S04, Todo;
+  coordinator 2026-12-05).
+- No change to `amg-doc`, `amg-features`, `amg-core` or the `amg-ui` framework.
+
 Landed with SCR-10 (2026-12-05), additive:
 - **Layering (S00 / architecture; pending owner confirmation, QUESTIONS #109):** new edge
   `amg-script → amg-sketch` (architecture §Crates and §Layering, the `amg-testkit` layering

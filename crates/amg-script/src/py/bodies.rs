@@ -118,7 +118,7 @@ impl PyBodies {
 #[pyclass(module = "amalgam", name = "Body", frozen, eq, hash)]
 #[derive(Debug)]
 pub struct PyBody {
-    doc: Py<PyDocument>,
+    pub(crate) doc: Py<PyDocument>,
     pub(crate) id: BodyId,
 }
 
