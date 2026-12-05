@@ -32,24 +32,26 @@ impl PyTimeline {
     }
 }
 
+/// A feature id from a `Feature` or an int.
+pub(crate) fn feature_id(o: &Bound<'_, PyAny>) -> PyResult<FeatureId> {
+    if let Ok(f) = o.cast::<PyFeature>() {
+        Ok(f.get().id)
+    } else if o.cast::<PyInt>().is_ok() {
+        Ok(FeatureId(o.extract()?))
+    } else {
+        Err(PyTypeError::new_err(format!(
+            "expected a Feature or a feature id, got {}",
+            o.get_type().name()?
+        )))
+    }
+}
+
 /// Feature ids from `Feature` objects, ints, or a list of them.
 fn feature_ids(obj: &Bound<'_, PyAny>) -> PyResult<Vec<FeatureId>> {
-    let one = |o: &Bound<'_, PyAny>| -> PyResult<FeatureId> {
-        if let Ok(f) = o.cast::<PyFeature>() {
-            Ok(f.get().id)
-        } else if o.cast::<PyInt>().is_ok() {
-            Ok(FeatureId(o.extract()?))
-        } else {
-            Err(PyTypeError::new_err(format!(
-                "expected a Feature or a feature id, got {}",
-                o.get_type().name()?
-            )))
-        }
-    };
     if obj.cast::<PyFeature>().is_ok() || obj.cast::<PyInt>().is_ok() {
-        return Ok(vec![one(obj)?]);
+        return Ok(vec![feature_id(obj)?]);
     }
-    obj.try_iter()?.map(|o| one(&o?)).collect()
+    obj.try_iter()?.map(|o| feature_id(&o?)).collect()
 }
 
 #[pymethods]
@@ -315,6 +317,46 @@ impl PyFeature {
         let value = self.with(py, |n, _| serde_json::to_value(&n.feature))?;
         let value = value.map_err(|e| AmalgamError::new_err(e.to_string()))?;
         to_py(py, &value)
+    }
+
+    /// The references this feature resolved in the last recompute, in call order (naming
+    /// note §7): `[{"ref": EntityRef, "ok": bool, "error": str | None, "resolved": [{"body":
+    /// (feature, slot), "kind", "index", "quality": "exact" | "disambiguated" | "widened" |
+    /// "fingerprint_only", "warning": str | None}], "current": [EntityRef]}]`. `current` is what
+    /// `Document.accept_matches` would store. Recomputes first if the design changed.
+    #[getter]
+    fn resolutions<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        self.with(py, |_, _| ())?;
+        let id = self.id;
+        let records = {
+            let mut doc = self.doc.bind(py).borrow_mut();
+            let doc = &mut doc.doc;
+            super::blocking::run(py, move |c| crate::ops::resolutions(doc, id, c))?
+        };
+        super::select::resolutions(py, &records)
+    }
+
+    /// The faces this feature created (optionally with one role tag such as `"Blend"`,
+    /// `"Lateral"`, `"EndCap"`), in every body, as a `Selection`.
+    #[pyo3(signature = (role = None))]
+    fn faces(&self, py: Python<'_>, role: Option<String>) -> PyResult<super::select::PySelection> {
+        super::select::created_by(py, &self.doc, self.id, role, amg_doc::TopoKind::Face)
+    }
+
+    /// The edges between faces this feature created (see `faces`).
+    #[pyo3(signature = (role = None))]
+    fn edges(&self, py: Python<'_>, role: Option<String>) -> PyResult<super::select::PySelection> {
+        super::select::created_by(py, &self.doc, self.id, role, amg_doc::TopoKind::Edge)
+    }
+
+    /// The vertices between faces this feature created (see `faces`).
+    #[pyo3(signature = (role = None))]
+    fn vertices(
+        &self,
+        py: Python<'_>,
+        role: Option<String>,
+    ) -> PyResult<super::select::PySelection> {
+        super::select::created_by(py, &self.doc, self.id, role, amg_doc::TopoKind::Vertex)
     }
 
     /// The model parameters of this feature's expression fields.

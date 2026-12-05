@@ -17,6 +17,7 @@ mod convert;
 mod doc;
 mod errors;
 mod params;
+mod select;
 mod timeline;
 
 use pyo3::prelude::*;
@@ -44,8 +45,15 @@ pub fn init_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<timeline::PyFeature>()?;
     m.add_class::<bodies::PyBodies>()?;
     m.add_class::<bodies::PyBody>()?;
+    m.add_class::<select::PySelection>()?;
+    m.add_class::<select::PyEntity>()?;
+    m.add_class::<select::PyFace>()?;
+    m.add_class::<select::PyEdge>()?;
+    m.add_class::<select::PyVertex>()?;
+    m.add_class::<select::PyFaceGroup>()?;
     m.add_function(wrap_pyfunction!(registered_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(units, m)?)?;
+    m.add_function(wrap_pyfunction!(select::measure, m)?)?;
     Ok(())
 }
 

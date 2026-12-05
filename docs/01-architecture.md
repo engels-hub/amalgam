@@ -45,6 +45,11 @@ crates, so the headless `amg-cli` never links egui. The layering test allow-list
 2026-11-28 pending owner confirmation):** the headless facade `amg_script::ops` takes `amg-io`
 formats and import/export options and measures `amg-mesh` bodies.
 
+**`amg-script → amg-brep` (S18 SCR-09, QUESTIONS #108; applied 2026-12-05 pending owner
+confirmation):** the selectors of `amg_script::select` read surfaces, curves, topology and
+`sub_geom` fingerprints through the `BrepKernel` trait and the plain `geom` types; no OCCT type
+reaches `amg-script`.
+
 ## Crates and ownership
 
 | Crate | Purpose | May depend on (besides core/jobs) | Spec |
@@ -68,7 +73,7 @@ formats and import/export options and measures `amg-mesh` bodies.
 | `amg-features` | every timeline feature (`Extrude`, `Fillet`, `MeshRemesh`, `Lattice`, …) implementing `Feature` | doc + domains | S04/S05/S06 + domain specs |
 | `amg-render` | wgpu renderer, scene graph mirror, picking, analysis shaders, result plots | core, jobs (no doc dependency: fed via `RenderScene`) | S10 |
 | `amg-ui` | egui app shell, command system, tools, dialogs, browser tree, timeline UI. Framework owned by S11; workspace modules (`inspect`, `mesh`, `form`, `implicit`, `sim`, `generative`, `am`, `io`, `materials`, `script`) owned by their domain specs | everything above | S11 + domain specs |
-| `amg-script` | Python API (pyo3), headless batch; also used by `amg-ui::script` (console, script manager, add-in commands) | doc, features, io, mesh | S18 |
+| `amg-script` | Python API (pyo3), headless batch; also used by `amg-ui::script` (console, script manager, add-in commands) | doc, features, io, mesh, brep | S18 |
 | `amg-cli` / `amg-app` | binaries | — | S00 |
 
 ## Core data model (summary — full detail in S01)

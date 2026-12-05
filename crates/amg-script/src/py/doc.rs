@@ -20,8 +20,10 @@ use super::convert::{report, to_json, to_py};
 use super::errors::{AmalgamError, FeatureFailed, ScriptResultExt, field};
 use super::params::PyParams;
 use super::timeline::PyTimeline;
+use crate::ScriptError;
 use crate::host::ScriptDoc;
 use crate::ops::{self, BodyFilter, BodyProps, ExportRequest};
+use crate::select::{SelectCache, SelectView};
 
 /// A design: its parameters, timeline and bodies, with undo history.
 ///
@@ -36,6 +38,8 @@ pub struct PyDocument {
     /// Body properties of the current revision, by body.
     props: HashMap<BodyId, BodyProps>,
     props_revision: Revision,
+    /// Selector geometry of one revision (SCR-09).
+    select: super::select::Cache,
 }
 
 impl PyDocument {
@@ -45,6 +49,7 @@ impl PyDocument {
             doc,
             props: HashMap::new(),
             props_revision,
+            select: None,
         }
     }
 
@@ -81,6 +86,37 @@ impl PyDocument {
     pub(crate) fn evaluated(&mut self, py: Python<'_>) -> PyResult<Arc<Evaluated>> {
         let doc = &mut self.doc;
         run(py, |c| doc.evaluated(c))
+    }
+
+    /// Runs selector work `f` on a view of the current revision (recomputing first, GIL
+    /// released, Ctrl+C polled), with the geometry cache of that revision. `held` are the
+    /// revisions of the handles `f` uses: any other than the current one raises
+    /// `StaleEntityError` before anything is computed.
+    pub(crate) fn select<R, F>(&mut self, py: Python<'_>, held: &[Revision], f: F) -> PyResult<R>
+    where
+        R: Send,
+        F: FnOnce(&SelectView<'_>) -> Result<R, ScriptError> + Send,
+    {
+        let now = self.revision();
+        if let Some(&old) = held.iter().find(|r| **r != now) {
+            return Err(super::errors::to_pyerr(
+                py,
+                &ScriptError::StaleEntity { held: old, now },
+            ));
+        }
+        let eval = self.evaluated(py)?;
+        let cache = match &self.select {
+            Some((r, c)) if *r == now => Arc::clone(c),
+            _ => {
+                let c = Arc::new(SelectCache::new());
+                self.select = Some((now, Arc::clone(&c)));
+                c
+            }
+        };
+        run(py, move |_| {
+            let v = SelectView::with_cache(&eval, amg_doc::naming::default_kernel(), now, cache);
+            f(&v)
+        })
     }
 
     /// Properties of one body at the current revision (cached per revision).
@@ -487,6 +523,16 @@ impl PyDocument {
         let doc = &mut self.doc;
         let rep = run(py, |c| ops::properties(doc, &filter, c))?;
         report(py, &rep)
+    }
+
+    /// Accept match (naming note §7) for every reference of `feature` (a `Feature` or its id)
+    /// that resolved with a warning: one undoable edit re-anchors them to the entities they
+    /// resolved to, keeping their selection keys. Returns how many were re-anchored (0: no
+    /// edit). Errors and ambiguous references are left alone (they need a re-pick).
+    fn accept_matches(&mut self, py: Python<'_>, feature: &Bound<'_, PyAny>) -> PyResult<usize> {
+        let id = super::timeline::feature_id(feature)?;
+        let doc = &mut self.doc;
+        run(py, move |c| ops::accept_matches(doc, id, c))
     }
 
     fn __repr__(&self) -> String {

@@ -543,6 +543,7 @@ dependencies = [
 name = "amg-script"
 version = "0.1.0"
 dependencies = [
+ "amg-brep",
  "amg-core",
  "amg-doc",
  "amg-features",
@@ -550,7 +551,9 @@ dependencies = [
  "amg-jobs",
  "amg-mesh",
  "amg-testkit",
+ "criterion 0.8.2",
  "pyo3",
+ "rayon",
  "serde",
  "serde_json",
  "tempfile",
