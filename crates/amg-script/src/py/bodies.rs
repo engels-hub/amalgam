@@ -3,14 +3,14 @@
 use amg_doc::{BodyGeom, BodyId, BodyProps as DocBodyProps, Command};
 use pyo3::exceptions::{PyIndexError, PyKeyError};
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PyString};
+use pyo3::types::{PyDict, PyList, PyString};
 
 use amg_doc::TopoKind;
 
 use super::convert::report;
 use super::doc::PyDocument;
 use super::errors::not_found;
-use super::select::{PySelection, entities_of};
+use super::select::{PySelection, entities_of, section_stats};
 use super::timeline::PyFeature;
 use crate::ops::BodyProps;
 
@@ -290,6 +290,28 @@ impl PyBody {
     /// Every property as one dict (the row of `Document.properties()`).
     fn properties<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         report(py, &self.props(py)?)
+    }
+
+    /// The section of the body on a plane (S05 section caps, world space at the body's first
+    /// placement): a dict `{"area": mm², "perimeter": mm, "loops": closed loops (outer
+    /// boundaries and holes), "open_loops": open curves of a body that is not closed,
+    /// "origin": (x, y, z), "normal": (x, y, z)}`.
+    ///
+    /// `plane` is a planar `Face` or `FaceGroup` (of any body of the document; `offset` mm
+    /// along its outward normal, so `offset=-5` on a top face cuts 5 mm below it), `"xy"`,
+    /// `"yz"` or `"xz"` (world planes through the origin, normals +z, +x, -y), or
+    /// `(point, normal)`. A face that is not planar, an edge or a vertex raises `FieldError`; a
+    /// face from an older revision `StaleEntityError`. Solids are cut on their tessellation
+    /// (exact for planar sections, within 0.01 mm on curved boundaries), computed once per
+    /// revision.
+    #[pyo3(signature = (plane, offset = 0.0))]
+    fn section_stats<'py>(
+        &self,
+        py: Python<'py>,
+        plane: &Bound<'py, PyAny>,
+        offset: f64,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        section_stats(py, &self.doc, self.id, plane, offset)
     }
 
     fn __repr__(&self, py: Python<'_>) -> String {

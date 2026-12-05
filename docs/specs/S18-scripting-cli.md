@@ -220,6 +220,27 @@ pub fn properties(doc: &mut ScriptDoc, bodies: &BodyFilter, cancel: &amg_jobs::C
 pub fn measure(doc: &mut ScriptDoc, a: &select::Handle, b: Option<&select::Handle>,
                cancel: &amg_jobs::CancelToken) -> Result<amg_features::inspect::MeasureReport, ScriptError>;
 
+/// SCR-17 (landed 2026-12-05): section statistics of a body on one plane (S05 `section_mesh`).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum SectionPlane {
+    /// A planar face / plane-fitted face group, moved `offset` mm along its outward normal,
+    /// placed at the first placement of its body.
+    Face { face: select::Handle, offset: f64 },
+    /// World point + normal (any non-zero length).
+    Point { origin: amg_core::Point3, normal: amg_core::Vec3 },
+}
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct SectionStatsReport { pub schema: u32, pub body: amg_doc::BodyId, pub origin: [f64; 3],
+                                pub normal: [f64; 3], pub area_mm2: f64, pub perimeter_mm: f64,
+                                pub loops: u32, pub open_loops: u32 }
+/// The world plane; `Field` (field `plane`) for an edge, a vertex, a non-planar face or a zero normal.
+pub fn section_plane(view: &select::SelectView<'_>, plane: &SectionPlane) -> Result<amg_core::Plane, ScriptError>;
+/// On a view: solids are tessellated once per revision (`SelectCache::tessellation`).
+pub fn section_stats_in(view: &select::SelectView<'_>, body: amg_doc::BodyId, plane: &SectionPlane,
+                        ctx: &amg_jobs::JobCtx) -> Result<SectionStatsReport, ScriptError>;
+pub fn section_stats(doc: &mut ScriptDoc, body: amg_doc::BodyId, plane: &SectionPlane,
+                     cancel: &amg_jobs::CancelToken) -> Result<SectionStatsReport, ScriptError>;
+
 // ===== amg_script::select — selectors (SCR-09, landed 2026-12-05) =========================
 pub mod select {
     use amg_core::{Point3, Vec3};
@@ -246,7 +267,10 @@ pub mod select {
     pub enum Order { Largest, Smallest, Nearest(Point3), Axis(usize /* 0..3 */), Size }
     /// Selector geometry of one revision (class/axis/radius, `sub_geom` fingerprints, face groups).
     #[derive(Default)] pub struct SelectCache { /* Mutex<HashMap<BodyId, Arc<BodyGeo>>> */ }
-    impl SelectCache { pub fn new() -> SelectCache; }
+    impl SelectCache { pub fn new() -> SelectCache;
+        /// SCR-17: the section tessellation of a solid, made by `make` once per revision.
+        pub fn tessellation(&self, id: BodyId, make: impl FnOnce() -> Result<amg_mesh::MeshBody, super::ScriptError>)
+            -> Result<amg_mesh::MeshBody, super::ScriptError>; }
     /// Evaluated state + kernel at one revision.
     pub struct SelectView<'a> { /* &'a Evaluated, &'a dyn amg_brep::BrepKernel, Arc<SelectCache> */ }
     impl<'a> SelectView<'a> {
@@ -530,6 +554,10 @@ class Body:     # (feature, slot) handle, valid while the body exists
 class Transaction: label: str                          # __enter__ returns the Document
 # SCR-09 (selectors, note §6): handles belong to one revision; afterwards StaleEntityError.
 class Body:     # + faces(), edges(), vertices() (solids), face_groups() (meshes) -> Selection
+    # SCR-17: plane = planar Face/FaceGroup (offset along its outward normal), "xy" | "yz" | "xz"
+    # (world, normals +z, +x, -y; offset along them) or (point, normal); world space, first placement
+    def section_stats(self, plane, offset=0.0) -> dict  # {"area", "perimeter", "loops",
+                                                        #  "open_loops", "origin", "normal"}
 class Feature:  # + resolutions: list[dict]  ({"ref", "ok", "error", "resolved": [{"body", "kind",
                 #   "index", "quality", "warning"}], "current"}); faces/edges/vertices(role=None)
 class Document: # + accept_matches(feature) -> int   (one undoable edit; 0: nothing warned)
@@ -633,7 +661,7 @@ All lane E. SCR-01..06 keep their original meaning; SCR-05 lost `study run` (now
 | SCR-12 | Studies from script and CLI: `doc.studies`, `study.run()` (job with progress), results summary; `amg-cli study run` | FEM-01, SCR-07, SCR-01 | P2 | Blocked (S13 not refined; the study API is not defined yet) | Refine when S13 is `Refined`: running the S13 cantilever study from Python and from the CLI gives the same max displacement as the in-app run (1e-9 relative). |
 | SCR-15 | "Copy as script": turn undo entries (`UndoEntry::commands`) of the current session into a Python script using the generated API (dialog kinds) and `apply` (other commands) | SCR-02 | P3 | Todo | Replaying the generated script on the starting design gives a byte-identical `design.json` for the SOL-29 bench part built interactively in a kittest. |
 | SCR-16 | Python-defined dialogs for add-in commands (Fusion `CommandInputs`): runtime-built schema rendered by UI-05 | SCR-04, UI-05 | P3 | Todo | Needs the S11 change in Interface changes (owned schema). An add-in dialog with an expression field, a face selection and a choice runs `on_execute` with typed values and a live preview. |
-| SCR-17 | `section_stats(body, plane)` (open question 1, split from SCR-09): `ops::section_stats` over S05 `section_mesh` for a body and a planar `select::Handle` (or a plane given by point + normal), Python `Body.section_stats(plane)`; area, perimeter, loop count per section | SCR-09 | P2 | Todo | 1. A 40 × 30 × 10 box cut by its mid plane parallel to the top face: area 1 200 mm², perimeter 140 mm, 1 loop (tolerance 1e-6 relative). 2. A handle of a non-planar face is a `Field` error. 3. A stale handle raises `StaleEntityError`. |
+| SCR-17 | `section_stats(body, plane)` (open question 1, split from SCR-09): `ops::section_stats` over S05 `section_mesh` for a body and a planar `select::Handle` (or a plane given by point + normal), Python `Body.section_stats(plane)`; area, perimeter, loop count per section | SCR-09 | P2 | Review | 1. A 40 × 30 × 10 box cut by its mid plane parallel to the top face: area 1 200 mm², perimeter 140 mm, 1 loop (tolerance 1e-6 relative). 2. A handle of a non-planar face is a `Field` error. 3. A stale handle raises `StaleEntityError`. |
 | SCR-18 | Warm the selector geometry cache in the background after a recompute (split from SCR-09): when a script document recomputes, an `amg-jobs` background job fills the revision's `SelectCache` (`sub_geom_all` of the bodies scripts touched), cancelled by the next edit; selectors wait on it rather than repeat it | SCR-09 | P3 | Todo | 1. On the SCR-09 10 k-face plate, `faces().largest()` issued after the warm-up finished takes < 20 ms (criterion, cold `SelectCache` replaced by the warmed one). 2. An edit during warm-up cancels it within 50 ms; no stale cache is ever used (revision check). 3. A selector issued during warm-up returns the same result as without warm-up. |
 
 ## Testing
@@ -671,7 +699,8 @@ All lane E. SCR-01..06 keep their original meaning; SCR-05 lost `study run` (now
    `am.measure(a, b)` / `body.physical_properties()` (SCR-01, SCR-09), `amg-cli props` (SCR-05).
    `section_stats` wraps S05 `section_mesh` and lands with SCR-09 (it needs a plane handle).
    **2026-12-05 (SCR-09):** `ops::measure` and `amalgam.measure(a, b)` landed; `section_stats`
-   moved to SCR-17.
+   moved to SCR-17. **2026-12-05 (SCR-17):** `ops::section_stats` and `Body.section_stats(plane)`
+   landed.
 2. (from S11, 2026-10-20) SCR-03 and SCR-04 use `UiRegistry::register_dynamic` (`script.*` ids)
    and `PanelDef`. **Resolved 2026-11-08:** adopted as is. Ids are `script.<addin>.<cmd>`; the
    `&'static str` in `CmdId` is met by leaking each distinct id once (note §9). The console is a
@@ -1266,7 +1295,62 @@ All lane E. SCR-01..06 keep their original meaning; SCR-05 lost `study run` (now
   (discovery, `AMG_PYTHON_HOME`). Owner design twins when the files arrive. CI changes are
   untested until the next push.
 
+### 2026-12-05 - SCR-17 (`section_stats(body, plane)`; lane E)
+- **Landed:** `amg_script::ops::{SectionPlane, SectionStatsReport, section_plane,
+  section_stats, section_stats_in}` (`src/ops/section.rs`, Interfaces above) over S05
+  `inspect::section::section_mesh` (one plane, `CapOpts::default()`), solids through
+  `tessellate_solid` (INS-11, `section_quality`); `SelectCache::tessellation` (the solid's
+  section tessellation, once per revision). Python `Body.section_stats(plane, offset=0.0)` →
+  `{"area", "perimeter", "loops", "open_loops", "origin", "normal"}`; `plane` is a planar
+  `Face` / `FaceGroup`, `"xy"` / `"yz"` / `"xz"` or `(point, normal)` (normal as `"+z"` or a
+  tuple). `PyDocument::select_with` (selector work that gets the call's `CancelToken`).
+- **Behaviour to know:**
+  - The face's plane is its fingerprint's (`GeomClass::Plane`, area centroid, oriented outward
+    normal) in its body's frame, moved to world by that body's first placement; the sectioned
+    body is placed at its own first placement (as `ops::measure`). `offset` moves the plane
+    along the outward normal: `offset=-5` on the top face of a 10 mm box is its mid plane.
+    A face of another body of the same document is a valid plane.
+  - A cylinder (or any non-plane class), an edge or a vertex is `ScriptError::Field` on
+    `plane` ("... is not planar (cylinder)" / "an edge is not a plane"); a zero or non-finite
+    normal too; a non-finite offset is `Field` on `offset`. A stale handle is `StaleEntity`
+    before anything is computed (Python: `StaleEntityError`); an unknown body `NotFound`.
+  - A plane that misses the body gives zeros (no error). `loops` counts closed loops (outer
+    boundaries and holes); `open_loops` the open curves of shells / broken meshes (never in
+    the area or perimeter).
+  - Solids are cut on their tessellation: planar sections of planar faces are exact up to
+    rounding (the box's mid plane gives exactly 1 200 and 140); curved boundaries are polygons
+    within the export deflection (≤ 0.01 mm): the Ø5 hole's section leaves 0.026 mm² more area
+    than 1 200 − π·2.5² and a perimeter 0.005 mm shorter than 140 + 5π.
+  - Cost (busy feedback): the work runs off the caller's thread (Python: GIL released, Ctrl+C
+    polled, on the document's job system). Measured from Python (`--profile dev` module): box
+    with a hole, first call 3.1 ms (tessellation included), later planes 0.85 ms median (the
+    revision's tessellation reused). No UI operation was added.
+- **Done-when evidence:** see `tests/section.rs` and `tests/py/test_section.py`:
+  1. `dw1_box_cut_by_its_mid_plane` (Rust, OCCT): 40 × 30 × 10 extruded box, plane = top face
+     handle with `offset -5`, and the same plane as point + normal in both senses: area
+     1 200 mm², perimeter 140 mm, 1 loop, 0 open, within 1e-6 relative (side plane 400 / 100
+     too); `mesh_box_cut_by_a_face_group_plane` the same on a mesh box through a face group
+     handle (runs without OCCT). Python `test_dw1_mid_plane_of_a_box` (`solid.box`, top face
+     `offset=-5`, `((0,0,5), "+z")`, `"xy", offset=5`, bottom face `offset=-5`).
+  2. `dw2_a_non_planar_handle_is_a_field_error`: the hole's cylinder face, an edge and a vertex
+     give `Field { field: "plane" }`; Python `test_dw2_...` (`FieldError`, also for a bad name,
+     a zero normal and a wrong type) and a face from another document.
+  3. `dw3_a_stale_handle_raises_stale_entity` (after an edit and after an undo; a new
+     selection sees the edit: the 20 mm box cut 15 mm under its top is still 1 200 mm²);
+     Python `test_dw3_...` raises `StaleEntityError`.
+  - Hole case: `box_with_a_hole_has_two_loops` / `test_a_box_with_a_hole_has_two_loops`:
+    2 loops, area 1 200 − π·2.5² and perimeter 140 + 5π within the deflection, the second
+    plane reuses the cached tessellation (checked), across the hole axis 2 loops ≈ 350 mm².
+- **Leftovers:** the plane of a construction plane feature (no handle for it yet), several
+  planes per call and the cap triangles/outlines in Python (SCR-14 numpy), an `amg-cli` verb.
+
 ## Interface changes
+Landed with SCR-17 (2026-12-05), additive:
+- **This spec:** `ops::{SectionPlane, SectionStatsReport, section_plane, section_stats,
+  section_stats_in}`, `select::SelectCache::tessellation`; Python `Body.section_stats`.
+- No change to `amg-doc`, `amg-features`, `amg-mesh`, `amg-core` or the `amg-ui` framework (uses
+  the existing S05 `section_mesh` / `tessellate_solid`).
+
 Landed with SCR-11 (2026-12-05), additive:
 - **This spec:** `amg_script::py::{install_embedded, PACKAGE_INIT}` (Interfaces above); amg-cli
   subcommand `run` and cargo feature `python` (`dep:pyo3`, `amg-script/python`; `occt` now also

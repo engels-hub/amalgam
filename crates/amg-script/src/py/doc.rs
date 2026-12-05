@@ -10,6 +10,7 @@ use amg_doc::{
 };
 use amg_features::io::ExportRefinement;
 use amg_io::Format;
+use amg_jobs::CancelToken;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyString, PyTuple, PyType};
@@ -97,6 +98,21 @@ impl PyDocument {
         R: Send,
         F: FnOnce(&SelectView<'_>) -> Result<R, ScriptError> + Send,
     {
+        self.select_with(py, held, move |v, _| f(v))
+    }
+
+    /// [`select`](Self::select) for work that polls the call's [`CancelToken`] (Ctrl+C) and
+    /// may run on the document's job system ([`ScriptDoc::jobs`]).
+    pub(crate) fn select_with<R, F>(
+        &mut self,
+        py: Python<'_>,
+        held: &[Revision],
+        f: F,
+    ) -> PyResult<R>
+    where
+        R: Send,
+        F: FnOnce(&SelectView<'_>, &CancelToken) -> Result<R, ScriptError> + Send,
+    {
         let now = self.revision();
         if let Some(&old) = held.iter().find(|r| **r != now) {
             return Err(super::errors::to_pyerr(
@@ -113,9 +129,9 @@ impl PyDocument {
                 c
             }
         };
-        run(py, move |_| {
+        run(py, move |c| {
             let v = SelectView::with_cache(&eval, amg_doc::naming::default_kernel(), now, cache);
-            f(&v)
+            f(&v, c)
         })
     }
 

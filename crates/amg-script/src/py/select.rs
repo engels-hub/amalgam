@@ -902,5 +902,88 @@ pub(crate) fn resolutions<'py>(
     Ok(out)
 }
 
+/// `Body.section_stats(plane, offset=0.0)` (SCR-17): the section of body `id` of `doc` on
+/// `plane`, a planar `Face` / `FaceGroup` (moved `offset` mm along its outward normal),
+/// `"xy"`, `"yz"` or `"xz"` (world planes through the origin with normals +z, +x and −y, moved
+/// `offset` mm along them), or `(point, normal)` (normal a direction such as `"+z"` or
+/// `(x, y, z)`; moved `offset` mm along the unit normal).
+pub(crate) fn section_stats<'py>(
+    py: Python<'py>,
+    doc: &Py<PyDocument>,
+    id: BodyId,
+    plane: &Bound<'py, PyAny>,
+    offset: f64,
+) -> PyResult<Bound<'py, PyDict>> {
+    use crate::ops::{SectionPlane, section_stats_in};
+    use amg_jobs::{JobCtx, Priority};
+
+    if !offset.is_finite() {
+        return Err(field(py, "offset", "not finite"));
+    }
+    let (plane, held) = if let Ok(e) = plane.cast::<PyEntity>() {
+        let e = e.get();
+        if !e.doc.is(doc) {
+            return Err(field(
+                py,
+                "plane",
+                "the face is from another document than the body",
+            ));
+        }
+        (SectionPlane::Face { face: e.h, offset }, vec![e.h.revision])
+    } else {
+        let (origin, normal) = if let Ok(name) = plane.cast::<PyString>() {
+            let p = match name.to_str()?.trim().to_ascii_lowercase().as_str() {
+                "xy" => amg_core::Plane::XY,
+                "yz" => amg_core::Plane::YZ,
+                "xz" => amg_core::Plane::XZ,
+                other => {
+                    return Err(field(
+                        py,
+                        "plane",
+                        format!(
+                            "`{other}` is not a plane (\"xy\", \"yz\", \"xz\", a planar face or (point, normal))"
+                        ),
+                    ));
+                }
+            };
+            (p.origin, p.normal.get())
+        } else {
+            let (p, n): (Bound<'py, PyAny>, Bound<'py, PyAny>) = plane.extract().map_err(|_| {
+                field(
+                    py,
+                    "plane",
+                    "expected a planar Face or FaceGroup, \"xy\", \"yz\", \"xz\" or (point, normal)",
+                )
+            })?;
+            (parse_point(py, &p)?, parse_dir(py, "plane", &n)?)
+        };
+        let shift = normal.try_normalize().unwrap_or(Vec3::ZERO) * offset;
+        (
+            SectionPlane::Point {
+                origin: origin + shift,
+                normal,
+            },
+            Vec::new(),
+        )
+    };
+    let jobs = Arc::clone(doc.bind(py).borrow().doc.jobs());
+    let r = doc
+        .bind(py)
+        .borrow_mut()
+        .select_with(py, &held, move |v, c| {
+            jobs.install(Priority::Interactive, || {
+                section_stats_in(v, id, &plane, &JobCtx::with_token(c.clone()))
+            })
+        })?;
+    let d = PyDict::new(py);
+    d.set_item("area", r.area_mm2)?;
+    d.set_item("perimeter", r.perimeter_mm)?;
+    d.set_item("loops", r.loops)?;
+    d.set_item("open_loops", r.open_loops)?;
+    d.set_item("origin", (r.origin[0], r.origin[1], r.origin[2]))?;
+    d.set_item("normal", (r.normal[0], r.normal[1], r.normal[2]))?;
+    Ok(d)
+}
+
 /// A cache of selector geometry per document revision, kept by [`PyDocument`].
 pub(crate) type Cache = Option<(Revision, Arc<select::SelectCache>)>;

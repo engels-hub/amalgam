@@ -182,6 +182,8 @@ struct BodyGeo {
     boxes: [OnceLock<Arc<Vec<Aabb3>>>; 3],
     /// Mesh face groups: `(group id, fingerprint)` in id order.
     groups: OnceLock<Arc<Vec<(u32, GeomFingerprint)>>>,
+    /// The section tessellation of a solid (SCR-17 `ops::section_stats`), body frame.
+    tess: Mutex<Option<amg_mesh::MeshBody>>,
 }
 
 /// Geometry computed by selectors at one revision, reusable by later views of the same
@@ -201,6 +203,28 @@ impl SelectCache {
     /// An empty cache.
     pub fn new() -> SelectCache {
         SelectCache::default()
+    }
+
+    /// The section tessellation of solid `id` at this revision, computed by `make` on first
+    /// use (SCR-17 `ops::section_stats`: a script cutting one body by many planes tessellates
+    /// it once). Concurrent first calls for one body wait for one computation; a failed
+    /// `make` is not cached.
+    ///
+    /// # Errors
+    /// What `make` returns.
+    pub fn tessellation(
+        &self,
+        id: BodyId,
+        make: impl FnOnce() -> Result<amg_mesh::MeshBody, ScriptError>,
+    ) -> Result<amg_mesh::MeshBody, ScriptError> {
+        let geo = self.body(id);
+        let mut slot = geo.tess.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(m) = &*slot {
+            return Ok(m.clone());
+        }
+        let m = make()?;
+        *slot = Some(m.clone());
+        Ok(m)
     }
 
     fn body(&self, id: BodyId) -> Arc<BodyGeo> {

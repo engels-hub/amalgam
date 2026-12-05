@@ -1,6 +1,6 @@
 //! Headless facade shared by the CLI and Python: recompute reports, export, convert and
 //! physical properties, and a feature's reference resolutions with the scripted Accept match
-//! (SCR-09). Every report serializes to JSON with a `schema` field
+//! (SCR-09), and section statistics on a plane (SCR-17). Every report serializes to JSON with a `schema` field
 //! ([`REPORT_SCHEMA`]); the shapes are pinned by `tests/schema/*.json`.
 
 mod export;
@@ -8,6 +8,7 @@ mod measure;
 mod naming;
 mod props;
 mod recompute;
+mod section;
 
 use std::path::Path;
 
@@ -23,6 +24,9 @@ pub use measure::measure;
 pub use naming::{accept_matches, resolutions};
 pub use props::{BodyProps, PropsReport, properties};
 pub use recompute::{FeatureHealthRow, RecomputeReport, recompute};
+pub use section::{
+    SectionPlane, SectionStatsReport, section_plane, section_stats, section_stats_in,
+};
 
 /// Version of the JSON report shapes. Bumped when a field changes meaning or disappears.
 pub const REPORT_SCHEMA: u32 = 1;
