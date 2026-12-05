@@ -8,6 +8,8 @@
 //!   golden in `tests/convert.rs`, at the budget size).
 //! - `topopt/convert-1m-sdf`: the `outcome_sdf` part alone (resample, redistance, smooth,
 //!   grid, graph).
+//! - `topopt/convert-1m-additive` (GEN-21): the same outcome converted as from an additive study
+//!   (+Z, 45°): support carve, redistance, overhang-aware decimation. Same < 20 s budget.
 
 #![allow(
     clippy::expect_used,
@@ -23,9 +25,9 @@ use std::time::Instant;
 use amg_core::{Point3, Vec3};
 use amg_jobs::JobCtx;
 use amg_mesh::IndexedMesh;
-use amg_topopt::convert::{ConvertOpts, outcome_mesh, outcome_sdf};
+use amg_topopt::convert::{ConvertOpts, outcome_mesh, outcome_sdf, outcome_sdf_with_report};
 use amg_topopt::grid::{Cell, GridFrame, SpaceBody};
-use amg_topopt::opt::{Outcome, OutcomeMetrics, OutcomeStatus};
+use amg_topopt::opt::{Manufacturing, Outcome, OutcomeMetrics, OutcomeStatus};
 use criterion::{Criterion, criterion_group, criterion_main};
 
 fn ctx() -> JobCtx {
@@ -219,6 +221,29 @@ fn bench(c: &mut Criterion) {
     });
     grp.bench_function("convert-1m-sdf", |b| {
         b.iter(|| outcome_sdf(black_box(&o), &p, &ob, &opts, &ctx()).expect("sdf"))
+    });
+    // GEN-21: the same outcome as from an additive study (+Z, 45°): support carve and
+    // overhang-aware decimation. The truss is not designed for +Z (round members across the
+    // build direction), so the carve would remove ≈ 41 % and is undone: the worst case (carve,
+    // redistance and the plain field's overhangs limiting the decimation).
+    let add = ConvertOpts::default().for_method(&Manufacturing::additive_default());
+    let t0 = Instant::now();
+    let (g, carve) = outcome_sdf_with_report(&o, &p, &ob, &add, &ctx()).expect("sdf");
+    let t_sdf = t0.elapsed().as_secs_f64();
+    let (m, rep) = outcome_mesh(&g, &p, &add, None, &ctx()).expect("mesh");
+    eprintln!(
+        "convert-1m-additive: sdf {t_sdf:.2} s, total {:.2} s (decimation {:.2} s), {} \
+         triangles, {} self-intersections; carve {carve:?}",
+        t0.elapsed().as_secs_f64(),
+        rep.decimation_seconds,
+        m.tris.len(),
+        rep.self_intersections
+    );
+    grp.bench_function("convert-1m-additive", |b| {
+        b.iter(|| {
+            let g = outcome_sdf(black_box(&o), &p, &ob, &add, &ctx()).expect("sdf");
+            outcome_mesh(&g, &p, &add, None, &ctx()).expect("mesh")
+        })
     });
     grp.finish();
 }

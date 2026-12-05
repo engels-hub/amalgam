@@ -20,8 +20,18 @@
 //! α-steep undersides (and 2-cell notches the plus stencil allows) into a short flat ceiling.
 //! The largest connected overhang patch (horizontal extent) is measured and printed.
 //!
-//! With `AMG_GEN06_OWNER_CHECK_DIR` set, the 45° outcome mesh is also written there as
-//! `gen06-cantilever-45deg.3mf` (Done-when 5, the owner's OrcaSlicer check).
+//! With `AMG_GEN06_OWNER_CHECK_DIR` set, the 45° outcome mesh of this (plain GEN-07)
+//! conversion is also written there as `gen06-cantilever-45deg-old.3mf` (Done-when 5, the
+//! owner's OrcaSlicer check; since GEN-21 the files without `-old` are the additive conversion).
+//!
+//! **GEN-21** (the `gen21_*` tests): the same cantilever at 22, 25 and 28 % mass, converted
+//! with the study's build direction and angle (`ConvertOpts::for_method`, the support carve).
+//! Done-when 1 as amended by the coordinator (2026-12-05, pending the owner; S14 refinement
+//! log): at 45° for all three masses the counted overhang share is ≤ 2 % and the widest
+//! overhang patch (its minor in-plane extent) is ≤ 3 mm; patch lengths are printed. 55° is
+//! recorded, not asserted (anisotropic voxels, follow-up WP), and its 22 % outcome exercises
+//! the volume guard: the carve would remove more than `CARVE_REVERT_FRACTION` of the material,
+//! so it is undone and reported, while 45° at 22 % stays carved with a warning.
 
 #![allow(
     clippy::unwrap_used,
@@ -45,7 +55,10 @@ use amg_jobs::JobCtx;
 use amg_mesh::IndexedMesh;
 use amg_topopt::AxisDir;
 use amg_topopt::bc::{NodeConstraint, VoxelCase};
-use amg_topopt::convert::{ConvertOpts, outcome_mesh, outcome_sdf};
+use amg_topopt::convert::{
+    CARVE_REVERT_FRACTION, CARVE_WARN_FRACTION, CarveReport, ConvertOpts, outcome_mesh,
+    outcome_sdf, outcome_sdf_with_report,
+};
 use amg_topopt::fe::{Backend, VoxelMaterial};
 use amg_topopt::grid::{Cell, DesignSpace, Resolution, SpaceBody, build_grid};
 use amg_topopt::opt::{
@@ -115,6 +128,19 @@ struct Run {
 
 fn run(manufacturing: Manufacturing) -> Run {
     let t0 = Instant::now();
+    let (outcome, preserves) = optimise(manufacturing, 0.25);
+    let opts = ConvertOpts::default();
+    let g = outcome_sdf(&outcome, &preserves, &[], &opts, &ctx()).expect("sdf");
+    let (mesh, _) = outcome_mesh(&g, &preserves, &opts, None, &ctx()).expect("mesh");
+    Run {
+        outcome,
+        mesh,
+        seconds: t0.elapsed().as_secs_f64(),
+    }
+}
+
+/// The cantilever optimised for max stiffness at `mass` (fraction), with its preserve bodies.
+fn optimise(manufacturing: Manufacturing, mass: f64) -> (Outcome, Vec<SpaceBody>) {
     let preserves: Vec<SpaceBody> = BOXES
         .iter()
         .zip(["Wall pad", "Tip pad"])
@@ -167,7 +193,7 @@ fn run(manufacturing: Manufacturing) -> Run {
         },
         cases: vec![case],
         objective: Objective::MaxStiffness {
-            mass_target: MassTarget::Fraction(0.25),
+            mass_target: MassTarget::Fraction(mass),
         },
         limits: Limits::default(),
         manufacturing,
@@ -179,14 +205,7 @@ fn run(manufacturing: Manufacturing) -> Run {
         },
     };
     let outcome = optimize(&problem, Backend::Cpu, &mut |_| {}, &ctx()).expect("optimize");
-    let opts = ConvertOpts::default();
-    let g = outcome_sdf(&outcome, &preserves, &[], &opts, &ctx()).expect("sdf");
-    let (mesh, _) = outcome_mesh(&g, &preserves, &opts, None, &ctx()).expect("mesh");
-    Run {
-        outcome,
-        mesh,
-        seconds: t0.elapsed().as_secs_f64(),
-    }
+    (outcome, preserves)
 }
 
 fn unrestricted() -> &'static Run {
@@ -227,6 +246,11 @@ struct Areas {
     /// extent (longest side of its xy bounding box), mm, and its area, mm².
     largest_patch_extent: f64,
     largest_patch_area: f64,
+    /// GEN-21: the widest patch's width (minor in-plane extent: the patch's corner points
+    /// projected on the minor principal axis of their xy scatter), mm, and the longest patch's
+    /// length (major extent), mm.
+    widest_patch_width: f64,
+    longest_patch_length: f64,
 }
 
 impl Areas {
@@ -262,6 +286,8 @@ fn areas(mesh: &IndexedMesh, deg: f64, tol: f64) -> Areas {
         by_excess: [0.0; 4],
         largest_patch_extent: 0.0,
         largest_patch_area: 0.0,
+        widest_patch_width: 0.0,
+        longest_patch_length: 0.0,
     };
     let mut counted = Vec::new();
     for (f, ((t, c), psi)) in mesh.tris.iter().zip(&class).zip(&psi).enumerate() {
@@ -355,7 +381,49 @@ fn areas(mesh: &IndexedMesh, deg: f64, tol: f64) -> Areas {
             a.largest_patch_area = *area;
         }
     }
+    // Width and length per patch: extents along the principal axes of its corner points.
+    let mut points: std::collections::HashMap<usize, Vec<(f64, f64)>> =
+        std::collections::HashMap::new();
+    for (ci, (f, _)) in counted.iter().enumerate() {
+        let r = find(&mut parent, ci);
+        for v in mesh.tris[*f] {
+            let p = mesh.positions[v as usize];
+            points.entry(r).or_default().push((p.x, p.y));
+        }
+    }
+    for v in points.values() {
+        let (width, length) = principal_extents(v);
+        a.widest_patch_width = a.widest_patch_width.max(width);
+        a.longest_patch_length = a.longest_patch_length.max(length);
+    }
     a
+}
+
+/// Minor and major extent of a 2D point set along its principal axes.
+fn principal_extents(v: &[(f64, f64)]) -> (f64, f64) {
+    let n = v.len() as f64;
+    let mx = v.iter().map(|p| p.0).sum::<f64>() / n;
+    let my = v.iter().map(|p| p.1).sum::<f64>() / n;
+    let (mut sxx, mut syy, mut sxy) = (0.0, 0.0, 0.0);
+    for p in v {
+        sxx += (p.0 - mx) * (p.0 - mx);
+        syy += (p.1 - my) * (p.1 - my);
+        sxy += (p.0 - mx) * (p.1 - my);
+    }
+    let th = 0.5 * (2.0 * sxy).atan2(sxx - syy);
+    let (ux, uy) = (th.cos(), th.sin());
+    let (mut a0, mut a1, mut b0, mut b1) = (
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for p in v {
+        let (a, b) = (p.0 * ux + p.1 * uy, -p.0 * uy + p.1 * ux);
+        (a0, a1, b0, b1) = (a0.min(a), a1.max(a), b0.min(b), b1.max(b));
+    }
+    let (ea, eb) = (a1 - a0, b1 - b0);
+    (ea.min(eb), ea.max(eb))
 }
 
 /// Solid design cells (x̄ ≥ 0.5) above the plate layer with no solid or preserve cell in their
@@ -456,12 +524,12 @@ fn check_additive(deg: f64) {
         export_3mf(
             &r.mesh,
             std::path::Path::new(&dir),
-            "gen06-cantilever-45deg.3mf",
+            "gen06-cantilever-45deg-old.3mf",
         );
         export_3mf(
             &free.mesh,
             std::path::Path::new(&dir),
-            "gen06-cantilever-unrestricted.3mf",
+            "gen06-cantilever-unrestricted-old.3mf",
         );
     }
     // Done-when 2 as amended by the coordinator (2026-12-05, pending the owner).
@@ -492,4 +560,160 @@ fn done_when_2_additive_45_deg_has_little_overhang_outside_preserves() {
 #[test]
 fn done_when_2_additive_55_deg_has_little_overhang_outside_preserves() {
     check_additive(55.0);
+}
+
+// ───────────────────────────── GEN-21: additive-aware conversion ─────────────────────────────
+
+/// One GEN-21 case: the outcome at `deg` and `mass`, converted plain and additive.
+struct Gen21Case {
+    plain: Areas,
+    carved: Areas,
+    carve: CarveReport,
+    mesh: IndexedMesh,
+}
+
+fn box_volume((a, b): &(Point3, Point3)) -> f64 {
+    let d = *b - *a;
+    d.x * d.y * d.z
+}
+
+fn gen21_case(deg: f64, mass: f64) -> Gen21Case {
+    let t0 = Instant::now();
+    let method = additive(deg);
+    let (o, preserves) = optimise(method.clone(), mass);
+    let t_opt = t0.elapsed().as_secs_f64();
+    let tol = o.frame.h[2];
+    // The study's design target, mm³: the mass fraction of the whole space minus the preserve
+    // cells (the optimiser's bookkeeping); the converted design is the mesh minus the exact
+    // preserve boxes.
+    let cell = o.frame.h.iter().product::<f64>();
+    let space = o
+        .cells
+        .iter()
+        .filter(|c| matches!(c, Cell::Design | Cell::Preserve))
+        .count() as f64
+        * cell;
+    let pres = o.cells.iter().filter(|c| **c == Cell::Preserve).count() as f64 * cell;
+    let target = mass * space - pres;
+    let boxes: f64 = BOXES.iter().map(box_volume).sum();
+    let convert = |opts: &ConvertOpts| {
+        let t = Instant::now();
+        let (g, carve) = outcome_sdf_with_report(&o, &preserves, &[], opts, &ctx()).expect("sdf");
+        let (mesh, rep) = outcome_mesh(&g, &preserves, opts, None, &ctx()).expect("mesh");
+        (
+            mesh,
+            carve,
+            t.elapsed().as_secs_f64(),
+            rep.self_intersections,
+        )
+    };
+    let (plain_mesh, none, t_plain, x_plain) = convert(&ConvertOpts::default());
+    assert!(none.is_none());
+    let opts = ConvertOpts::default().for_method(&method);
+    let (mesh, carve, t_add, x_add) = convert(&opts);
+    // The plain conversion is GEN-07's (IMP-04's repair may leave a few crossing slivers, as on
+    // 55° at 22 %: recorded); the additive one refills them (MESH-21).
+    eprintln!("  self-intersections: plain {x_plain}, additive {x_add}");
+    assert_eq!(x_add, 0, "{deg}° at {mass}: additive mesh self-intersects");
+    let carve = carve.expect("additive conversions report the carve");
+    let (plain, carved) = (areas(&plain_mesh, deg, tol), areas(&mesh, deg, tol));
+    let design = |m: &IndexedMesh| m.signed_volume() - boxes;
+    eprintln!(
+        "GEN-21 +Z {deg}° at {:.0} % mass: optimised in {t_opt:.1} s; converted plain {t_plain:.2} \
+         s, additive {t_add:.2} s; carve removed {:.1} of {:.1} mm³ ({:.2} %), reverted {}, \
+         warning {:?}",
+        100.0 * mass,
+        carve.removed,
+        carve.design_volume,
+        100.0 * carve.removed_fraction(),
+        carve.reverted,
+        carve.warning(),
+    );
+    for (name, a, m) in [("plain", &plain, &plain_mesh), ("additive", &carved, &mesh)] {
+        eprintln!(
+            "  {name}: overhang {:.2} of downward {:.2} mm² = {:.2} % (with junction zones \
+             {:.2} %); widest patch {:.2} mm, longest {:.2} mm; design volume {:.1} mm³ \
+             ({:+.1} % vs the target {target:.1})",
+            a.overhang,
+            a.downward,
+            100.0 * a.share(),
+            100.0 * a.share_with_junctions(),
+            a.widest_patch_width,
+            a.longest_patch_length,
+            design(m),
+            100.0 * (design(m) / target - 1.0),
+        );
+    }
+    Gen21Case {
+        plain,
+        carved,
+        carve,
+        mesh,
+    }
+}
+
+/// GEN-21 Done-when 1 (coordinator's amendment, pending the owner): at 45° the converted
+/// cantilever's overhang share is ≤ 2 % and its widest overhang patch ≤ 3 mm wide, at 22, 25 and
+/// 28 % mass. The 22 % case is the guard's "keep" side: the carve removes a little over
+/// `CARVE_WARN_FRACTION` of the material, stays, and warns.
+#[test]
+fn gen21_done_when_1_additive_45_deg_keeps_overhangs_off_the_mesh() {
+    for mass in [0.22, 0.25, 0.28] {
+        let r = gen21_case(45.0, mass);
+        assert!(!r.carve.reverted, "45° at {mass}: carve undone");
+        assert!(
+            r.carved.share() <= 0.02,
+            "45° at {mass}: {:.2} % overhang (plain {:.2} %)",
+            100.0 * r.carved.share(),
+            100.0 * r.plain.share()
+        );
+        assert!(
+            r.carved.widest_patch_width <= 3.0,
+            "45° at {mass}: widest patch {:.2} mm",
+            r.carved.widest_patch_width
+        );
+        assert!(r.carved.share() < r.plain.share());
+        if mass == 0.22 {
+            let f = r.carve.removed_fraction();
+            assert!(
+                f > CARVE_WARN_FRACTION && f <= CARVE_REVERT_FRACTION,
+                "45° at 22 %: carve removed {:.2} %",
+                100.0 * f
+            );
+            let w = r
+                .carve
+                .warning()
+                .expect("a carve above the warn share warns");
+            assert!(w.contains("removed"), "{w}");
+        }
+        if mass == 0.25
+            && let Some(dir) = std::env::var_os("AMG_GEN06_OWNER_CHECK_DIR")
+        {
+            let dir = std::path::Path::new(&dir);
+            export_3mf(&r.mesh, dir, "gen06-cantilever-45deg.3mf");
+            // The unrestricted outcome converts as before GEN-21 (no overhang limit).
+            export_3mf(
+                &unrestricted().mesh,
+                dir,
+                "gen06-cantilever-unrestricted.3mf",
+            );
+        }
+    }
+}
+
+/// GEN-21 at 55° (recorded, not asserted: the voxels are `h tan 55°` tall and the optimum's
+/// thin α-plates do not survive the carve; follow-up WP). The 22 % case is the guard's "undo"
+/// side: the carve would remove far more than `CARVE_REVERT_FRACTION`, so the plain field is
+/// kept and the outcome reports it.
+#[test]
+fn gen21_55_deg_is_recorded_and_the_guard_undoes_a_destructive_carve() {
+    for mass in [0.22, 0.25, 0.28] {
+        let r = gen21_case(55.0, mass);
+        if mass == 0.22 {
+            assert!(r.carve.reverted, "55° at 22 %: carve kept");
+            assert!(r.carve.removed_fraction() > CARVE_REVERT_FRACTION);
+            let w = r.carve.warning().expect("an undone carve warns");
+            assert!(w.contains("without it"), "{w}");
+        }
+    }
 }

@@ -17,6 +17,11 @@
 //! The conversion is slow (about 9 s for a 1 M-voxel outcome), so it only runs as a job: the
 //! UI (GEN-13) spawns [`CreateOutcomeBody`] and shows its progress; applying the finished plan
 //! is a cheap document edit.
+//!
+//! Outcomes of an additive study (`Manufacturing::Additive`) convert with the study's build
+//! direction and overhang angle ([`ConvertOpts::for_method`], GEN-21): the support carve keeps
+//! the mesh's downward faces as steep as the filter made the voxels. The plan carries what the
+//! carve did ([`OutcomeBodyPlan::carve`]); its [`CarveReport::warning`] is for the UI.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -30,7 +35,7 @@ use amg_implicit::MeshReport;
 use amg_jobs::{Job, JobCtx};
 use amg_mesh::IndexedMesh;
 use amg_topopt::AxisDir;
-use amg_topopt::convert::{ConvertOpts, outcome_mesh, outcome_sdf};
+use amg_topopt::convert::{CarveReport, ConvertOpts, outcome_mesh, outcome_sdf_with_report};
 use amg_topopt::grid::SpaceBody;
 use amg_topopt::opt::Outcome;
 use serde::{Deserialize, Serialize};
@@ -231,7 +236,8 @@ pub struct CreateOutcomeBody {
     pub key: ExtKey,
     /// Outcome id within the study.
     pub outcome: u32,
-    /// Conversion options.
+    /// Conversion options. For an additive study the job sets [`ConvertOpts::overhang`] from
+    /// the outcome's method (GEN-21); the feature stores the options it used.
     pub opts: ConvertOpts,
     /// Mesh (default) or implicit body.
     pub output: OutcomeBodyKind,
@@ -259,6 +265,9 @@ pub struct OutcomeBodyPlan {
     pub name: String,
     /// The mesher's report (mesh bodies).
     pub mesh_report: Option<MeshReport>,
+    /// GEN-21: what the support carve of an additive outcome did (`None` for other studies);
+    /// show [`CarveReport::warning`] when it is `Some`.
+    pub carve: Option<CarveReport>,
 }
 
 impl OutcomeBodyPlan {
@@ -335,7 +344,12 @@ impl Job for CreateOutcomeBody {
                 ))));
             }
         }
-        self.opts.validate()?;
+        let method = study.methods.get(header.method as usize);
+        let opts = match method {
+            Some(m) => self.opts.clone().for_method(m),
+            None => self.opts.clone(),
+        };
+        opts.validate()?;
         ctx.checkpoint()?;
         let (preserves, obstacles) =
             space_bodies(&study, d, &self.eval, &ctx.sub(0.0, 0.1)).map_err(gen_err)?;
@@ -344,11 +358,11 @@ impl Job for CreateOutcomeBody {
             OutcomeBodyKind::Mesh => 0.75,
             OutcomeBodyKind::Implicit => 0.0,
         };
-        let graph = outcome_sdf(
+        let (graph, carve) = outcome_sdf_with_report(
             &self.data,
             &preserves,
             &obstacles,
-            &self.opts,
+            &opts,
             &ctx.sub(0.1, 1.0 - mesh_share),
         )
         .map_err(gen_err)?;
@@ -358,7 +372,7 @@ impl Job for CreateOutcomeBody {
                 let (mesh, report) = outcome_mesh(
                     &graph,
                     &preserves,
-                    &self.opts,
+                    &opts,
                     None,
                     &ctx.sub(1.0 - mesh_share, 1.0),
                 )
@@ -367,16 +381,12 @@ impl Job for CreateOutcomeBody {
             }
             OutcomeBodyKind::Implicit => (BodyGeom::Implicit(Arc::new(graph)), None),
         };
-        let build = study
-            .methods
-            .get(header.method as usize)
-            .and_then(|m| m.build())
-            .map(|(dir, _)| dir);
+        let build = method.and_then(|m| m.build()).map(|(dir, _)| dir);
         let feature = OutcomeBodyFeature {
             study: self.key.clone(),
             outcome: self.outcome,
             blob_hash: header.blob_hash.clone(),
-            opts: self.opts.clone(),
+            opts,
             output: self.output,
             build,
             payload: payload_hash(&payload),
@@ -407,6 +417,7 @@ impl Job for CreateOutcomeBody {
             payload,
             name,
             mesh_report,
+            carve,
         })
     }
 }

@@ -29,6 +29,16 @@
 //!    Within half a cell of a preserve body the decimation keeps the surface within
 //!    [`PRESERVE_DECIMATE_TOLERANCE`], so preserved faces stay exact up to the junction fillet.
 //!
+//! **Additive outcomes** (GEN-21, [`ConvertOpts::overhang`] set from the study's
+//! `Manufacturing::Additive`): after step 3 a support carve (a layer sweep of the sampled
+//! distance from the build plate, the continuous form of GEN-06's AM filter) removes material
+//! that has no support within the overhang angle (plus [`OVERHANG_MARGIN_DEG`]) below it, at
+//! most [`OVERHANG_CARVE_DEPTH`] deep, and the field is redistanced again. Smoothing rounds the
+//! apex of every ∧-shaped gap between two α-steep undersides and the 2-cell notches the voxel
+//! filter allows into short flat ceilings; the carve turns them back into pointed roofs, so the
+//! mesh keeps the filter's overhang promise. Without `overhang` nothing of this runs and the
+//! conversion is bit for bit the GEN-07 one.
+//!
 //! Everything runs on job threads with progress and cancel through [`JobCtx`]; sampling and
 //! meshing are deterministic (CPU), so equal inputs give equal meshes.
 
@@ -43,15 +53,15 @@ use amg_implicit::{
 use amg_jobs::JobCtx;
 use amg_mesh::{
     AnalyzeOpts, BoolOp, BvhOpts, ChunkedDecimateOpts, CollapseFilter, DecimateOpts,
-    DecimateTarget, IndexedMesh, MeshSpatial, SelfIntersectOpts, analyze, decimate_chunked,
-    self_intersections,
+    DecimateTarget, IndexedMesh, MeshSpatial, RemoveSelfIntersectionsOpts, SelfIntersectOpts,
+    analyze, decimate_chunked, remove_self_intersections_with, self_intersections,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::TopoptError;
 use crate::grid::{Cell, GridFrame, SpaceBody};
-use crate::opt::Outcome;
+use crate::opt::{MAX_OVERHANG_DEG, MIN_OVERHANG_DEG, Manufacturing, Outcome};
+use crate::{AxisDir, TopoptError};
 
 /// Default smoothing slider value (σ = 0.75 h_min).
 pub const DEFAULT_SMOOTHING: f64 = 0.5;
@@ -67,6 +77,76 @@ pub const BRIDGE_VOXELS: f64 = 1.0;
 /// Most samples of the dense conversion grid (IMP-12's `from_dense` limit, 2²⁸).
 pub const MAX_SAMPLES: usize = amg_implicit::grid::MAX_DENSE_SAMPLES;
 
+/// Steeper than the overhang angle the support carve cuts to, degrees (GEN-21). The voxel
+/// filter makes undersides at exactly α (`h_build = h_plane tan α`); meshed, their faces scatter
+/// about a degree either side of α and AM-02's strict test counts the flatter half, so the carve
+/// aims a little steeper.
+pub const OVERHANG_MARGIN_DEG: f64 = 3.0;
+/// Deepest the support carve may cut below the smoothed surface, in voxels (`h_min`): enough
+/// for the rounded apexes and 2-cell notches (a gable over a notch is about `h tan α` high), and
+/// it keeps a member that smoothing thinned or cut from taking everything above it along.
+pub const OVERHANG_CARVE_DEPTH: f64 = 2.0;
+
+/// Build direction and overhang angle of an additive study's outcome: the conversion keeps
+/// downward faces no flatter than the angle (GEN-21).
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OverhangLimit {
+    /// Build direction (from the build plate up).
+    pub build: AxisDir,
+    /// Overhang angle α from horizontal, rad (S16 convention, 30°..60°).
+    pub overhang: f64,
+}
+
+/// The support carve is undone (the plain GEN-07 field is kept) when it would remove more than
+/// this share of the design material (GEN-21 guard). On thin designs at α > 45° (anisotropic
+/// voxels) the carve eats whole α-steep plates (−32 % of the material on the 55° cantilever at
+/// 22 % mass); the 45° cantilevers lose 2–5 % and stay carved.
+pub const CARVE_REVERT_FRACTION: f64 = 0.10;
+/// Above this share of the design material the carve is kept but reported with a warning.
+pub const CARVE_WARN_FRACTION: f64 = 0.05;
+
+/// What the support carve of an additive outcome did (GEN-21), measured on the sampled field
+/// of the density grid (preserve cells left out when exact preserves are given).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CarveReport {
+    /// Material volume of the smoothed density field before the carve, mm³.
+    pub design_volume: f64,
+    /// Volume the carve removed, mm³ (also when it was undone).
+    pub removed: f64,
+    /// The carve removed more than [`CARVE_REVERT_FRACTION`] and was undone.
+    pub reverted: bool,
+}
+
+impl CarveReport {
+    /// `removed / design_volume` (0 for no material).
+    pub fn removed_fraction(&self) -> f64 {
+        if self.design_volume > 0.0 {
+            self.removed / self.design_volume
+        } else {
+            0.0
+        }
+    }
+
+    /// A user-facing warning when the carve was undone or removed more than
+    /// [`CARVE_WARN_FRACTION`] of the material; `None` otherwise.
+    pub fn warning(&self) -> Option<String> {
+        let pct = 100.0 * self.removed_fraction();
+        if self.reverted {
+            Some(format!(
+                "Keeping overhangs printable would remove {pct:.0} % of the material, so the \
+                 body was converted without it; some downward faces may need support."
+            ))
+        } else if self.removed_fraction() > CARVE_WARN_FRACTION {
+            Some(format!(
+                "Keeping overhangs printable removed {pct:.1} % of the material; the body is \
+                 lighter and less stiff than the outcome."
+            ))
+        } else {
+            None
+        }
+    }
+}
+
 /// Options of the conversion (stored in the `gen.outcome_body` feature).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ConvertOpts {
@@ -78,6 +158,11 @@ pub struct ConvertOpts {
     pub cell_size: Option<f64>,
     /// Smooth-union radius between the outcome and the exact preserves, mm; `None` = `h_min`.
     pub blend: Option<f64>,
+    /// GEN-21: the outcome's build direction and overhang angle (additive studies,
+    /// [`ConvertOpts::for_method`]); `None` = plain GEN-07 conversion. Not written when `None`,
+    /// so options stored before GEN-21 read and write unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overhang: Option<OverhangLimit>,
 }
 
 impl Default for ConvertOpts {
@@ -87,6 +172,7 @@ impl Default for ConvertOpts {
             smoothing: DEFAULT_SMOOTHING,
             cell_size: None,
             blend: None,
+            overhang: None,
         }
     }
 }
@@ -121,7 +207,26 @@ impl ConvertOpts {
         {
             return bad(format!("conversion blend {b} (must be ≥ 0)"));
         }
+        if let Some(o) = self.overhang {
+            let deg = o.overhang.to_degrees();
+            if !(deg.is_finite() && (MIN_OVERHANG_DEG..=MAX_OVERHANG_DEG).contains(&deg)) {
+                return bad(format!(
+                    "conversion overhang angle {deg:.1}° (must be in \
+                     {MIN_OVERHANG_DEG}°..{MAX_OVERHANG_DEG}°)"
+                ));
+            }
+        }
         Ok(())
+    }
+
+    /// These options for an outcome of a study with `method`: [`ConvertOpts::overhang`] is the
+    /// method's build direction and angle for `Manufacturing::Additive`, `None` otherwise.
+    #[must_use]
+    pub fn for_method(mut self, method: &Manufacturing) -> ConvertOpts {
+        self.overhang = method
+            .build()
+            .map(|(build, overhang)| OverhangLimit { build, overhang });
+        self
     }
 
     /// The conversion cell size for an outcome on `frame`.
@@ -137,6 +242,14 @@ impl ConvertOpts {
     /// σ of the smoothing for an outcome on `frame`, mm.
     pub fn sigma_for(&self, frame: &GridFrame) -> f64 {
         self.smoothing * MAX_SMOOTHING_VOXELS * frame.h_min()
+    }
+}
+
+fn mesh_err(e: amg_mesh::MeshError) -> TopoptError {
+    if matches!(e, amg_mesh::MeshError::Cancelled) {
+        TopoptError::Cancelled
+    } else {
+        TopoptError::Convert(e.to_string())
     }
 }
 
@@ -165,7 +278,23 @@ pub fn outcome_sdf(
     opts: &ConvertOpts,
     ctx: &JobCtx,
 ) -> Result<SdfGraph, TopoptError> {
-    let grid = outcome_grid(o, !preserves.is_empty(), opts, &ctx.sub(0.0, 0.9))?;
+    outcome_sdf_with_report(o, preserves, obstacles, opts, ctx).map(|(g, _)| g)
+}
+
+/// [`outcome_sdf`] that also returns what the support carve of an additive outcome did
+/// (`None` without [`ConvertOpts::overhang`]).
+///
+/// # Errors
+/// As [`outcome_sdf`].
+pub fn outcome_sdf_with_report(
+    o: &Outcome,
+    preserves: &[SpaceBody],
+    obstacles: &[SpaceBody],
+    opts: &ConvertOpts,
+    ctx: &JobCtx,
+) -> Result<(SdfGraph, Option<CarveReport>), TopoptError> {
+    let (grid, carve) =
+        outcome_grid_with_report(o, !preserves.is_empty(), opts, &ctx.sub(0.0, 0.9))?;
     let frame = &o.frame;
     let c = opts.cell_for(frame);
     let blend = opts.blend_for(frame);
@@ -222,7 +351,7 @@ pub fn outcome_sdf(
     ctx.checkpoint()?;
     let g = gb.finish(body).map_err(implicit_err)?;
     ctx.progress_msg(1.0, "outcome SDF ready");
-    Ok(g)
+    Ok((g, carve))
 }
 
 /// Sharp union of `bodies`, each grown by its offset; every mesh SDF's band is widened to at
@@ -284,6 +413,20 @@ pub fn outcome_grid(
     opts: &ConvertOpts,
     ctx: &JobCtx,
 ) -> Result<SampledGrid, TopoptError> {
+    outcome_grid_with_report(o, without_preserve_cells, opts, ctx).map(|(g, _)| g)
+}
+
+/// [`outcome_grid`] that also returns what the support carve of an additive outcome did
+/// (`None` without [`ConvertOpts::overhang`]).
+///
+/// # Errors
+/// As [`outcome_grid`].
+pub fn outcome_grid_with_report(
+    o: &Outcome,
+    without_preserve_cells: bool,
+    opts: &ConvertOpts,
+    ctx: &JobCtx,
+) -> Result<(SampledGrid, Option<CarveReport>), TopoptError> {
     opts.validate()?;
     let frame = &o.frame;
     let n_elem = frame.elem_count();
@@ -366,6 +509,43 @@ pub fn outcome_grid(
     }
     ctx.checkpoint()?;
 
+    // ── 3b. additive: support carve, then redistance (GEN-21) ──
+    let mut carve = None;
+    if let Some(limit) = opts.overhang {
+        ctx.progress_msg(0.8, "keeping overhangs printable");
+        let before = s.volume(&phi, &s.grad_norm(&phi), 0.0);
+        let plain = phi.clone();
+        let support = without_preserve_cells
+            .then(|| s.preserve_support(o, iso))
+            .flatten();
+        s.support_carve(
+            &mut phi,
+            support.as_deref(),
+            frame,
+            limit,
+            &ctx.sub(0.8, 0.82),
+        )?;
+        drop(support);
+        let mut dist = s.interface_distances(&phi);
+        s.fast_sweep(&mut dist, reach, &ctx.sub(0.82, 0.84))?;
+        phi.par_iter_mut()
+            .zip(dist.par_iter())
+            .with_min_len(8192)
+            .for_each(|(p, &d)| *p = if *p < 0.0 { -d } else { d });
+        drop(dist);
+        let after = s.volume(&phi, &s.grad_norm(&phi), 0.0);
+        let mut report = CarveReport {
+            design_volume: before,
+            removed: (before - after).max(0.0),
+            reverted: false,
+        };
+        if report.removed_fraction() > CARVE_REVERT_FRACTION {
+            phi = plain;
+            report.reverted = true;
+        }
+        carve = Some(report);
+    }
+
     // ── 4. grid ──
     ctx.progress_msg(0.85, "building the distance grid");
     #[allow(clippy::cast_possible_truncation, reason = "band of a few mm in f32")]
@@ -377,7 +557,7 @@ pub fn outcome_grid(
     let g = SampledGrid::from_dense(s.origin, c, dims, &phi, GridKind::Distance)
         .map_err(implicit_err)?;
     ctx.progress(1.0);
-    Ok(g)
+    Ok((g, carve))
 }
 
 /// Trilinear density at `p` from cell-centred values; 0 outside the grid.
@@ -748,6 +928,147 @@ impl Samples {
     }
 }
 
+impl Samples {
+    /// GEN-21: a support field of the preserve cells (`(iso − ρ_P) · h_min`, `ρ_P` the
+    /// trilinear density of the preserve cells alone; negative inside, distance-like near the
+    /// surface), or `None` if the outcome has no preserve cell. Used when the preserve cells
+    /// are left out of the density grid: material standing on a preserve is supported.
+    fn preserve_support(&self, o: &Outcome, iso: f32) -> Option<Vec<f32>> {
+        if !o.cells.contains(&Cell::Preserve) {
+            return None;
+        }
+        let frame = &o.frame;
+        let density: Vec<f32> = o
+            .cells
+            .iter()
+            .map(|c| if *c == Cell::Preserve { 1.0 } else { 0.0 })
+            .collect();
+        #[allow(clippy::cast_possible_truncation, reason = "cell size in f32")]
+        let h = frame.h_min() as f32;
+        let mut out = vec![0.0f32; self.len()];
+        let slab = self.dims[0] * self.dims[1];
+        out.par_chunks_mut(slab).enumerate().for_each(|(k, o)| {
+            for j in 0..self.dims[1] {
+                for i in 0..self.dims[0] {
+                    let p = self.point([i, j, k]);
+                    o[i + self.dims[0] * j] = (iso - density_at(frame, &density, p)) * h;
+                }
+            }
+        });
+        Some(out)
+    }
+
+    /// GEN-21 support carve of the signed distance `phi` (negative inside) for build direction
+    /// and angle `limit`: a sweep over the sample layers from the build plate. The layers within
+    /// the outcome's first voxel layer (and the margin beyond the plate) stay; every later
+    /// layer becomes `ψ = min(max(φ, S), φ + depth)`, where `S` is the layer below
+    /// (`min(ψ, support)`) dilated in the plane by `r = c / tan(α + margin)` (first-order
+    /// upwind steps of at most `c/2`, the monotone limit): material is kept only where material
+    /// of the layer below lies within `r`, i.e. where the underside is at least
+    /// `α + margin` steep, and never cut deeper than [`OVERHANG_CARVE_DEPTH`]`· h_min`. The
+    /// result has the right zero set but is no longer a distance (redistance it).
+    fn support_carve(
+        &self,
+        phi: &mut [f32],
+        support: Option<&[f32]>,
+        frame: &GridFrame,
+        limit: OverhangLimit,
+        ctx: &JobCtx,
+    ) -> Result<(), TopoptError> {
+        let a = limit.build.axis.index();
+        let (u, v) = match a {
+            0 => (1, 2),
+            1 => (0, 2),
+            _ => (0, 1),
+        };
+        let st = self.strides();
+        let (nu, nv, na) = (self.dims[u], self.dims[v], self.dims[a]);
+        let n = nu * nv;
+        let c = self.c;
+        let angle = (limit.overhang.to_degrees() + OVERHANG_MARGIN_DEG).min(89.0);
+        let r = c / angle.to_radians().tan();
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a few steps"
+        )]
+        let steps = (r / (0.5 * c)).ceil().max(1.0) as usize;
+        #[allow(clippy::cast_precision_loss, reason = "a few steps")]
+        let k_step = r / steps as f64 / c;
+        #[allow(clippy::cast_possible_truncation, reason = "a few mm in f32")]
+        let depth = (OVERHANG_CARVE_DEPTH * frame.h_min()) as f32;
+        // Layers (counted from the plate side) that stay: up to the top of the first voxel
+        // layer of the outcome grid.
+        let fb = frame.bounds();
+        let plate_dist = if limit.build.positive {
+            fb.min[a] + frame.h[a] - self.origin[a]
+        } else {
+            #[allow(clippy::cast_precision_loss, reason = "sample index < 2^28")]
+            let top = self.origin[a] + (na - 1) as f64 * c;
+            top - (fb.max[a] - frame.h[a])
+        };
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "bounded layer count"
+        )]
+        let plate = ((plate_dist / c + 1e-9).floor().max(0.0) as usize + 1).min(na);
+        let layer = |t: usize| if limit.build.positive { t } else { na - 1 - t };
+        let at = |l: usize, k: usize| l * st[a] + (k % nu) * st[u] + (k / nu) * st[v];
+        let mut below = vec![0.0f32; n];
+        let mut tmp = vec![0.0f32; n];
+        for t in plate..na {
+            if t % 8 == 0 {
+                ctx.checkpoint()?;
+                #[allow(clippy::cast_precision_loss, reason = "progress")]
+                ctx.progress(t as f32 / na as f32);
+            }
+            let (lb, l) = (layer(t - 1), layer(t));
+            {
+                let src: &[f32] = phi;
+                below
+                    .par_iter_mut()
+                    .enumerate()
+                    .with_min_len(4096)
+                    .for_each(|(k, o)| {
+                        let i = at(lb, k);
+                        *o = support.map_or(src[i], |s| src[i].min(s[i]));
+                    });
+            }
+            for _ in 0..steps {
+                let b = &below;
+                tmp.par_iter_mut()
+                    .enumerate()
+                    .with_min_len(4096)
+                    .for_each(|(k, o)| {
+                        let (iu, iv) = (k % nu, k / nu);
+                        let c0 = f64::from(b[k]);
+                        let side = |lo: Option<usize>, hi: Option<usize>| {
+                            let m = lo
+                                .map_or(c0, |i| f64::from(b[i]))
+                                .min(hi.map_or(c0, |i| f64::from(b[i])));
+                            (c0 - m).max(0.0)
+                        };
+                        let gu = side((iu > 0).then(|| k - 1), (iu + 1 < nu).then(|| k + 1));
+                        let gv = side((iv > 0).then(|| k - nu), (iv + 1 < nv).then(|| k + nu));
+                        #[allow(clippy::cast_possible_truncation, reason = "distance")]
+                        {
+                            *o = (c0 - k_step * (gu * gu + gv * gv).sqrt()) as f32;
+                        }
+                    });
+                std::mem::swap(&mut below, &mut tmp);
+            }
+            for (k, &sv) in below.iter().enumerate() {
+                let i = at(l, k);
+                let f = phi[i];
+                phi[i] = f.max(sv).min(f + depth);
+            }
+        }
+        ctx.progress(1.0);
+        Ok(())
+    }
+}
+
 /// Godunov update of `|∇u| = 1` from the smallest neighbour per axis.
 fn godunov(mut m: [f64; 3], h: f64, h2: f64) -> f64 {
     m.sort_by(f64::total_cmp);
@@ -808,8 +1129,10 @@ pub fn outcome_mesh(
         .ok_or_else(|| TopoptError::Invalid("no conversion cell size".to_owned()))?;
     let tol = 0.5 * c;
     let mut mo = MeshOpts::new(c);
-    // With preserves the decimation runs here (preserve-aware filter), else in IMP-04.
-    mo.decimate_tolerance = preserves.is_empty().then_some(tol);
+    // With preserves or an overhang limit the decimation runs here (preserve-aware filter,
+    // overhang check), else in IMP-04.
+    let own_decimation = !preserves.is_empty() || opts.overhang.is_some();
+    mo.decimate_tolerance = (!own_decimation).then_some(tol);
     mo.backend = if gpu.is_none() || needs_cpu(g) {
         ImplicitBackend::Cpu
     } else {
@@ -820,14 +1143,50 @@ pub fn outcome_mesh(
     } else {
         gpu
     };
-    let share = if preserves.is_empty() { 1.0 } else { 0.8 };
+    let share = if own_decimation { 0.8 } else { 1.0 };
     let (mesh, mut report) = to_mesh(g, &mo, gpu, &ctx.sub(0.0, share)).map_err(implicit_err)?;
-    if preserves.is_empty() || mesh.tris.is_empty() {
+    if !own_decimation || mesh.tris.is_empty() {
         return Ok((mesh, report));
     }
     let t0 = std::time::Instant::now();
-    let mesh =
-        decimate_near_preserves(g, preserves, mesh, c, tol, &mut report, &ctx.sub(0.8, 1.0))?;
+    let overhang = opts
+        .overhang
+        .map(|limit| OverhangCheck::new(&mesh, limit, c));
+    let mesh = decimate_near_preserves(
+        g,
+        preserves,
+        mesh,
+        c,
+        tol,
+        overhang,
+        &mut report,
+        &ctx.sub(0.8, 0.95),
+    )?;
+    // GEN-21: the carved ridges are sharp creases, where IMP-04's repair can leave a few sliver
+    // faces crossing; refill them locally (MESH-21), keeping the result only if it has fewer
+    // crossings and stays closed and outward.
+    let mesh = if opts.overhang.is_some() && report.self_intersections > 0 {
+        ctx.checkpoint()?;
+        let (m, r) = remove_self_intersections_with(
+            &mesh,
+            &RemoveSelfIntersectionsOpts::default(),
+            &ctx.sub(0.95, 1.0),
+        )
+        .map_err(mesh_err)?;
+        let check = AnalyzeOpts {
+            unwelded_tolerance: 0.0,
+            ..AnalyzeOpts::default()
+        };
+        let a = analyze(&m, &check, ctx).map_err(mesh_err)?;
+        if r.pairs_after < r.pairs_before && a.is_watertight() && !a.is_inverted {
+            report.self_intersections = r.pairs_after;
+            m
+        } else {
+            mesh
+        }
+    } else {
+        mesh
+    };
     let dt = t0.elapsed().as_secs_f64();
     report.decimation_seconds = dt;
     report.seconds += dt;
@@ -851,22 +1210,17 @@ pub const PRESERVE_DECIMATE_TOLERANCE: f64 = 0.01;
 /// MESH-07 chunked decimation of the raw mesh (the IMP-04 step, `amg_implicit::meshing`), with
 /// a filter whose tolerance is [`PRESERVE_DECIMATE_TOLERANCE`] near the preserves. Keeps the
 /// raw mesh if the result is not watertight.
+#[allow(clippy::too_many_arguments, reason = "internal step of outcome_mesh")]
 fn decimate_near_preserves(
     g: &SdfGraph,
     preserves: &[SpaceBody],
     mesh: IndexedMesh,
     c: f64,
     tol: f64,
+    overhang: Option<OverhangCheck>,
     report: &mut MeshReport,
     ctx: &JobCtx,
 ) -> Result<IndexedMesh, TopoptError> {
-    let mesh_err = |e: amg_mesh::MeshError| {
-        if matches!(e, amg_mesh::MeshError::Cancelled) {
-            TopoptError::Cancelled
-        } else {
-            TopoptError::Convert(e.to_string())
-        }
-    };
     ctx.checkpoint()?;
     let point_tol = amg_implicit::meshing::DECIMATE_POINT_FRACTION * tol;
     let band = PRESERVE_DECIMATE_BAND * c;
@@ -887,6 +1241,7 @@ fn decimate_near_preserves(
             .collect(),
         tol: point_tol,
         fine: PRESERVE_DECIMATE_TOLERANCE.min(point_tol),
+        overhang,
     };
     // Faces that still intersect (after IMP-04's repair) stay as they are.
     let protected = if report.self_intersections > 0 {
@@ -939,19 +1294,28 @@ struct PreserveAwareBound<'a> {
     near: Vec<(Aabb3, &'a SpaceBody, f64)>,
     tol: f64,
     fine: f64,
+    /// GEN-21: additive outcomes refuse collapses that leave an overhang face.
+    overhang: Option<OverhangCheck>,
 }
 
 impl PreserveAwareBound<'_> {
-    fn tol_at(&self, p: Point3) -> f64 {
-        let close = self.near.iter().any(|(bb, b, r)| {
+    fn near_preserve(&self, p: Point3) -> bool {
+        self.near.iter().any(|(bb, b, r)| {
             p.cmpge(bb.min).all()
                 && p.cmple(bb.max).all()
                 && b.sdf
                     .spatial()
                     .closest_point(p, *r)
                     .is_some_and(|cp| cp.dist_sq <= r * r)
-        });
-        if close { self.fine } else { self.tol }
+        })
+    }
+
+    fn tol_at(&self, p: Point3) -> f64 {
+        if self.near_preserve(p) {
+            self.fine
+        } else {
+            self.tol
+        }
     }
 
     fn ok(&self, p: Point3) -> bool {
@@ -965,10 +1329,70 @@ impl CollapseFilter for PreserveAwareBound<'_> {
         if !(p.cmpge(d.min).all() && p.cmple(d.max).all()) || !self.ok(p) {
             return false;
         }
+        if let Some(o) = &self.overhang
+            && ring.iter().any(|t| o.is_overhang(t))
+        {
+            return false;
+        }
         ring.iter()
             .all(|t| self.ok((t[0] + t[1]) * 0.5) && self.ok((t[0] + t[1] + t[2]) / 3.0))
     }
 }
+
+/// GEN-21: the overhang test of an additive outcome's mesh: a face is an overhang if it faces
+/// down flatter than the limit (AM-02's `−n·d > cos α`, here with
+/// [`OVERHANG_MESH_MARGIN_DEG`]) and does not lie in the plate layer (all corners within
+/// two conversion cells of the lowest point along the build direction).
+#[derive(Copy, Clone, Debug)]
+struct OverhangCheck {
+    /// Build direction (unit).
+    d: Vec3,
+    /// `cos` of the limit angle with the margin.
+    cos_limit: f64,
+    /// Faces with every corner at or below this height (along `d`) are in the plate layer.
+    plate_top: f64,
+}
+
+impl OverhangCheck {
+    fn new(mesh: &IndexedMesh, limit: OverhangLimit, c: f64) -> OverhangCheck {
+        let mut d = Vec3::ZERO;
+        d[limit.build.axis.index()] = if limit.build.positive { 1.0 } else { -1.0 };
+        let low = mesh
+            .positions
+            .iter()
+            .map(|p| p.dot(d))
+            .fold(f64::INFINITY, f64::min);
+        let deg = limit.overhang.to_degrees();
+        OverhangCheck {
+            d,
+            cos_limit: (deg + OVERHANG_MESH_MARGIN_DEG)
+                .min(89.0)
+                .to_radians()
+                .cos(),
+            plate_top: low + 2.0 * c,
+        }
+    }
+
+    /// `−n·d` of the triangle (0 for a degenerate one).
+    fn down(&self, t: &[Point3; 3]) -> f64 {
+        let n = (t[1] - t[0]).cross(t[2] - t[0]);
+        let l = n.length();
+        if l <= 1e-12 { 0.0 } else { -n.dot(self.d) / l }
+    }
+
+    fn in_plate(&self, t: &[Point3; 3]) -> bool {
+        t.iter().all(|p| p.dot(self.d) <= self.plate_top)
+    }
+
+    fn is_overhang(&self, t: &[Point3; 3]) -> bool {
+        self.down(t) > self.cos_limit && !self.in_plate(t)
+    }
+}
+
+/// The decimation of an additive outcome refuses collapses that leave a face flatter than the
+/// overhang angle plus this, degrees (GEN-21): QEM collapses otherwise lay long triangles across
+/// the rounded ridges of the carved gables.
+pub const OVERHANG_MESH_MARGIN_DEG: f64 = 0.5;
 
 #[cfg(test)]
 mod tests {

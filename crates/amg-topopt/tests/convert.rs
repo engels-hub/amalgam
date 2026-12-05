@@ -19,6 +19,13 @@
 //!
 //! Done-when 4 is the bench `benches/convert.rs`; Done-when 5 is
 //! `crates/amg-features/tests/sim_generative_body.rs`.
+//!
+//! GEN-21 (additive-aware conversion, `ConvertOpts::overhang`), the `gen21_*` tests: the
+//! non-additive conversion is bit for bit unchanged (Done-when 2, with the GEN-07 tests and golden
+//! above), a flat notch ceiling becomes a gable, the build direction is handled per axis and
+//! sign, material standing on a preserve keeps its support, the volume guard undoes a carve
+//! that removes too much, options and determinism. Done-when 1 (the GEN-06 cantilever with
+//! AM-02) is `crates/amg-features/tests/sim_generative_am.rs`; Done-when 3 is the bench.
 //! Also: redistancing accuracy, volume-preserving smoothing, anisotropic (additive) voxels,
 //! determinism, cancel, no material, option validation.
 
@@ -43,13 +50,17 @@ use amg_jobs::{CancelToken, JobCtx};
 use amg_mesh::{AnalyzeOpts, BvhOpts, IndexedMesh, MeshSpatial, SelfIntersectOpts, analyze};
 use amg_topopt::TopoptError;
 use amg_topopt::bc::{NodeConstraint, VoxelCase};
-use amg_topopt::convert::{BRIDGE_VOXELS, ConvertOpts, outcome_grid, outcome_mesh, outcome_sdf};
+use amg_topopt::convert::{
+    BRIDGE_VOXELS, CARVE_REVERT_FRACTION, ConvertOpts, OverhangLimit, outcome_grid,
+    outcome_grid_with_report, outcome_mesh, outcome_sdf, outcome_sdf_with_report,
+};
 use amg_topopt::fe::{Backend, VoxelMaterial};
 use amg_topopt::grid::{Cell, DesignSpace, GridFrame, Resolution, SpaceBody, build_grid};
 use amg_topopt::opt::{
     Limits, Manufacturing, MassTarget, Objective, OptSettings, Outcome, OutcomeMetrics,
     OutcomeStatus, Problem, optimize,
 };
+use amg_topopt::{Axis, AxisDir};
 
 // ───────────────────────────── fixtures ─────────────────────────────
 
@@ -767,7 +778,357 @@ fn opts_round_trip_serde() {
         smoothing: 0.25,
         cell_size: Some(0.3),
         blend: None,
+        overhang: None,
     };
     let s = serde_json::to_string(&o).unwrap();
     assert_eq!(serde_json::from_str::<ConvertOpts>(&s).unwrap(), o);
+}
+
+// ───────────────────────────── GEN-21: additive-aware conversion ─────────────────────────────
+
+/// FNV-1a over the position bits and the triangle indices.
+fn mesh_hash(m: &IndexedMesh) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |b: u64| {
+        h ^= b;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    };
+    for p in &m.positions {
+        eat(p.x.to_bits());
+        eat(p.y.to_bits());
+        eat(p.z.to_bits());
+    }
+    for t in &m.tris {
+        for &i in t {
+            eat(u64::from(i));
+        }
+    }
+    h
+}
+
+/// GEN-21 Done-when 2: without an overhang limit nothing changes. The golden truss mesh hashes
+/// to the value the GEN-07 code gave before GEN-21 (recorded on the reference machine,
+/// Windows x86-64; other targets may round `exp` differently, so they only print it), and
+/// `for_method` of an unrestricted study leaves the options as they are.
+#[test]
+fn gen21_non_additive_conversion_is_bit_identical() {
+    let unrestricted = Manufacturing::Unrestricted {
+        min_thickness: None,
+    };
+    assert_eq!(
+        ConvertOpts::default().for_method(&unrestricted),
+        ConvertOpts::default()
+    );
+    let (o, p, ob) = truss([48, 24, 24], 1.0);
+    let opts = ConvertOpts::default();
+    let (g, carve) = outcome_sdf_with_report(&o, &p, &ob, &opts, &ctx()).expect("sdf");
+    assert!(carve.is_none());
+    let (mesh, _) = outcome_mesh(&g, &p, &opts, None, &ctx()).expect("mesh");
+    let h = mesh_hash(&mesh);
+    eprintln!(
+        "golden truss mesh hash {h:016x} ({} triangles)",
+        mesh.tris.len()
+    );
+    if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        assert_eq!(
+            h, 0x0b01_4426_e130_840c,
+            "the non-additive conversion changed"
+        );
+    }
+}
+
+/// A binary outcome on cubic 1 mm voxels: `solid(p)` at each cell centre; `preserve(p)` cells
+/// are preserve cells.
+fn block_outcome(
+    dims: [u32; 3],
+    solid: impl Fn(Point3) -> bool,
+    preserve: impl Fn(Point3) -> bool,
+) -> Outcome {
+    let frame = GridFrame {
+        origin: Point3::ZERO,
+        h: [1.0; 3],
+        dims,
+    };
+    let (cells, xbar): (Vec<Cell>, Vec<f32>) = (0..frame.elem_count())
+        .map(|e| {
+            let c = frame.elem_center(e);
+            if preserve(c) {
+                (Cell::Preserve, 1.0)
+            } else {
+                (Cell::Design, if solid(c) { 1.0 } else { 0.0 })
+            }
+        })
+        .unzip();
+    Outcome {
+        frame,
+        cells: cells.into(),
+        xbar: xbar.into(),
+        status: OutcomeStatus::Converged,
+        metrics: OutcomeMetrics::default(),
+        history: Vec::new(),
+        snapshots: Vec::new(),
+    }
+}
+
+fn additive_opts(build: AxisDir, deg: f64) -> ConvertOpts {
+    ConvertOpts::default().for_method(&Manufacturing::Additive {
+        build,
+        overhang: deg.to_radians(),
+        min_thickness: 2.0,
+    })
+}
+
+/// Overhang area at `deg` along `d` (AM-02's test `−n·d > cos α`), leaving out faces whose
+/// corners are all within `contact` of the lowest point.
+fn overhang_area(m: &IndexedMesh, d: Vec3, deg: f64, contact: f64) -> f64 {
+    let low = m
+        .positions
+        .iter()
+        .map(|p| p.dot(d))
+        .fold(f64::INFINITY, f64::min);
+    let cos_a = deg.to_radians().cos();
+    m.tris
+        .iter()
+        .map(|t| {
+            let q = t.map(|i| m.positions[i as usize]);
+            let n = (q[1] - q[0]).cross(q[2] - q[0]);
+            let a = 0.5 * n.length();
+            let flat = a > 0.0 && -n.dot(d) / (2.0 * a) > cos_a;
+            let plate = q.iter().all(|p| p.dot(d) <= low + contact);
+            if flat && !plate { a } else { 0.0 }
+        })
+        .sum()
+}
+
+/// A 16 × 8 × 12 block standing on the plate with a 2-cell notch (x 7..9) running through it
+/// in y up to z = 8: its flat ceiling is the case the voxel filter allows and smoothing rounds.
+fn notch_block(p: Point3) -> bool {
+    (2.0..18.0).contains(&p.x) && p.z < 12.0 && !((7.0..9.0).contains(&p.x) && p.z < 8.0)
+}
+
+/// Height of the first material above z = 4 on the vertical line through `(x, y)` (the
+/// notch ceiling), by bisection on the sign change.
+fn ceiling(g: &amg_implicit::SampledGrid, x: f64, y: f64) -> f64 {
+    let at = |z: f64| g.value(Point3::new(x, y, z));
+    let mut z = 4.0;
+    while at(z) > 0.0 && z < 12.0 {
+        z += 0.05;
+    }
+    let (mut lo, mut hi) = (z - 0.05, z);
+    for _ in 0..30 {
+        let m = 0.5 * (lo + hi);
+        if at(m) > 0.0 {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+#[test]
+fn gen21_carve_turns_a_flat_ceiling_into_a_gable() {
+    let o = block_outcome([20, 8, 14], notch_block, |_| false);
+    let plain = ConvertOpts::default();
+    let add = additive_opts(AxisDir::PLUS_Z, 45.0);
+    let (gp, none) = outcome_grid_with_report(&o, false, &plain, &ctx()).expect("plain");
+    let (ga, carve) = outcome_grid_with_report(&o, false, &add, &ctx()).expect("additive");
+    assert!(none.is_none());
+    let carve = carve.expect("additive conversions report the carve");
+    eprintln!(
+        "notch: design {:.1} mm³, carve removed {:.2} mm³ ({:.2} %)",
+        carve.design_volume,
+        carve.removed,
+        100.0 * carve.removed_fraction()
+    );
+    assert!(!carve.reverted && carve.removed > 0.0);
+    assert!(carve.warning().is_none(), "{:?}", carve.warning());
+    // The ceiling over the middle of the notch becomes a pointed roof: the plain field's
+    // smoothed ceiling is a flat arch, the carved one rises to an apex, while the walls and the
+    // block above stay.
+    for y in [2.0, 4.0, 6.0] {
+        let (zp, za) = (ceiling(&gp, 8.0, y), ceiling(&ga, 8.0, y));
+        let (zp1, za1) = (ceiling(&gp, 7.5, y), ceiling(&ga, 7.5, y));
+        eprintln!("notch ceiling at y {y}: x 8: {zp:.3} → {za:.3}, x 7.5: {zp1:.3} → {za1:.3}");
+        // Slope of the ceiling over the half millimetre next to the middle: about 28° plain
+        // (the rounded arch), about 42° carved (the gable flank, rounded by the redistance).
+        let (sp, sa) = ((zp - zp1) / 0.5, (za - za1) / 0.5);
+        assert!(za > zp + 0.1, "apex {za} vs plain ceiling {zp}");
+        assert!(
+            sp < 0.7 && sa > 0.8,
+            "ceiling slope {sp:.2} plain, {sa:.2} carved"
+        );
+        assert!(ga.value(Point3::new(5.0, y, 6.0)) < 0.0);
+        assert!(ga.value(Point3::new(8.0, y, 10.5)) < 0.0);
+    }
+    // On the mesh the flat ceiling is gone: the overhang left is the rounded ridge.
+    let mesh = |opts: &ConvertOpts| {
+        let g = outcome_sdf(&o, &[], &[], opts, &ctx()).expect("sdf");
+        let (m, rep) = outcome_mesh(&g, &[], opts, None, &ctx()).expect("mesh");
+        let a = analyze(&m, &AnalyzeOpts::default(), &ctx()).expect("analyze");
+        assert!(a.is_watertight() && !a.is_inverted);
+        assert_eq!(rep.self_intersections, 0);
+        m
+    };
+    let (mp, ma) = (mesh(&plain), mesh(&add));
+    let (op, oa) = (
+        overhang_area(&mp, Vec3::Z, 45.0, 1.0),
+        overhang_area(&ma, Vec3::Z, 45.0, 1.0),
+    );
+    eprintln!("notch: overhang at 45° {op:.2} mm² plain, {oa:.2} mm² additive");
+    assert!(op > 8.0, "the plain ceiling should overhang: {op}");
+    assert!(oa < 0.25 * op, "{oa} vs plain {op}");
+}
+
+/// The same notch block along +Z, along +X (coordinates rotated z → x) and along −Z (mirrored
+/// in z): the carved fields agree at the corresponding points.
+#[test]
+fn gen21_build_direction_is_handled_per_axis() {
+    let opts_z = additive_opts(AxisDir::PLUS_Z, 45.0);
+    let oz = block_outcome([20, 8, 14], notch_block, |_| false);
+    let gz = outcome_grid(&oz, false, &opts_z, &ctx()).expect("+Z");
+    // +X: model coordinate (x, y, z) sits at (z, y, x).
+    let ox = block_outcome(
+        [14, 8, 20],
+        |p| notch_block(Point3::new(p.z, p.y, p.x)),
+        |_| false,
+    );
+    let plus_x = AxisDir {
+        axis: Axis::X,
+        positive: true,
+    };
+    let gx = outcome_grid(&ox, false, &additive_opts(plus_x, 45.0), &ctx()).expect("+X");
+    // −Z: model z at 14 − z.
+    let om = block_outcome(
+        [20, 8, 14],
+        |p| notch_block(Point3::new(p.x, p.y, 14.0 - p.z)),
+        |_| false,
+    );
+    let minus_z = AxisDir {
+        axis: Axis::Z,
+        positive: false,
+    };
+    let gm = outcome_grid(&om, false, &additive_opts(minus_z, 45.0), &ctx()).expect("−Z");
+    let (mut worst_x, mut worst_m) = (0.0f64, 0.0f64);
+    for i in 0..40 {
+        for k in 0..28 {
+            for y in [1.3, 4.1] {
+                let p = Point3::new(0.5 * i as f64 + 0.1, y, 0.5 * k as f64 + 0.2);
+                let v = gz.value(p);
+                worst_x = worst_x.max((gx.value(Point3::new(p.z, p.y, p.x)) - v).abs());
+                worst_m = worst_m.max((gm.value(Point3::new(p.x, p.y, 14.0 - p.z)) - v).abs());
+            }
+        }
+    }
+    eprintln!("build direction: +X vs +Z worst {worst_x:.2e} mm, −Z vs +Z {worst_m:.2e} mm");
+    assert!(worst_x < 1e-3 && worst_m < 1e-3, "{worst_x} {worst_m}");
+    // And the carve did something here (the notch apex).
+    let plain = outcome_grid(&oz, false, &ConvertOpts::default(), &ctx()).expect("plain");
+    assert!(ceiling(&gz, 8.0, 4.0) > ceiling(&plain, 8.0, 4.0) + 0.1);
+}
+
+/// A slab on a preserve block: with exact preserves the preserve cells are left out of the
+/// density grid, and the preserve still supports the material standing on it.
+#[test]
+fn gen21_material_standing_on_a_preserve_stays() {
+    let pre = (Point3::new(8.0, 1.0, 0.0), Point3::new(16.0, 7.0, 6.0));
+    let inside = |p: Point3| p.cmpge(pre.0).all() && p.cmple(pre.1).all();
+    let o = block_outcome(
+        [24, 8, 12],
+        |p| (7.0..17.0).contains(&p.x) && (6.0..9.0).contains(&p.z),
+        inside,
+    );
+    let preserves = vec![space_body(box_mesh(pre.0, pre.1), 0.0, "pad")];
+    let opts = additive_opts(AxisDir::PLUS_Z, 45.0);
+    let (g, carve) = outcome_grid_with_report(&o, true, &opts, &ctx()).expect("grid");
+    let carve = carve.unwrap();
+    eprintln!(
+        "slab on a preserve: carve removed {:.2} of {:.1} mm³",
+        carve.removed, carve.design_volume
+    );
+    assert!(!carve.reverted);
+    // Right above the preserve the slab stays (without the preserve's support it would be cut
+    // two voxels deep).
+    for x in [9.0, 12.0, 15.0] {
+        for z in [6.3, 7.5] {
+            let p = Point3::new(x, 4.0, z);
+            assert!(g.value(p) < 0.0, "slab carved at {p:?}: {}", g.value(p));
+        }
+    }
+    // The whole body converts (bridge + blend to the exact preserve) watertight.
+    let (sdf, _) = outcome_sdf_with_report(&o, &preserves, &[], &opts, &ctx()).expect("sdf");
+    let (m, rep) = outcome_mesh(&sdf, &preserves, &opts, None, &ctx()).expect("mesh");
+    let a = analyze(&m, &AnalyzeOpts::default(), &ctx()).expect("analyze");
+    assert!(a.is_watertight() && !a.is_inverted && rep.self_intersections == 0);
+}
+
+/// A thin flat plate on a pillar (a T): carving it to 45° would remove most of the plate, so
+/// the guard keeps the plain field (bit for bit) and reports it.
+#[test]
+fn gen21_guard_undoes_a_carve_that_removes_too_much() {
+    let o = block_outcome(
+        [24, 8, 12],
+        |p| {
+            ((11.0..13.0).contains(&p.x) && p.z < 8.0)
+                || ((2.0..22.0).contains(&p.x) && (8.0..10.0).contains(&p.z))
+        },
+        |_| false,
+    );
+    let opts = additive_opts(AxisDir::PLUS_Z, 45.0);
+    let (ga, carve) = outcome_grid_with_report(&o, false, &opts, &ctx()).expect("additive");
+    let carve = carve.unwrap();
+    eprintln!(
+        "T: carve would remove {:.1} of {:.1} mm³ ({:.1} %), reverted {}",
+        carve.removed,
+        carve.design_volume,
+        100.0 * carve.removed_fraction(),
+        carve.reverted
+    );
+    assert!(carve.reverted && carve.removed_fraction() > CARVE_REVERT_FRACTION);
+    let w = carve.warning().expect("a reverted carve warns");
+    assert!(w.contains("without it"), "{w}");
+    let gp = outcome_grid(&o, false, &ConvertOpts::default(), &ctx()).expect("plain");
+    for i in 0..48 {
+        for k in 0..24 {
+            let p = Point3::new(0.5 * i as f64 + 0.1, 4.2, 0.5 * k as f64 + 0.3);
+            assert_eq!(ga.value(p).to_bits(), gp.value(p).to_bits(), "at {p:?}");
+        }
+    }
+}
+
+#[test]
+fn gen21_opts_serde_validate_and_for_method() {
+    // Options written before GEN-21 (no `overhang`) read, and `None` is not written.
+    let old = r#"{"iso":0.5,"smoothing":0.5,"cell_size":null,"blend":null}"#;
+    let o: ConvertOpts = serde_json::from_str(old).unwrap();
+    assert_eq!(o, ConvertOpts::default());
+    assert_eq!(serde_json::to_string(&o).unwrap(), old);
+    let add = ConvertOpts::default().for_method(&Manufacturing::additive_default());
+    assert_eq!(
+        add.overhang,
+        Some(OverhangLimit {
+            build: AxisDir::PLUS_Z,
+            overhang: 45f64.to_radians(),
+        })
+    );
+    let s = serde_json::to_string(&add).unwrap();
+    assert_eq!(serde_json::from_str::<ConvertOpts>(&s).unwrap(), add);
+    assert!(add.validate().is_ok());
+    let steep = additive_opts(AxisDir::PLUS_Z, 70.0);
+    assert!(matches!(steep.validate(), Err(TopoptError::Invalid(_))));
+}
+
+#[test]
+fn gen21_additive_conversion_is_deterministic_and_cancels() {
+    let o = block_outcome([20, 8, 14], notch_block, |_| false);
+    let opts = additive_opts(AxisDir::PLUS_Z, 55.0);
+    let run = || {
+        let g = outcome_sdf(&o, &[], &[], &opts, &ctx()).unwrap();
+        outcome_mesh(&g, &[], &opts, None, &ctx()).unwrap().0
+    };
+    assert_eq!(mesh_hash(&run()), mesh_hash(&run()));
+    let token = CancelToken::new();
+    token.cancel();
+    let r = outcome_sdf(&o, &[], &[], &opts, &JobCtx::with_token(token));
+    assert!(matches!(r, Err(TopoptError::Cancelled)), "{r:?}");
 }
