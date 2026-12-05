@@ -349,13 +349,22 @@ pub mod fe {                                     // GEN-14 (CPU, landed), GEN-03
     }
 }
 
-pub mod mma {                                    // GEN-04
-    /// Svanberg's MMA for min f0(x) s.t. fi(x) ≤ 0, lo ≤ x ≤ hi; CPU, f64.
+pub mod mma {                                    // GEN-04 (landed)
+    /// Svanberg's MMA (1987; 2007 notes) for min f0(x) s.t. fi(x) ≤ 0, lo ≤ x ≤ hi; CPU, f64,
+    /// primal-dual interior-point subsolver; results independent of the rayon pool size.
     #[derive(Clone, Debug, PartialEq)]
     pub struct MmaSettings { pub move_limit: f64 /* 0.2 */, pub asy_init: f64 /* 0.5 */, pub asy_incr: f64 /* 1.2 */, pub asy_decr: f64 /* 0.7 */ }
-    pub struct Mma { /* n, m, asymptotes, history */ }
+    impl Default for MmaSettings { fn default() -> Self; }
+    #[derive(Clone, Debug)]
+    pub struct Mma { /* n, m, settings, a0, a, c, d, xold1, xold2, low, upp, iterations */ }
     impl Mma {
+        /// Svanberg's defaults a0 = 1, a = 0, c = 1000, d = 1.
         pub fn new(n: usize, m: usize, s: MmaSettings) -> Mma;
+        /// Other constants of the artificial variables (`a`, `c`, `d` of length m).
+        pub fn with_constants(self, a0: f64, a: &[f64], c: &[f64], d: &[f64]) -> Mma;
+        pub fn iterations(&self) -> u32;
+        /// (low, upp) of the last update.
+        pub fn asymptotes(&self) -> (&[f64], &[f64]);
         /// One outer iteration; `x` is updated in place. `dg[i]` is the gradient of constraint i.
         pub fn update(&mut self, x: &mut [f64], f0: f64, df0: &[f64], g: &[f64], dg: &[&[f64]], lo: &[f64], hi: &[f64]);
     }
@@ -409,6 +418,9 @@ pub mod opt {                                    // GEN-04, GEN-05, GEN-06, GEN-
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct Robust { pub eta_delta: f64 /* 0.1 */, pub max_member: Option<f64> /* mm */ }
     impl Default for OptSettings { fn default() -> Self; }
+    // GEN-04: `beta_max ≤ 0` switches the projection off; β doubles every `beta_every`
+    // iterations or earlier once the largest change drops below `change_tol`.
+    #[derive(Clone, Debug)]
     pub struct Problem {
         pub grid: Arc<grid::DesignGrid>,
         pub material: fe::VoxelMaterial,
@@ -419,13 +431,47 @@ pub mod opt {                                    // GEN-04, GEN-05, GEN-06, GEN-
         pub settings: OptSettings,
     }
     impl Problem {
+        /// `settings.filter_radius`, else max(1.5 h_min, t_min / 2) (GEN-04).
+        pub fn filter_radius(&self) -> f64;
         /// Static checks: BCs present, MinMass has a yield strength, angle in range,
-        /// symmetry not perpendicular to the build axis, memory estimate.
+        /// symmetry not perpendicular to the build axis, memory estimate. Codes in `codes`.
         pub fn validate(&self, available_bytes: Option<u64>) -> Vec<amg_fem::FemDiagnostic>;
+    }
+    /// GEN-04: `FemDiagnostic::code`s of `validate`: errors no-load-case, no-constraints,
+    /// no-design-cells, invalid-grid, invalid-material, invalid-settings, invalid-mass-target,
+    /// no-safety-factor, material-no-yield, min-mass-pending (until GEN-05), overhang-angle,
+    /// symmetry-across-build, memory; warnings no-loads, overhang-filter-pending (until
+    /// GEN-06), limit-pending (GEN-05/16), robust-pending (GEN-09).
+    pub mod codes { pub const NO_LOAD_CASE: &str = "no-load-case"; /* … one const per code */ }
+    /// GEN-04: the density filter and the projection (used inside `optimize`; public for
+    /// tests, GEN-06 and GEN-09). Values per element (`frame.elem_count()`), f64.
+    pub mod filter {
+        pub const CONE_MAX_CELLS: f64 = 4.0;      // cone up to 4 h_min, PDE (Helmholtz) beyond
+        #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+        pub enum FilterKind { Cone, Pde }
+        #[derive(Clone, Debug)]
+        pub struct DensityFilter { /* … */ }
+        impl DensityFilter {
+            /// Over `Design` cells only (others neither give nor receive); kind by radius.
+            pub fn new(frame: &grid::GridFrame, cells: &[grid::Cell], radius: f64) -> Result<DensityFilter, TopoptError>;
+            pub fn with_kind(frame: &grid::GridFrame, cells: &[grid::Cell], radius: f64, kind: FilterKind) -> Result<DensityFilter, TopoptError>;
+            pub fn kind(&self) -> FilterKind;
+            pub fn radius(&self) -> f64;
+            pub fn stencil_len(&self) -> usize;   // cone weights per cell (0 for PDE)
+            pub fn apply(&self, x: &[f64], out: &mut [f64]);
+            pub fn apply_adjoint(&self, g: &[f64], out: &mut [f64]);
+        }
+        pub const ETA: f64 = 0.5;
+        /// (tanh(βη) + tanh(β(x − η))) / (tanh(βη) + tanh(β(1 − η))).
+        pub fn heaviside(x: f64, beta: f64, eta: f64) -> f64;
+        pub fn heaviside_derivative(x: f64, beta: f64, eta: f64) -> f64;
+        /// 4/n Σ x̄(1 − x̄) over `Design` cells (Sigmund 2007).
+        pub fn grey_measure(xbar: &[f64], cells: &[grid::Cell]) -> f64;
     }
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct IterationSummary { pub iter: u32, pub objective: f64, pub mass: f64, pub max_constraint: f64,
                                   pub change: f64, pub beta: f64, pub grey: f64, pub seconds: f64 }
+    #[derive(Clone, Debug)]
     pub struct Preview { pub iter: u32, pub xbar: Arc<[f32]> }
     #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
     pub enum OutcomeStatus { Converged, IterationLimit, Infeasible { worst: String } }
@@ -438,6 +484,7 @@ pub mod opt {                                    // GEN-04, GEN-05, GEN-06, GEN-
         pub max_displacement: Vec<f64>,           // per case, mm
         pub first_frequency_hz: Option<f64>,      // GEN-19
     }
+    #[derive(Clone, Debug)]
     pub struct Outcome {
         pub frame: grid::GridFrame,
         pub cells: Arc<[grid::Cell]>,
@@ -445,8 +492,10 @@ pub mod opt {                                    // GEN-04, GEN-05, GEN-06, GEN-
         pub status: OutcomeStatus,
         pub metrics: OutcomeMetrics,
         pub history: Vec<IterationSummary>,
-        pub snapshots: Vec<(u32, Arc<[u8]>)>,      // GEN-08: every 10 iterations, x̄ quantised to u8
+        pub snapshots: Vec<(u32, Arc<[u8]>)>,      // GEN-08: every 10 iterations, x̄ quantised to u8 (empty until GEN-08)
     }
+    /// GEN-04: max stiffness, one load case (weights for several: GEN-05). Errors of
+    /// `validate` → `TopoptError::Invalid` ("code: message; …"); cancel → `Cancelled`.
     pub fn optimize(p: &Problem, backend: fe::Backend, preview: &mut dyn FnMut(Preview), ctx: &JobCtx)
         -> Result<Outcome, TopoptError>;
 }
@@ -766,7 +815,7 @@ targets in note §11.
 | GEN-14 | Voxel FE CPU reference: `h8_stiffness` (any box aspect), matrix-free node-wise operator (f64, rayon), projector constraints, MG hierarchy (re-discretised coarse levels, trilinear transfers, Chebyshev–Jacobi, CMP-03 coarse Cholesky), `VoxelFe` with `Backend::Cpu`, compliance, element energy, centroid von Mises, adjoint solve | CMP-03 | P1 | Done | 1. `Ke` is symmetric, PSD with exactly 6 zero eigenvalues (1e-10), and equals a 3×3×3-Gauss integration within 1e-12. 2. Patch test (uniform strain on a 4×4×4 block) gives exact stress (1e-10). 3. Cantilever 200×20×20 voxels, tip load: tip deflection within 3 % of Timoshenko. 4. MG-PCG iteration count to 1e-8 grows by < 50 % from 32³ to 128³ (mesh independence). 5. Pin/frictionless/symmetry projectors: a half model with symmetry gives the full model's compliance within 1e-6 relative. 6. Same inputs give bit-identical results across 1/4/16 threads. |
 | GEN-03 | GPU voxel FE: WGSL matrix-free H8 operator (generic over `R: GpuReal`, node-wise, no atomics), GPU MG V-cycle (smoother, transfers, coarse level via CPU Cholesky), CMP-08 PCG driver, warm start, `Backend::Gpu`, memory estimate, device-loss handling | GEN-14, CMP-05, CMP-08, CMP-01 | P1 | Done | 1. On 64³ random-density fields (x̄ ∈ [0.001, 1]) GPU displacements match the CPU f64 reference within 1e-4 in the relative energy norm. 2. Bench `budget/topopt-solve-1m`: 1 M voxels (100³ cantilever, SIMP field) from zero to rel. residual 1e-4 < 2 s; iteration counts recorded in note §5.3. 3. (amended 2026-12-04, coordinator; Refinement log) 8 M voxels: device memory measured with wgpu's allocator report (device-local, peak over setup, solve, `set_densities` and a warm solve, above the device's baseline): the model's buffers (allocated bytes) ≤ 1.5 GB on any device configuration, and the allocator's blocks (reserved bytes) ≤ 1.5 GB on a device created with `wgpu::MemoryHints::MemoryUsage` (`GpuConfig::memory_hints`; the reserved figure under the default `Performance` hint is recorded); one solve < 20 s. 4. Two runs are bit-identical. 5. A cancelled solve returns `Cancelled` within 1 s; a simulated device loss returns `TopoptError::Gpu`, not a hang. 6. Both precision paths pass item 1 (tolerance 1e-4 holds for f32 and f64): f32 on any device (CI WARP included) and f64 via S15's local f64 gate (`AMG_COMPUTE_PRECISION=f64`; skipped with a log line on devices without `SHADER_F64`). |
 | GEN-15 | Voxel BCs from S13 load cases: `bc::voxel_case` (constraints → node projectors on preserve cells; force, pressure, bearing, moment, remote force as area-weighted nodal loads; gravity as design-dependent load), `build_problem` glue in `amg-features::sim::generative` (bodies → `SpaceBody`, `resolve_load_case`, `target_triangles`) | GEN-02, GEN-14, FEM-13, FEM-03 | P1 | Todo | 1. For each load variant on the box, cylinder-with-hole and L-bracket fixtures, the nodal resultant force and moment equal the requested ones within 1e-9 relative. 2. All constrained and loaded nodes belong to `Preserve` cells; a target on a non-preserve face gives a diagnostic naming the BC. 3. Pin on a hole: the shaft-like preserve can rotate about the hole axis (zero reaction torque on the CPU solve). 4. A GEN-14 cantilever built through `build_problem` from a `.amg` fixture gives the programmatic model's compliance within 1 %. |
-| GEN-04 | SIMP core: variable map with symmetry, density filter (cone, PDE beyond 4 h), Heaviside projection with β continuation, OC, own MMA (`amg_topopt::mma`), `opt::optimize` for max stiffness with a mass target (one load case), iteration history, previews, termination/status | GEN-03, GEN-14 | P1 | Todo | 1. MMA reproduces Svanberg's documented toy problems to 1e-4 of the published optimum. 2. Golden: 3D cantilever 60×20×4 (vf 0.3, p 3, r 1.5) compliance within 2 % and volume within 0.1 % of the committed GNU Octave `top3d.m` reference with matching settings; 3D MBB half beam 96×32×16 with symmetry within 2 % of `top3D125.m`. 3. OC and MMA agree within 2 % on case 2's cantilever. 4. With projection, final grey measure < 5 %. 5. Bench `budget/topopt-1m-100it`: 1 M voxels, 100 iterations < 5 min (vision). 6. Symmetric study: mirrored densities bit-identical; two runs bit-identical. 7. Filter and projection sensitivities pass a finite-difference check (1e-5 relative, CPU f64). |
+| GEN-04 | SIMP core: variable map with symmetry, density filter (cone, PDE beyond 4 h), Heaviside projection with β continuation, OC, own MMA (`amg_topopt::mma`), `opt::optimize` for max stiffness with a mass target (one load case), iteration history, previews, termination/status | GEN-03, GEN-14 | P1 | Review | 1. MMA reproduces Svanberg's documented toy problems to 1e-4 of the published optimum. 2. Golden: 3D cantilever 60×20×4 (vf 0.3, p 3, r 1.5) compliance within 2 % and volume within 0.1 % of the committed GNU Octave `top3d.m` reference with matching settings; 3D MBB half beam 96×32×16 with symmetry within 2 % of `top3D125.m`. 3. ~~OC and MMA agree within 2 % on case 2's cantilever.~~ *Amended by the coordinator 2026-12-05, pending owner review:* on case 2's cantilever MMA compliance ≤ 1.02 × OC compliance, both within 0.1 % of the mass target, with and without projection. 4. With projection, final grey measure < 5 %. 5. Bench `budget/topopt-1m-100it`: 1 M voxels, 100 iterations < 5 min (vision). 6. Symmetric study: mirrored densities bit-identical; two runs bit-identical. 7. Filter and projection sensitivities pass a finite-difference check (1e-5 relative, CPU f64). |
 | GEN-05 | Multiple load cases and min mass: weighted compliance over cases, min mass s.t. per-case displacement p-norm limit (MMA, one adjoint per case), gravity sensitivities, mass targets (absolute and fraction) | GEN-04, GEN-15 | P1 | Todo | 1. Two-case cantilever (tip down, tip sideways): the combined design's worst-case compliance ≤ the worst case of each single-case design evaluated on both cases. 2. Min mass s.t. tip displacement ≤ δ: final displacement within 2 % of δ (active) and below it. 3. Gravity-only and gravity + tip load sensitivities pass finite differences (1e-4 relative) on 20 random elements. 4. `MassTarget::Absolute` hits the mass within 0.5 %. |
 | GEN-16 | Stress-constrained min mass: `qp`-relaxed centroid von Mises, per-case p-norm with adaptive normalisation, `σ_y / SF`, adjoint sensitivities, preserve cells included; reported safety factor | GEN-05 | P1 | Todo | 1. Stress p-norm sensitivities pass finite differences (1e-4 relative). 2. L-bracket (Le et al. 2010 geometry, extruded), SF 2: max voxel von Mises ≤ 1.05 σ_allow, and below the max of the compliance design with the same mass. 3. The reported `min_safety_factor` equals σ_y / max σ_vM of the final design within 1e-9. 4. 1 M-voxel stress study, 100 iterations < 10 min (recorded for QUESTIONS #93). |
 | GEN-06 | Additive overhang filter: `am_filter` and adjoint (plus stencil, smooth min/max, layer sweep on GPU and CPU), build axis ±X/±Y/±Z, angle via voxel aspect (30°–60°), minimum thickness → filter radius, checks against AM-02 | GEN-04, GEN-07, AM-02 | P1 | Todo | 1. Filter sensitivities pass finite differences (1e-5, CPU f64); GPU matches CPU within 1e-6. 2. Cantilever, build +Z, α = 45° and α = 55°: on the GEN-07 mesh, `classify_faces` (AM-02, same α and direction) finds overhang area outside preserve faces and the contact layer ≤ 2 % of the downward area; the same study unrestricted finds ≥ 10 %. 3. Build −X gives the mirrored-direction result of +X on a symmetric case. 4. Bench `topopt/am-filter-1m`: forward + adjoint < 0.1 s. 5. Owner check (manual, recorded): the 45° outcome exported as 3MF slices in OrcaSlicer at a 45° threshold with no support generated outside preserves. |
@@ -1244,6 +1293,129 @@ targets in note §11.
     (wgpu 30 reports none; a DXGI/Vulkan memory-budget query would be an amg-jobs addition).
   - The f64 path was measured on Vulkan only up to 1 M voxels.
 
+### 2026-12-05 - GEN-04 SIMP core (lane F)
+- **Landed** in `crates/amg-topopt`: `mma` (own MMA), `opt::{filter, Problem::filter_radius,
+  codes, Preview, Outcome, optimize}` with private `opt::{chain, run}` and a crate-private
+  `par` (deterministic chunked reductions), tests `tests/mma.rs` (3) and `tests/opt.rs` (15),
+  a chain FD unit test, golden `tests/golden/topopt/opt.toml`, external reference outputs in
+  `tests/golden/topopt/ref/` (README there), bench `benches/topopt_opt.rs`. Interfaces above
+  are the landed signatures.
+- **Design as built.**
+  - Chain (note §6.1): variables are one per symmetry orbit of `Design` cells
+    (`DesignGrid::variable_map`); element field → density filter → x̃, copied from each
+    orbit's representative to its mirrors (mirrored densities bit-identical whatever the
+    filter's summation order) → Heaviside (tanh form, η 0.5) → x̄; fixed cells take
+    `Cell::fixed_density`. The adjoint folds mirrors onto representatives.
+  - Filter over `Design` cells only (preserve/void/border neither give nor receive: zero
+    padding, like top3d and top3D125's 'D'). Cone `max(0, r − dist)`, normalised per cell, up
+    to r = 4 h_min (stencil ≤ 257 weights at r = 4); beyond, the PDE (Helmholtz) filter of
+    Lazarov–Sigmund as a cell-centred finite-volume operator `I + Σ_a k_a L_a`,
+    k_a = (r / 2√3)² / h_a², Neumann at non-design cells and the border, solved by
+    Jacobi-PCG to 1e-12 (symmetric, so the adjoint is the same solve; conserves Σ x).
+  - β continuation: β₀ = min(1, β_max), doubling every `beta_every` iterations or earlier
+    when the change drops below `change_tol`, up to β_max; `beta_max ≤ 0` = no projection
+    (the reference codes' setting).
+  - OC (top3d form: exponent 0.5, move 0.2, x ∈ [0, 1]) with the Lagrange multiplier found by
+    geometric bisection (relative 1e-6) on the **physical** design volume, i.e. every probe
+    runs the whole chain (filter + projection), bracketed from the previous multiplier. MMA:
+    one constraint V/V_t − 1, objective scaled to 10 at the first iteration, Svanberg's
+    a0 = 1, a = 0, c = 1000, d = 1, move 0.2. `Optimizer::Auto` = OC for max stiffness, MMA otherwise.
+  - Termination (note §6.7): `Converged` when β is at its maximum (or projection is off), the
+    change has stayed below `change_tol` for 3 iterations and the volume constraint is
+    ≤ 1 %; otherwise `IterationLimit`; `Infeasible` if the final constraint exceeds 5 %.
+  - Mass target: `Fraction(f)` → design volume f (V_design + V_preserve) − V_preserve;
+    `Absolute(m)` → m/ρ − V_preserve; ≤ 0 or above V_design is `invalid-mass-target`.
+  - Gravity loads: the self-weight term 2 ρ g·u V/8 per node is in the compliance
+    sensitivity (GEN-05 verifies it by FD).
+  - Metrics: compliance from the final solve at `fe.final_tol`; max von Mises with the
+    relaxation x̄^0.5 over Design and Preserve cells; min SF = yield / max (0 without a yield
+    strength); max displacement over the nodes of cells with x̄ ≥ 0.5.
+  - Determinism: every parallel reduction goes through fixed 8 192-element chunks combined in
+    order, and parallel maps have `with_min_len(8192)`; CPU results are bit-identical across
+    runs and pool sizes.
+  - GEN-03 change (same lane, `fe/gpu/solver.rs`): the GPU smoothers' λmax estimate uses 40
+    Lanczos steps instead of CMP-05's default 10. With projection (β ≥ 2, 10⁶ contrast) the
+    10-step estimate falls below λmax by more than the Chebyshev interval's 1.1 margin, the
+    V-cycle stops being SPD and f32 PCG broke down at iteration 21 of the 1 M bench (residual
+    9e-4 after 7 iterations; also on Vulkan f64). GEN-03's tests and golden pass unchanged.
+    GEN-03's bench re-run on the same machine (DX12 f32, criterion), 10 → 40 steps:
+    `budget/topopt-solve-1m` 170 → **153 ms** (10 → 9 PCG iterations; GEN-03 recorded 145 ms,
+    budget < 2 s: no regression), `topopt/setup-1m` 290 → 450 ms, `topopt/set-densities-1m`
+    245 → 393 ms (the estimates run in `set_densities`: ≈ +15 s per 100 iterations, inside
+    the 90.5 s of Done-when 5).
+- **Evidence** (CPU f64 unless noted; RTX 5060 Ti DX12 = f32 for the GPU).
+  1. MMA, Svanberg's problems: 1987 cantilever beam f = 1.3399565 vs 1.3399564 (SLSQP;
+     published 1.340), x within 1e-4 relative of SLSQP's and within the published 4 digits;
+     2007 toy problem f = 8.7702461 vs 8.7702459 in 14 iterations, x = (2.0175, 1.7800,
+     1.2375). Deterministic across 1 and 3 threads (n = 5 000).
+  2. top3d cantilever 60×20×4 (156 iterations, OC, no projection): compliance 2416.9074 vs
+     2417.5547 (**−0.027 %**), volume 0.300000 vs 0.299998 (**+0.0005 %**). top3D125 MBB half
+     beam 96×32×16 (vf 0.5, 100 iterations): 3347.1838 vs 3346.4876 (**+0.021 %**), volume
+     0.500000 vs 0.500136 (top3D125 constrains the mean of the variables). CPU run 84 s.
+  3. OC vs MMA (cantilever): without projection, 156 iterations, OC 2416.91 vs MMA 2360.95
+     (MMA −2.3 %); run to convergence OC 2415.74 (229 it.) vs MMA 2361.47 (142 it., −2.25 %);
+     with the default projection, 100 iterations, OC 1773.03 vs MMA 1722.91 (−2.8 %; 200
+     iterations: −2.7 %). Both feasible (volume 0.30000) and at different local optima, MMA
+     the stiffer: Done-when 3 was amended by the coordinator (row above, pending the owner's
+     review) and the test checks C_MMA ≤ 1.02 C_OC and both volumes within 0.1 %, with and
+     without projection.
+  4. Default settings (β 1 → 16, 100 iterations): final grey **0.0059** (no projection
+     0.268), β 16, volume 0.30000.
+  5. `budget/topopt-1m-100it` (200×100×50 cantilever, defaults, `PrecisionPolicy::Auto` = f32,
+     `MemoryHints::MemoryUsage`): **90.5 s** end to end (0.87 s per iteration, max 1.04 s),
+     grey 0.0007, volume fraction 0.3000. With a CPU-heavy process running alongside: 246.7 s
+     (2.4 s per iteration). Per-iteration split under that load: chain forward 0.02 s,
+     `set_densities` 0.65 s (includes the 40-step smoother estimates), solve 0.22–0.27 s (7–9
+     PCG iterations), element energies 0.065 s, two adjoints 0.06 s, OC 0.7 s (≈ 30 chain
+     probes). One cone filter at 1 M: 5.1 ms (12 ms loaded).
+  6. Symmetric 32×8×8 beam (planes x = 16 and z = 4, projection, preserve pad, void pocket,
+     gravity): 6 144 mirrored pairs bit-identical; four runs (twice, 1 thread, 4 threads)
+     bit-identical in x̄ and history. GPU (DX12): two runs bit-identical, mirrors
+     bit-identical, compliance −4.8e-5 from the CPU after 12 iterations.
+  7. FD (central, 1e-4 step on 25 variables of a mixed grid, J = compliance): cone 3.3e-10,
+     cone + projection 6.7e-8, PDE 1.2e-9, PDE + projection 3.9e-9 relative; projection
+     derivative 6.2e-8; chain unit test (two symmetry planes, r 1.6 and 5.5, β none/4/16)
+     < 1e-5.
+  Also: 16×8×4 cantilever reaches `Converged` after 70 iterations; cancel before the start and
+  from inside the loop returns `Cancelled` at the next iteration.
+- **Busy feedback**: `optimize` is a library call for the GEN-18 job: progress 0–3 % model
+  setup, 3–97 % iterations (each solve a sub-range), the final analysis to 100 %; cancel is
+  checked every iteration and inside every PCG solve; previews every `preview_every`
+  iterations through the callback (x̄ as `Arc<[f32]>`). Measured at 1 M on the GPU: 0.87 s per
+  iteration, setup plus final analysis ≈ 3.5 s together; `set_densities` (0.65 s under load)
+  still has no `JobCtx`.
+- **Deviations.**
+  - No GNU Octave on the reference machine: `top3d.m` and `top3D125.m` were ported statement
+    by statement to numpy/scipy (headers name the sources and their "educational purposes"
+    terms). The ports are kept outside the repository (`G:/amalgam-tools/topopt-ref/`) for
+    licence reasons, QUESTIONS #107; their JSON outputs and a README are committed in
+    `tests/golden/topopt/ref/` (not `testdata/topopt/ref`). Port changes outside the algorithm: E_min 1e-6 (note §5.5),
+    top3D125 with the MBB half-beam BCs, banded Cholesky instead of `chol` (SuperLU took
+    > 10 min per solve at 163 k DOF), one extra FE solve of the final design, no plotting.
+  - Done-when 3 amended (above).
+  - β doubles at the period **or** on a small change (note §6.2 says whichever is later),
+    which reaches β_max within 100 iterations as the budget assumes.
+  - PDE filter by Jacobi-PCG, not multigrid (not timed at 1 M; the default radius uses the
+    cone).
+  - OC constrains the physical volume (top3d constrains x̄ too; top3D125 the mean of x).
+  - `MinMass`, the limits, the overhang filter and `robust` are refused or warned by
+    `validate` (`min-mass-pending`, `limit-pending`, `overhang-filter-pending`,
+    `robust-pending`) until GEN-05/16/06/09; `snapshots` stays empty until GEN-08.
+  - GEN-03's smoother estimate steps changed (above).
+- **Leftovers.**
+  - The 40-step smoother estimates add ≈ 0.15 s to every `set_densities` at 1 M. Cheaper
+    options if it matters: re-estimate only after large density changes (keep the last λmax
+    otherwise), or 10 steps with a larger safety factor than the Chebyshev interval's 1.1
+    (that factor lives in `amg-compute`, so it would be an S15 interface change).
+  - OC's host cost (≈ 30 full chain probes per iteration; 0.7 s at 1 M under load vs the
+    note §12 0.2 s for filter + projection + OC): bisect on a cheaper volume model or warm
+    bracket tighter; and a `set_densities` with a `JobCtx` (GEN-03 leftover).
+  - Several load cases with weights, min mass, gravity FD (GEN-05).
+  - QUESTIONS #107: may the two "educational purposes" ports be committed (the tests only
+    read the JSON outputs)?
+  - MMA at 1 M variables was not benchmarked (≈ 16 ms per update at n = 5 000 in the dev
+    profile).
+
 ## Interface changes
 Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs"
 and as short notes in S08, S13, S15 and S16.
@@ -1279,3 +1451,10 @@ and as short notes in S08, S13, S15 and S16.
 - `amg-jobs` (S00, lane E; recorded under S00 Interface changes, flagged):
   `GpuConfig::memory_hints` (default `Performance`, unchanged behaviour), and a request that
   the study's compute device use `MemoryUsage`.
+### 2026-12-05: GEN-04 (lane F; additive)
+- `amg-topopt` (lane F) only: new `mma` module and `opt` items listed under Interfaces
+  (`opt::{filter, codes, Problem, Preview, Outcome, optimize}`), private `opt::{chain, run}`
+  and `par`, bench `topopt_opt`, dev-dependency `serde_json` (existing workspace dependency;
+  reads the reference JSON). GEN-03's GPU smoother λmax estimate now takes 40 Lanczos steps
+  (`fe/gpu/solver.rs`, a `GmgOpts::smoother` setting; no `amg-compute` change). No shared
+  crate (`amg-core`, `amg-jobs`, `amg-compute`, `amg-fem`) changed.

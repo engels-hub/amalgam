@@ -27,6 +27,9 @@ amg-mesh = { workspace = true, features = ["corpus"] }
 amg-testkit.workspace = true
 criterion.workspace = true
 toml.workspace = true
+# GEN-04: reads the reference results in tests/golden/topopt/ref/*.json (existing workspace
+# dependency).
+serde_json.workspace = true
 
 [[bench]]
 name = "voxelize"
@@ -34,6 +37,10 @@ harness = false
 
 [[bench]]
 name = "topopt_solve"
+harness = false
+
+[[bench]]
+name = "topopt_opt"
 harness = false
 
 [lints]

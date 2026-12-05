@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use amg_compute::gpu::{ComputeCtx, GpuVec};
-use amg_compute::iter::{PcgOpts, RefineOpts, SolveStats, pcg_gpu, refine};
+use amg_compute::iter::{ChebyshevOpts, PcgOpts, RefineOpts, SolveStats, pcg_gpu, refine};
 use amg_compute::mg::{Gmg, GmgOpts, GridLevelOperator};
 use amg_compute::precision::{GpuReal, Precision};
 use amg_compute::prim::Primitives;
@@ -31,6 +31,14 @@ use crate::TopoptError;
 /// On the f32 path, tolerances at or above this run one f32 PCG; tighter ones go through f64
 /// refinement. 1e-5 keeps the optimisation loop's 1e-4 (note §5.5) on the plain path.
 pub(crate) const F32_DIRECT_TOL: f64 = 1e-5;
+
+/// Lanczos steps of each smoother's `λmax(D⁻¹A)` estimate (CMP-05 default 10). GEN-04: on
+/// the crisp fields of a projected optimisation (β ≥ 2, 10⁶ modulus contrast) 10 steps
+/// underestimate λmax by more than the Chebyshev interval's 1.1 margin, the V-cycle stops
+/// being positive definite and PCG breaks down (1 M-voxel cantilever, iteration 21: residual
+/// 9e-4 after 7 iterations). 40 steps hold through the 100 iterations of
+/// `budget/topopt-1m-100it` (cost included in its time).
+const ESTIMATE_STEPS: u32 = 40;
 
 /// Outer steps of the refinement at most.
 const MAX_OUTER: u32 = 20;
@@ -128,7 +136,10 @@ impl<R: GpuReal> GpuSolver<R> {
             post_smooth: s.smoother_sweeps,
             // Five fine-level vectors less (S14 GEN-03 Done-when 3: 8 M voxels in 1.5 GB).
             keep_estimate_buffers: false,
-            ..GmgOpts::default()
+            smoother: ChebyshevOpts {
+                estimate_steps: ESTIMATE_STEPS,
+                ..ChebyshevOpts::default()
+            },
         };
         let count = model.cons.len();
         let mut groups = Vec::with_capacity(count);

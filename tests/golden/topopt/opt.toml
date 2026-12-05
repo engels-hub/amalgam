@@ -1,0 +1,34 @@
+# GEN-04 golden: SIMP optimisation results (amg_topopt::opt::optimize, Backend::Cpu).
+# Checked by crates/amg-topopt/tests/opt.rs: each measured value must stay within `tol` of
+# `value`. The external references (top3d / top3D125 ports) are in ref/. Rewrite with
+# AMG_BLESS=1 (refused in CI).
+
+[cantilever_60x20x4_compliance]
+note = "top3d cantilever, vf 0.3, p 3, r 1.5, no projection, OC, top3d's iteration count"
+tol = 2.416907421662414
+value = 2416.907421662414
+
+[cantilever_60x20x4_mma_compliance]
+note = "the Done-when 2 cantilever with MMA, top3d's iteration count"
+tol = 2.360948014926523
+value = 2360.9480149265232
+
+[cantilever_projection_grey]
+note = "Done-when 4, default settings"
+tol = 0.01
+value = 0.005925222021116298
+
+[fd_cone_projection_worst]
+note = "Done-when 7: worst relative FD difference (must stay < 1e-5)"
+tol = 0.00001
+value = 0.00000006668378850640787
+
+[fd_pde_projection_worst]
+note = "Done-when 7: worst relative FD difference (must stay < 1e-5)"
+tol = 0.00001
+value = 0.0000000038489333536576956
+
+[mbb_half_96x32x16_compliance]
+note = "top3D125 MBB half beam, vf 0.5, p 3, r 1.5, no projection, OC"
+tol = 3.3471837865710263
+value = 3347.1837865710263

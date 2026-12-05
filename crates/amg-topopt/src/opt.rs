@@ -1,8 +1,15 @@
 //! Optimisation problem description and outcome metrics (note §6).
 //!
 //! GEN-01 adds the serialized types the `gen.study` record stores: objective, limits,
-//! manufacturing methods, settings, and the outcome status and metrics. GEN-04 and later add
-//! `Problem`, `optimize` and the outcome itself.
+//! manufacturing methods, settings, and the outcome status and metrics. GEN-04 adds the SIMP
+//! loop: [`Problem`], [`optimize`], [`Outcome`], [`Preview`], the density filter and the
+//! Heaviside projection ([`filter`]); the optimisers are OC (here) and MMA ([`crate::mma`]).
+
+mod chain;
+pub mod filter;
+mod run;
+
+pub use run::{Outcome, Preview, Problem, codes, optimize};
 
 use serde::{Deserialize, Serialize};
 
@@ -167,9 +174,11 @@ pub struct OptSettings {
     pub penal: f64,
     /// Density filter radius, mm; `None` = `max(1.5 h, t_min / 2)`.
     pub filter_radius: Option<f64>,
-    /// Final Heaviside sharpness (16).
+    /// Final Heaviside sharpness (16); `≤ 0` switches the projection off (`x̄ = x̃`, the
+    /// classic density-filter scheme of `top88`/`top3d`).
     pub beta_max: f64,
-    /// β doubles every this many iterations (20).
+    /// β doubles every this many iterations (20), or earlier once the largest design change
+    /// drops below `change_tol`.
     pub beta_every: u32,
     /// Iteration limit (100).
     pub max_iter: u32,
