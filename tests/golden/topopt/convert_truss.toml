@@ -1,0 +1,28 @@
+# Golden metrics for topopt/convert_truss. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.0001
+area_rel = 0.0001
+bbox_abs = 0.001
+
+[metrics]
+volume = 3958.7586394337427
+area = 3696.621257869568
+vertices = 1551
+triangles = 3182
+boundary_edges = 0
+non_manifold_edges = 0
+euler = -40
+
+[metrics.bbox]
+min = [
+    0.9599999999999991,
+    1.4243271392603702,
+    0.37528555426709076,
+]
+max = [
+    46.08000000000269,
+    22.682404522752574,
+    23.7279803961813,
+]

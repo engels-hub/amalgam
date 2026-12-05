@@ -1,4 +1,5 @@
-//! Generative studies (S14, lane F): the `gen.study` extension record (GEN-01).
+//! Generative studies (S14, lane F): the `gen.study` extension record (GEN-01) and the outcome
+//! body (GEN-07).
 //!
 //! A design holds any number of generative studies as extension records `gen.study`
 //! (`ExtKey { kind, id }`), built exactly like S13's `fem.study`: the record is one JSON
@@ -21,6 +22,10 @@
 //! - **Precheck.** [`GenStudy::precheck`] is Fusion's "ready to generate" check, a pure function
 //!   shared by the UI and the CLI; each finding has a stable [`codes`] name.
 //!
+//! - **Outcome body** (GEN-07): [`CreateOutcomeBody`] converts an outcome into a mesh or
+//!   implicit body, stored as the baked payload of a `gen.outcome_body` feature
+//!   ([`OutcomeBodyFeature`]) added in one undo entry.
+//!
 //! The voxel grid, BC mapping and the run job are GEN-02, GEN-15 and GEN-18.
 
 use std::collections::BTreeSet;
@@ -41,8 +46,13 @@ use serde::{Deserialize, Serialize};
 
 use super::{LoadCaseDef, SimError, SimRef, hash_bytes, hash_u64};
 
+mod body;
 mod precheck;
 
+pub use body::{
+    CreateOutcomeBody, OUTCOME_BODY_KIND, OutcomeBodyFeature, OutcomeBodyKind, OutcomeBodyPlan,
+    payload_hash, space_bodies,
+};
 pub use precheck::MemoryBudget;
 
 /// Extension kind of a generative study.
@@ -305,6 +315,9 @@ pub enum GenError {
     /// Topology-optimisation error.
     #[error(transparent)]
     Topopt(#[from] amg_topopt::TopoptError),
+    /// The document refused an edit (GEN-07: applying an outcome body).
+    #[error(transparent)]
+    Command(#[from] amg_doc::CommandError),
     /// The job was cancelled.
     #[error("operation cancelled")]
     Cancelled,

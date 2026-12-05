@@ -508,22 +508,44 @@ pub mod am {                                     // GEN-06 (used inside opt; pub
     pub fn am_filter_adjoint(f: &grid::GridFrame, cells: &[grid::Cell], build: AxisDir, x: &[f32], d_out: &[f32], d_x: &mut [f32]);
 }
 
-pub mod convert {                                // GEN-07
+pub mod convert {                                // GEN-07 (landed: src/convert.rs)
     use super::*;
+    pub const DEFAULT_SMOOTHING: f64 = 0.5;       // σ = 0.75 h_min
+    pub const MAX_SMOOTHING_VOXELS: f64 = 1.5;    // σ at smoothing 1, in h_min
+    pub const BAND_CELLS: f64 = 4.0;              // stored distance band, conversion cells
+    pub const BRIDGE_VOXELS: f64 = 1.0;           // grid grown by w − |d_P| within w = 1.0 h_min of P
+    pub const MAX_SAMPLES: usize;                 // = amg_implicit::grid::MAX_DENSE_SAMPLES (2²⁸)
+    pub const PRESERVE_DECIMATE_BAND: f64 = 0.5;  // conversion cells around preserve bodies …
+    pub const PRESERVE_DECIMATE_TOLERANCE: f64 = 0.01; // … where decimation keeps |f| ≤ 0.01 mm
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct ConvertOpts {
         pub iso: f32,                             // 0.5
-        pub smoothing: f64,                       // 0..1 → σ = 0..1.5 h
+        pub smoothing: f64,                       // 0..=1 → σ = 0..1.5 h_min (default 0.5)
         pub cell_size: Option<f64>,               // None = h_min / 2
         pub blend: Option<f64>,                   // preserve smooth-union radius; None = h_min
     }
     impl Default for ConvertOpts { fn default() -> Self; }
-    /// Density → redistanced SampledGrid → (∪_blend preserves) − (obstacles ⊕ offset).
+    impl ConvertOpts {
+        pub fn validate(&self) -> Result<(), TopoptError>;          // Invalid naming the field
+        pub fn cell_for(&self, f: &grid::GridFrame) -> f64;
+        pub fn blend_for(&self, f: &grid::GridFrame) -> f64;
+        pub fn sigma_for(&self, f: &grid::GridFrame) -> f64;
+    }
+    /// Density → cubic resample → redistance (axis crossings + fast sweeping) → volume-preserving
+    /// Gaussian → `SampledGrid::from_dense` → `(offset(G, ramp(|d_P|)) ∪_blend P) − (O ⊕ offset)`.
+    /// With preserves the preserve cells are left out of G (note §8.2 as built, GEN-07 log).
     pub fn outcome_sdf(o: &opt::Outcome, preserves: &[grid::SpaceBody], obstacles: &[grid::SpaceBody],
                        opts: &ConvertOpts, ctx: &JobCtx) -> Result<amg_implicit::SdfGraph, TopoptError>;
-    /// `to_mesh` (IMP-04) at the conversion cell size; closed, oriented, manifold.
-    pub fn outcome_mesh(g: &amg_implicit::SdfGraph, opts: &ConvertOpts, gpu: Option<&amg_implicit::GpuEvaluator>,
-                        ctx: &JobCtx) -> Result<(amg_mesh::IndexedMesh, amg_implicit::MeshReport), TopoptError>;
+    /// Steps 1–4 alone (the distance grid); `without_preserve_cells` as `outcome_sdf` does with preserves.
+    pub fn outcome_grid(o: &opt::Outcome, without_preserve_cells: bool, opts: &ConvertOpts, ctx: &JobCtx)
+        -> Result<amg_implicit::SampledGrid, TopoptError>;
+    /// `to_mesh` (IMP-04) at the conversion cell (opts, else the graph's grid cell), sharp features,
+    /// decimation to half a cell, finer near `preserves` (the bodies the graph was built with);
+    /// CPU sampling when the graph has mesh SDFs. Closed, oriented, manifold.
+    pub fn outcome_mesh(g: &amg_implicit::SdfGraph, preserves: &[grid::SpaceBody], opts: &ConvertOpts,
+                        gpu: Option<&amg_implicit::GpuEvaluator>, ctx: &JobCtx)
+        -> Result<(amg_mesh::IndexedMesh, amg_implicit::MeshReport), TopoptError>;
+    pub fn grid_cell_size(g: &amg_implicit::SdfGraph) -> Option<f64>;
 }
 
 pub mod store {                                  // GEN-18: blob `AMGGENO1` (note §10.2)
@@ -717,8 +739,9 @@ impl OutcomeQueue {
 pub fn load_outcome(d: &Design, key: &ExtKey, id: u32, blobs: &dyn amg_doc::BlobSource, ctx: &amg_jobs::JobCtx)
     -> Result<amg_topopt::opt::Outcome, GenError>;
 
-/// GEN-07: `gen.outcome_body` (v1). The body is a baked payload in slot 0; the feature records
-/// where it came from so it can be re-converted with other options.
+/// GEN-07 (landed: sim/generative/body.rs): `gen.outcome_body` (v1). The body is a baked
+/// payload in slot 0; the feature records where it came from so it can be re-converted.
+pub const OUTCOME_BODY_KIND: &str = "gen.outcome_body";
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OutcomeBodyFeature {
     pub study: ExtKey,
@@ -727,14 +750,28 @@ pub struct OutcomeBodyFeature {
     pub opts: amg_topopt::convert::ConvertOpts,
     pub output: OutcomeBodyKind,
     pub build: Option<amg_topopt::AxisDir>,      // additive outcomes: for S16 pre-orientation
+    pub payload: String,                         // payload_hash of the baked body (cache key)
 }
-#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum OutcomeBodyKind { Mesh, Implicit }
-/// Job: load outcome → convert → `AddFeature` with the baked body (one undo entry).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum OutcomeBodyKind { #[default] Mesh, Implicit }
+pub fn payload_hash(g: &BodyGeom) -> String;     // hex blake3 of a mesh; graph hash of an implicit body
+/// Preserve and obstacle bodies of the study as `SpaceBody`s (FEM-13 `StudyGeometry` surfaces).
+pub fn space_bodies(s: &GenStudy, d: &Design, e: &Evaluated, ctx: &amg_jobs::JobCtx)
+    -> Result<(Vec<amg_topopt::grid::SpaceBody>, Vec<amg_topopt::grid::SpaceBody>), GenError>;
+/// Job: convert → `OutcomeBodyPlan` (AddFeature + baked body, or EditFeature + replaced body).
+/// `data` is the outcome (until GEN-18's `load_outcome`); `replace` re-converts an existing feature.
 pub struct CreateOutcomeBody { pub key: ExtKey, pub outcome: u32, pub opts: amg_topopt::convert::ConvertOpts,
-                               pub output: OutcomeBodyKind, pub design: amg_doc::DesignSnapshot, pub eval: Arc<Evaluated> }
-impl amg_jobs::Job for CreateOutcomeBody { type Output = Command; type Error = GenError;
-    fn label(&self) -> std::borrow::Cow<'static, str>; fn run(self, ctx: &amg_jobs::JobCtx) -> Result<Command, GenError>; }
+                               pub output: OutcomeBodyKind, pub design: amg_doc::DesignSnapshot, pub eval: Arc<Evaluated>,
+                               pub data: Arc<amg_topopt::opt::Outcome>, pub replace: Option<FeatureId> }
+impl amg_jobs::Job for CreateOutcomeBody { type Output = OutcomeBodyPlan; type Error = GenError;
+    fn label(&self) -> std::borrow::Cow<'static, str>; fn run(self, ctx: &amg_jobs::JobCtx) -> Result<OutcomeBodyPlan, GenError>; }
+pub struct OutcomeBodyPlan { pub label: String, pub command: Command, pub payload: BodyGeom, pub name: String,
+                             pub mesh_report: Option<amg_implicit::MeshReport> }
+impl OutcomeBodyPlan {
+    pub fn feature(&self) -> Option<&OutcomeBodyFeature>;
+    /// One undo entry: `Document::add_feature_baked` (new) or `Document::edit_feature_baked` (re-convert).
+    pub fn apply(self, doc: &mut amg_doc::Document) -> Result<FeatureId, GenError>;
+}
 
 /// GEN-17: TET10 static FEA of a converted body with the outcome's load cases (note §9).
 pub struct ValidateOutcome { pub key: ExtKey, pub outcome: u32, pub body: BodyId,
@@ -755,13 +792,14 @@ pub enum GenError {
     #[error("outcome {0} not found")] NoOutcome(u32),
     #[error(transparent)] Sim(#[from] amg_features::sim::SimError),
     #[error(transparent)] Topopt(#[from] amg_topopt::TopoptError),
+    #[error(transparent)] Command(#[from] amg_doc::CommandError),   // GEN-07: applying an outcome body
     #[error("operation cancelled")] Cancelled,
 }
 impl From<amg_core::Cancelled> for GenError { .. }   impl amg_core::Diagnostic for GenError {}
 impl From<SymmetryIssue> for GenError { .. }        // Tilted → TiltedSymmetry
 inventory::submit! { ExtRegistration { kind: GEN_STUDY_KIND, version: GEN_STUDY_VERSION, migrate: migrate_gen_study } }
 pub fn migrate_gen_study(from: u32, v: serde_json::Value) -> Result<serde_json::Value, MigrationError>;   // 1 → identity
-// register_feature!(OutcomeBodyFeature, "gen.outcome_body", version = 1);
+register_feature!(OutcomeBodyFeature, "gen.outcome_body", version = 1);   // GEN-07
 ```
 
 `amg-ui::generative` exposes no API to other crates. It registers (UI-02) the Generative workspace
@@ -819,7 +857,7 @@ targets in note §11.
 | GEN-05 | Multiple load cases and min mass: weighted compliance over cases, min mass s.t. per-case displacement p-norm limit (MMA, one adjoint per case), gravity sensitivities, mass targets (absolute and fraction) | GEN-04, GEN-15 | P1 | Todo | 1. Two-case cantilever (tip down, tip sideways): the combined design's worst-case compliance ≤ the worst case of each single-case design evaluated on both cases. 2. Min mass s.t. tip displacement ≤ δ: final displacement within 2 % of δ (active) and below it. 3. Gravity-only and gravity + tip load sensitivities pass finite differences (1e-4 relative) on 20 random elements. 4. `MassTarget::Absolute` hits the mass within 0.5 %. |
 | GEN-16 | Stress-constrained min mass: `qp`-relaxed centroid von Mises, per-case p-norm with adaptive normalisation, `σ_y / SF`, adjoint sensitivities, preserve cells included; reported safety factor | GEN-05 | P1 | Todo | 1. Stress p-norm sensitivities pass finite differences (1e-4 relative). 2. L-bracket (Le et al. 2010 geometry, extruded), SF 2: max voxel von Mises ≤ 1.05 σ_allow, and below the max of the compliance design with the same mass. 3. The reported `min_safety_factor` equals σ_y / max σ_vM of the final design within 1e-9. 4. 1 M-voxel stress study, 100 iterations < 10 min (recorded for QUESTIONS #93). |
 | GEN-06 | Additive overhang filter: `am_filter` and adjoint (plus stencil, smooth min/max, layer sweep on GPU and CPU), build axis ±X/±Y/±Z, angle via voxel aspect (30°–60°), minimum thickness → filter radius, checks against AM-02 | GEN-04, GEN-07, AM-02 | P1 | Todo | 1. Filter sensitivities pass finite differences (1e-5, CPU f64); GPU matches CPU within 1e-6. 2. Cantilever, build +Z, α = 45° and α = 55°: on the GEN-07 mesh, `classify_faces` (AM-02, same α and direction) finds overhang area outside preserve faces and the contact layer ≤ 2 % of the downward area; the same study unrestricted finds ≥ 10 %. 3. Build −X gives the mirrored-direction result of +X on a symmetric case. 4. Bench `topopt/am-filter-1m`: forward + adjoint < 0.1 s. 5. Owner check (manual, recorded): the 45° outcome exported as 3MF slices in OrcaSlicer at a 45° threshold with no support generated outside preserves. |
-| GEN-07 | Outcome → body: `convert::outcome_sdf` (cubic resample, redistancing, smoothing, `SampledGrid::from_dense`, smooth union with exact preserves, minus offset obstacles), `outcome_mesh` (IMP-04), `gen.outcome_body` feature with baked payload, `CreateOutcomeBody` job (mesh or implicit body) | GEN-04, GEN-02, GEN-01, IMP-04, IMP-12, IMP-03, DOC-08 | P1 | Todo | 1. Cantilever outcome → mesh: closed, oriented, 0 non-manifold edges, 0 self-intersections (MESH-02); volume within 3 % of Σ x̄ V. 2. Preserve faces farther than the blend radius from a junction are reproduced within 0.05 mm (one-sided Hausdorff). 3. No output vertex lies inside an obstacle's offset by more than half a conversion cell. 4. Bench `topopt/convert-1m`: 1 M-voxel outcome → mesh < 20 s. 5. `gen.outcome_body` round-trips save/load and undo as one entry; re-converting with other smoothing replaces the payload. 6. Golden mesh stats (volume, area, bbox) in `tests/golden/topopt/`. |
+| GEN-07 | Outcome → body: `convert::outcome_sdf` (cubic resample, redistancing, smoothing, `SampledGrid::from_dense`, smooth union with exact preserves, minus offset obstacles), `outcome_mesh` (IMP-04), `gen.outcome_body` feature with baked payload, `CreateOutcomeBody` job (mesh or implicit body) | GEN-04, GEN-02, GEN-01, IMP-04, IMP-12, IMP-03, DOC-08 | P1 | Review | 1. Cantilever outcome → mesh: closed, oriented, 0 non-manifold edges, 0 self-intersections (MESH-02); volume within 3 % of Σ x̄ V. 2. Preserve faces farther than the blend radius from a junction are reproduced within 0.05 mm (one-sided Hausdorff). 3. No output vertex lies inside an obstacle's offset by more than half a conversion cell. 4. Bench `topopt/convert-1m`: 1 M-voxel outcome → mesh < 20 s. 5. `gen.outcome_body` round-trips save/load and undo as one entry; re-converting with other smoothing replaces the payload. 6. Golden mesh stats (volume, area, bbox) in `tests/golden/topopt/`. |
 | GEN-17 | Validation FEA: patch assignment of the converted body to load-case targets, re-targeted `LoadCase`, TET10 mesh (FEM-02/FEM-14), `solve_static` (FEM-04), `ValidationReport` in the outcome header, `ValidateOutcome` job | GEN-07, GEN-15, FEM-04, FEM-14 | P1 | Todo | 1. Converted cantilever: the tet mesher succeeds and the validation max displacement is within 10 % of the voxel prediction. 2. Reaction resultant equals the applied load within 1 %. 3. Every constrained or loaded target maps to ≥ 1 patch; a target that maps to none gives a diagnostic, not a panic. 4. The report is stored with the outcome and survives save/load. 5. Cancel in each phase returns within 1 s and leaves the record unchanged. 6. Validation runs only on request or as part of Create body, never automatically when an outcome finishes (QUESTIONS #94; kittest: a finished outcome has `validation == None`). |
 | GEN-18 | Run job and storage: `RunOutcome` (voxelise → map BCs → optimise → store), `store::{write, read}` (`AMGGENO1`), progress phases, cancel, live previews, `load_outcome`, out-of-date on arrival | GEN-01, GEN-15, GEN-04 | P1 | Todo | 1. A cantilever study generates from a `Document` as a job; progress reaches 1.0 through 4 named phases; cancel in each phase returns `Cancelled` within 1 s and leaves the record unchanged. 2. `store` round-trip is bit-identical; a 1 M-voxel outcome blob ≤ 6 MB. 3. Save→load keeps outcomes; `load_outcome` equals the in-memory outcome. 4. An edit during the run marks the arriving outcome `OutOfDate`. 5. Previews arrive every `preview_every` iterations; undo snapshots hold no blob bytes. |
 | GEN-13 | Generative workspace UI: workspace + toolbar, study browser, design-space tools (preserve, obstacle with offset, starting shape, symmetry, bounds) with colour overlays, BC dialogs reused from S13 with a preserve-only filter, objectives/limits, manufacturing, materials and settings dialogs, precheck panel, Generate/Cancel, live preview, outcome list with Create body / Validate | GEN-01, GEN-18, UI-02, UI-04, UI-05, RND-07, FEM-05 | P1 | Todo | 1. Kittest: create a study, mark a preserve and an obstacle, fix one preserve face, load another, pick a material → the record has exactly those items (one undo entry each). 2. Generate stays disabled while precheck has errors and enables when they are fixed. 3. Overlays: preserve green, obstacle red with its offset shell, follow upstream edits (snapshot). 4. During a 1 M-voxel run no frame exceeds 16 ms (trace) and the preview surface updates. 5. Dialogs accept expressions with units (`2 mm`, `45 deg`, `1.5 kg`). 6. The resolution control defaults to about 1 M voxels and has a "quick preview" button that runs the same study at about 125 k voxels (QUESTIONS #92); the preview result is marked as such and cannot be turned into a body without a note. 7. "Create body" creates a mesh body by default with an "implicit body" option (QUESTIONS #90). |
@@ -1416,6 +1454,108 @@ targets in note §11.
   - MMA at 1 M variables was not benchmarked (≈ 16 ms per update at n = 5 000 in the dev
     profile).
 
+### 2026-12-05 - GEN-07 outcome → body (lane F)
+- **Landed.** `crates/amg-topopt`: `convert` module (`ConvertOpts`, `outcome_sdf`,
+  `outcome_grid`, `outcome_mesh`, `grid_cell_size`, constants), tests `tests/convert.rs` (11),
+  golden `tests/golden/topopt/convert_truss.toml`, bench `benches/convert.rs`
+  (`topopt/convert-1m`, `topopt/convert-1m-sdf`). `crates/amg-features`: `sim::generative::body`
+  (`gen.outcome_body` v1 = `OutcomeBodyFeature`, `OutcomeBodyKind`, `payload_hash`,
+  `space_bodies`, `CreateOutcomeBody` job, `OutcomeBodyPlan::apply`), `GenError::Command`, test
+  `tests/sim_generative_body.rs` (4). `crates/amg-doc` (shared, additive):
+  `Document::edit_feature_baked` / `BakedTransaction::edit_feature_baked` (S01 Interface
+  changes, 2026-12-05) with a test in `tests/baked_feature.rs`. Interfaces above are the landed
+  signatures. No new dependency.
+- **Design as built** (note §8, with these choices):
+  - Resample: trilinear on the cell-centred x̄ to a cubic grid of cell c = h_min/2 (one extra
+    layer, x̄ = 0 outside the grid), so anisotropic voxels convert like cubic ones (test:
+    within 1.5 % of the cubic-voxel conversion of the same sphere).
+  - Redistance: interface distances at the cells next to the iso crossing from per-axis linear
+    crossings (d = 1/√Σ 1/θ²), then fast sweeping (8 orderings, Godunov update), clamped to
+    ±`BAND_CELLS`·c. Worst error against the exact distance of a sphere 0.0975 mm within
+    1.5 mm of the surface (c = 0.5).
+  - Smoothing: separable Gaussian, σ = smoothing · 1.5 h_min (default 0.5 → 0.75 h_min), then
+    a level shift found by bisection that keeps the enclosed volume (a gradient-normalised
+    smoothed-Heaviside estimate). Sphere r 6: raw 885.2 mm³, smoothing 1 876.7 mm³ after
+    meshing; the remaining ≈ 1 % is IMP-04's decimation on curved surfaces (without
+    decimation the meshed volumes agree within 0.5 %).
+  - Preserves: with exact preserve bodies the preserve cells are left out of the grid (they
+    are dilated by half a cell in GEN-02 and would bulge the faces). The design grid is grown
+    by w − |d_P| within w = `BRIDGE_VOXELS`·h_min = 1.0 h_min of P so it reaches the preserve
+    surface, then smooth-unioned with P (polynomial blend, radius `ConvertOpts::blend`,
+    default h_min). A 1.5-voxel bridge made a wider foot (volume +3.15 %, preserve faces
+    0.087 mm off with the voxel-accurate measure); 1.0 gives −0.56 % and 0.042 mm (Done-when 2).
+  - Obstacles: sharp difference with each obstacle's `MeshSdf` offset by its clearance.
+  - Mesh: IMP-04 `to_mesh` at c, sharp features, CPU backend when the graph holds mesh SDFs or
+    fields. Decimation to c/2 (= h_min/4): IMP-04's own step without preserves; with
+    preserves `outcome_mesh` runs the same MESH-07 chunked decimation itself, with a filter
+    that allows only |f| ≤ `PRESERVE_DECIMATE_TOLERANCE` = 0.01 mm at the tested points within
+    `PRESERVE_DECIMATE_BAND` = 0.5 c of a preserve body (coordinator decision, option B, see
+    Done-when 2). Flat preserve faces still decimate fully; only the fillet edges keep more
+    triangles.
+  - Feature: no inputs (rerunning a study is not a recompute); the body is baked slot 0.
+    The recompute cache key hashes feature data, not baked payloads, so the feature stores
+    `payload` (blake3 of the mesh, graph hash of an implicit body) and a re-conversion edits it
+    with the payload (`edit_feature_baked`, one undo entry).
+- **Evidence** (debug-optimised test profile, machine shared with other workers):
+  1. Cantilever (48×16×16, h = 1, two box preserves, one cylinder obstacle with 1 mm
+     clearance, 60 SIMP iterations, grey 0.0034): 2 106 triangles (25 376 before decimation),
+     0 boundary edges, 0 non-manifold edges, 0 orientation conflicts, 0 self-intersections
+     (MESH-02; 3 before IMP-04's repair), one shell. Volume 2 591.8 mm³ vs 2 606.4 mm³ =
+     −0.56 %. Reference: Σ x̄ V over design cells plus the exact preserve volumes. The plain
+     Σ x̄ V over all cells (2 864.0 mm³, −9.50 %) counts GEN-02's preserve cells, which are
+     dilated by half a cell, so it is not the volume of the design the user preserved; the
+     test asserts the first and prints both.
+  2. **Blend radius of a junction = bridge + blend** (`BRIDGE_VOXELS`·h_min +
+     `ConvertOpts::blend`, 2 mm at the defaults): the junction fillet ends there. Preserve
+     faces sampled every 0.25 mm; distance to the design material measured on the mesh of the
+     design-only grid. One-sided Hausdorff of the samples farther than r from it, r = 2 mm:
+     **0.042 mm** (6 103 of 9 406 samples); r = 2.5 mm 0.0058 mm, 3 mm 0.0032 mm (r = 1 mm,
+     the blend alone: 0.85 mm, inside the fillet). History: with IMP-04's uniform decimation
+     (tolerance h/4) the same check gave 0.106 mm at 2 mm and 0.031 mm at 3 mm, the
+     undecimated mesh 0.037 mm at 2 mm: decimation let triangles span the fillet's edge and
+     the flat face. Asked the coordinator (accept r + 1 voxel / decimate finer near preserves /
+     fail); decision: decimate finer near preserves and assert at bridge + blend, fall back
+     only if the bench passed ≈ 15 s or the mesh grew > ≈ 1.5×. Measured settings (band, point
+     tolerance → cantilever triangles, error at 2 mm): (1 c, 0.01) 2 342, 0.042; (0.5 c, 0.01)
+     **2 106, 0.042** (chosen); (1 c, 0.02) 1 816, 0.049; (0.5 c, 0.02) 1 674, 0.049;
+     (0.25 c, 0.01) 1 858, 0.093. Cost: cantilever 1 542 → 2 106 triangles (1.37×), golden
+     truss 2 328 → 3 182 (1.37×), 1 M bench 16 118 → 18 028 (1.12×), bench time unchanged
+     (below).
+  3. Deepest vertex inside an offset obstacle 0.0029 mm (analytic 0.0049), limit c/2 =
+     0.25 mm.
+  4. `topopt/convert-1m` (release, 200×100×50 synthetic truss with two box preserves and an
+     obstacle): **8.75 s** [8.52–9.04] (budget 20 s; 8.81 s before the preserve-aware
+     decimation); SDF part 1.85 s; one split run: SDF 2.48 s, mesh 6.88 s of which decimation
+     2.86 s, 18 028 triangles (426 180 before decimation), 0 self-intersections.
+  5. `tests/sim_generative_body.rs`: Create body is one undo entry ("Create body from Bracket
+     outcome 1"), watertight single-shell mesh body named after the outcome, undo/redo,
+     save → load keeps feature data and the baked mesh bit for bit (and a second save the same
+     design); re-converting with smoothing 0 edits the same feature in one entry
+     ("Re-convert …"), new payload and hash, one baked body, undo restores the old body,
+     save → load keeps the new one; implicit output round-trips with the same graph hash;
+     unknown outcome → `NoOutcome`, re-convert of a foreign feature → `Command`, bad options →
+     `Topopt`, cancelled token → `Cancelled`.
+  6. Golden `topopt/convert_truss` (48×24×24 synthetic truss): volume 3 958.76 mm³, area
+     3 696.62 mm², bbox, 1 551 vertices, 3 182 triangles, Euler −40 (tolerances 1e-4 relative,
+     1e-3 mm). Synthetic rather than an optimiser outcome so the golden does not move with
+     GEN-04 tuning; Done-when 1–3 use the optimiser.
+  Also: redistancing, smoothing volume, anisotropic voxels, determinism (bit-identical meshes),
+  cancel, empty/invalid inputs, `ConvertOpts` serde.
+- **Busy feedback.** Conversion runs only inside `CreateOutcomeBody` (amg-jobs, progress:
+  bodies 0–0.1, SDF to 0.25, mesh to 1.0 with messages; cancel at every stage). Measured:
+  small test outcome ≈ 0.3 s, cantilever 0.5–0.8 s, 1 M voxels 8.8 s. Applying the plan is a
+  document edit with no geometry work (not timed separately). No UI in this WP: the Create
+  body button and its progress are GEN-13.
+- **Deviations.** The job takes the outcome in memory (`CreateOutcomeBody::data`) because
+  GEN-18 (`load_outcome`, outcome blobs) is not done; the header (blob hash, method) still
+  comes from the study record. Preserve/obstacle bodies are built here (`space_bodies`) since
+  GEN-15's `build_problem` is not done; GEN-15 should reuse it.
+- **Left over.** GEN-13: Create body / Re-convert UI (smoothing slider, mesh/implicit choice).
+  GEN-18: switch the job to `load_outcome`. Decimation is the largest mesh cost at 1 M
+  (2.9 s). The preserve-aware decimation copies IMP-04's chunked step (with its own filter);
+  if S08 later lets `MeshOpts` take a collapse filter or a per-point tolerance, `outcome_mesh`
+  can go back to a single `to_mesh` call.
+
 ## Interface changes
 Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs"
 and as short notes in S08, S13, S15 and S16.
@@ -1458,3 +1598,15 @@ and as short notes in S08, S13, S15 and S16.
   reads the reference JSON). GEN-03's GPU smoother λmax estimate now takes 40 Lanczos steps
   (`fe/gpu/solver.rs`, a `GmgOpts::smoother` setting; no `amg-compute` change). No shared
   crate (`amg-core`, `amg-jobs`, `amg-compute`, `amg-fem`) changed.
+### 2026-12-05: GEN-07 (lane F; additive)
+- `amg-topopt` (lane F) only: new `convert` module (Interfaces), bench `convert`. No new
+  dependency. Uses existing public `amg-mesh` (MESH-07 `decimate_chunked`, `CollapseFilter`)
+  and `amg_implicit::meshing::{DECIMATE_POINT_FRACTION, DECIMATE_CHUNK_CELLS}`; no S08 or
+  MESH change.
+- `amg-features` (shared crate, lane F module `sim::generative` only): `body` module
+  (`gen.outcome_body` v1 feature, `CreateOutcomeBody` job, `OutcomeBodyPlan`, `space_bodies`,
+  `payload_hash`) and the additive `GenError::Command` variant.
+- `amg-doc` (shared, **flagged**): additive `Document::edit_feature_baked` and
+  `BakedTransaction::edit_feature_baked` to replace a feature's baked payload together with an
+  `EditFeature` in one undo entry; recorded in S01 Interface changes (2026-12-05). No format,
+  key or event change.

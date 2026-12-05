@@ -466,6 +466,33 @@ impl Document {
         Ok(CommandOutcome { created, revision })
     }
 
+    /// Edits a feature and replaces baked payloads it already has, as **one** undo entry
+    /// labelled `label` (S01 Interface changes, from S14 GEN-07: re-converting a generative
+    /// outcome with other options changes the feature's data and its baked body together).
+    ///
+    /// `edit` must be [`Command::EditFeature`]. Each `(slot, geom)` of `baked` replaces the
+    /// baked body `BodyId { origin: <feature>, slot }`, which must exist; it keeps its
+    /// component and gets a fresh blob path. The recompute cache does not hash baked payloads,
+    /// so the feature data should change with the payload (for example a payload hash field).
+    /// Atomic: on `Err` nothing changes. Opaque to crash recovery like
+    /// [`Document::add_feature_baked`]; undo restores the old data and payload.
+    ///
+    /// # Errors
+    /// [`CommandError::Invalid`] if `edit` is not `EditFeature`, a slot repeats or has no baked
+    /// payload yet; whatever `EditFeature` returns otherwise (for example
+    /// [`CommandError::WrongMode`] in direct mode).
+    pub fn edit_feature_baked(
+        &mut self,
+        label: &str,
+        edit: Command,
+        baked: Vec<(u32, BodyGeom)>,
+    ) -> Result<CommandOutcome, CommandError> {
+        let mut tx = self.baked_transaction(label);
+        let created = tx.edit_feature_baked(edit, baked)?;
+        let revision = tx.commit();
+        Ok(CommandOutcome { created, revision })
+    }
+
     /// Starts a [`BakedTransaction`]: commands and features with baked payloads, published as
     /// one undo entry (S01 Interface changes, from S12 IO-06: a STEP assembly import creates
     /// components, occurrences and one baked feature per part in one "Insert" entry).
@@ -549,6 +576,54 @@ impl BakedTransaction<'_> {
         }
         self.work = work;
         self.commands.push(add);
+        Ok(created)
+    }
+
+    /// [`Document::edit_feature_baked`] inside this transaction. Atomic: on `Err` the working
+    /// copy is unchanged.
+    ///
+    /// # Errors
+    /// As [`Document::edit_feature_baked`].
+    pub fn edit_feature_baked(
+        &mut self,
+        edit: Command,
+        baked: Vec<(u32, BodyGeom)>,
+    ) -> Result<Vec<CreatedId>, CommandError> {
+        let Command::EditFeature { id: fid, .. } = &edit else {
+            return Err(CommandError::Invalid(
+                "edit_feature_baked needs an EditFeature command".to_owned(),
+            ));
+        };
+        let fid = *fid;
+        let mut slots = BTreeSet::new();
+        if let Some((slot, _)) = baked.iter().find(|(s, _)| !slots.insert(*s)) {
+            return Err(CommandError::Invalid(format!(
+                "baked slot {slot} is given twice"
+            )));
+        }
+        let mut work = self.work.clone();
+        work.ensure_ids(baked.len() as u64)?;
+        let created = apply_command(&mut work, edit.clone())?;
+        for (slot, geom) in baked {
+            let id = BodyId { origin: fid, slot };
+            let Some(component) = work.baked(id).map(|b| b.component) else {
+                return Err(CommandError::Invalid(format!(
+                    "feature {} has no baked payload in slot {slot}",
+                    fid.0
+                )));
+            };
+            let blob = work.new_blob(id, &geom)?;
+            work.set_baked(
+                id,
+                Some(BakedBody {
+                    component,
+                    blob,
+                    geom: Some(geom),
+                }),
+            )?;
+        }
+        self.work = work;
+        self.commands.push(edit);
         Ok(created)
     }
 

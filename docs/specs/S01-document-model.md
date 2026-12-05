@@ -2362,3 +2362,18 @@ additions), implemented by lane G. Flagged for lane E review; all additive, exis
   usage, problems) and the golden `amg-features/tests/materials_face_override.rs`
   (`tests/golden/materials/face_override_fillet.json`: a fillet-face override after an upstream
   sketch edit and a save/load, `--features occt`).
+
+### 2026-12-05 - GEN-07 (lane F, S14 outcome body) - additive, `amg_doc::direct`
+- `Document::edit_feature_baked(&mut self, label, edit: Command, baked: Vec<(u32, BodyGeom)>)
+  -> Result<CommandOutcome, CommandError>` and `BakedTransaction::edit_feature_baked(edit,
+  baked)`: the counterpart of `add_feature_baked` for re-baking. `edit` must be
+  `Command::EditFeature`; each `(slot, geom)` replaces the existing baked body
+  `BodyId { origin: <feature>, slot }` (it keeps its component and gets a fresh blob path), all in
+  one undo entry, atomic, opaque to crash recovery like `add_feature_baked`. Refused
+  (`CommandError::Invalid`) for another command, a repeated slot or a slot with no baked payload.
+  S14 uses it to re-convert a `gen.outcome_body` with other options (feature data and body change
+  together). The recompute cache keys a feature on its data, not on its baked payloads, so callers
+  change the feature data with the payload (`OutcomeBodyFeature::payload` is the payload's hash).
+  No format, key or event change. Tested in `crates/amg-doc/tests/baked_feature.rs`
+  (`edit_feature_baked_replaces_the_payload_in_one_undo_entry`: one entry, fresh blob, undo/redo,
+  save/load, refusals change nothing).
