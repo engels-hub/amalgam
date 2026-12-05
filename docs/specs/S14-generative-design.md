@@ -401,7 +401,7 @@ pub mod opt {                                    // GEN-04, GEN-05, GEN-06, GEN-
         pub fn label(&self) -> String;                       // "Additive +Z 45°"
     }
     #[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-    pub enum Optimizer { Auto, Oc, Mma }
+    pub enum Optimizer { Auto, Oc, Mma }          // Auto: OC for unrestricted max stiffness, MMA otherwise and for additive studies (GEN-06)
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct OptSettings {
         pub penal: f64,                           // 3.0
@@ -440,8 +440,9 @@ pub mod opt {                                    // GEN-04, GEN-05, GEN-06, GEN-
     /// GEN-04: `FemDiagnostic::code`s of `validate`: errors no-load-case, no-constraints,
     /// no-design-cells, invalid-grid, invalid-material, invalid-settings, invalid-mass-target,
     /// no-safety-factor, material-no-yield, min-mass-pending (until GEN-05), overhang-angle,
-    /// symmetry-across-build, memory; warnings no-loads, overhang-filter-pending (until
-    /// GEN-06), limit-pending (GEN-05/16), robust-pending (GEN-09).
+    /// overhang-aspect (GEN-06: grid aspect ≠ tan α), symmetry-across-build, memory; warnings
+    /// no-loads, limit-pending (GEN-05/16), robust-pending (GEN-09). `overhang-filter-pending`
+    /// (the const stays) is no longer emitted since GEN-06.
     pub mod codes { pub const NO_LOAD_CASE: &str = "no-load-case"; /* … one const per code */ }
     /// GEN-04: the density filter and the projection (used inside `optimize`; public for
     /// tests, GEN-06 and GEN-09). Values per element (`frame.elem_count()`), f64.
@@ -496,16 +497,55 @@ pub mod opt {                                    // GEN-04, GEN-05, GEN-06, GEN-
     }
     /// GEN-04: max stiffness, one load case (weights for several: GEN-05). Errors of
     /// `validate` → `TopoptError::Invalid` ("code: message; …"); cancel → `Cancelled`.
+    /// GEN-06: additive studies run the AM filter after the projection (x̄ = min(printed, 1)).
     pub fn optimize(p: &Problem, backend: fe::Backend, preview: &mut dyn FnMut(Preview), ctx: &JobCtx)
         -> Result<Outcome, TopoptError>;
 }
 
-pub mod am {                                     // GEN-06 (used inside opt; public for tests)
+pub mod am {                                     // GEN-06 (landed: src/am.rs, src/am/gpu.rs; used inside opt)
     use super::*;
-    /// Langelaar AM filter along `build` (plus stencil); `x` and `out` per element.
-    pub fn am_filter(f: &grid::GridFrame, cells: &[grid::Cell], build: AxisDir, x: &[f32], out: &mut [f32]);
-    /// Adjoint: maps ∂f/∂(printed) to ∂f/∂x.
-    pub fn am_filter_adjoint(f: &grid::GridFrame, cells: &[grid::Cell], build: AxisDir, x: &[f32], d_out: &[f32], d_x: &mut [f32]);
+    // Langelaar AM filter (note §7): layer sweep from the build-plate side; a `Design` cell
+    // prints ξ = smin(x, smax(ξ of the 5-cell plus stencil below)); the first layer and every
+    // non-design cell pass through (ξ = x). Values per element, f64 on the CPU.
+    pub const SMAX_P: f64 = 40.0;                 // smooth-max exponent P
+    pub const SMIN_EPS: f64 = 1e-4;               // smooth-min ε
+    pub const XI0: f64 = 0.5;                     // Q = P + ln 5 / ln ξ₀ (≈ 37.678)
+    pub const STENCIL: usize = 5;
+    pub const ASPECT_TOL: f64 = 1e-6;             // relative, check_aspect
+    pub fn smax_q() -> f64;
+    pub fn smax(v: &[f64]) -> f64;                // ≤ 5 values, missing ones 0; scaled (no underflow)
+    pub fn smin(x: f64, s: f64) -> f64;
+    pub fn plane_axes(build: Axis) -> (Axis, Axis);   // in-plane (u fastest, v): Z → (X, Y), X → (Y, Z), Y → (X, Z)
+    /// In-plane sizes equal and h_build/h_plane = tan α (ASPECT_TOL); returns atan(h_build/h_plane).
+    pub fn check_aspect(f: &grid::GridFrame, build: AxisDir, overhang: f64) -> Result<f64, TopoptError>;
+    #[derive(Clone, Debug)]
+    pub struct AmFilter { /* layer-major layout, design flags */ }
+    impl AmFilter {
+        pub fn new(frame: &grid::GridFrame, cells: &[grid::Cell], build: AxisDir) -> Result<AmFilter, TopoptError>;
+        pub fn build(&self) -> AxisDir;
+        pub fn layers(&self) -> usize;
+        pub fn len(&self) -> usize;
+        pub fn is_empty(&self) -> bool;
+        pub fn apply(&self, x: &[f64], out: &mut [f64]);                       // panics on wrong lengths
+        /// ∂f/∂(printed) → ∂f/∂x, given x and the printed field `apply` made from it.
+        pub fn apply_adjoint(&self, x: &[f64], printed: &[f64], d_out: &[f64], d_x: &mut [f64]);
+    }
+    /// One-call forms (layout prepared per call); Invalid on wrong lengths.
+    pub fn am_filter(f: &grid::GridFrame, cells: &[grid::Cell], build: AxisDir, x: &[f64], out: &mut [f64]) -> Result<(), TopoptError>;
+    pub fn am_filter_adjoint(f: &grid::GridFrame, cells: &[grid::Cell], build: AxisDir, x: &[f64], d_out: &[f64], d_x: &mut [f64]) -> Result<(), TopoptError>;
+    pub mod gpu {
+        /// f32 layer sweep (WGSL has no f64 exp/log); 1 dispatch per layer forward, 2 per layer
+        /// adjoint; the printed field of the last `apply` stays on the device for the adjoint.
+        pub struct GpuAmFilter { /* kernels, 7 per-element buffers */ }
+        impl GpuAmFilter {
+            pub fn new(gpu: Arc<amg_jobs::gpu::Gpu>, frame: &grid::GridFrame, cells: &[grid::Cell], build: AxisDir) -> Result<GpuAmFilter, TopoptError>;
+            pub fn host(&self) -> &AmFilter;
+            pub fn gpu(&self) -> &Arc<amg_jobs::gpu::Gpu>;
+            pub fn apply(&mut self, x: &[f32], out: &mut [f32], ctx: &JobCtx) -> Result<(), TopoptError>;
+            pub fn apply_adjoint(&mut self, d_out: &[f32], d_x: &mut [f32], ctx: &JobCtx) -> Result<(), TopoptError>;
+            pub fn apply_both(&mut self, x: &[f32], d_out: &[f32], out: &mut [f32], d_x: &mut [f32], ctx: &JobCtx) -> Result<(), TopoptError>;
+        }
+    }
 }
 
 pub mod convert {                                // GEN-07 (landed: src/convert.rs)
@@ -856,7 +896,7 @@ targets in note §11.
 | GEN-04 | SIMP core: variable map with symmetry, density filter (cone, PDE beyond 4 h), Heaviside projection with β continuation, OC, own MMA (`amg_topopt::mma`), `opt::optimize` for max stiffness with a mass target (one load case), iteration history, previews, termination/status | GEN-03, GEN-14 | P1 | Done | 1. MMA reproduces Svanberg's documented toy problems to 1e-4 of the published optimum. 2. Golden: 3D cantilever 60×20×4 (vf 0.3, p 3, r 1.5) compliance within 2 % and volume within 0.1 % of the committed GNU Octave `top3d.m` reference with matching settings; 3D MBB half beam 96×32×16 with symmetry within 2 % of `top3D125.m`. 3. ~~OC and MMA agree within 2 % on case 2's cantilever.~~ *Amended by the coordinator 2026-12-05, pending owner review:* on case 2's cantilever MMA compliance ≤ 1.02 × OC compliance, both within 0.1 % of the mass target, with and without projection. 4. With projection, final grey measure < 5 %. 5. Bench `budget/topopt-1m-100it`: 1 M voxels, 100 iterations < 5 min (vision). 6. Symmetric study: mirrored densities bit-identical; two runs bit-identical. 7. Filter and projection sensitivities pass a finite-difference check (1e-5 relative, CPU f64). |
 | GEN-05 | Multiple load cases and min mass: weighted compliance over cases, min mass s.t. per-case displacement p-norm limit (MMA, one adjoint per case), gravity sensitivities, mass targets (absolute and fraction) | GEN-04, GEN-15 | P1 | Todo | 1. Two-case cantilever (tip down, tip sideways): the combined design's worst-case compliance ≤ the worst case of each single-case design evaluated on both cases. 2. Min mass s.t. tip displacement ≤ δ: final displacement within 2 % of δ (active) and below it. 3. Gravity-only and gravity + tip load sensitivities pass finite differences (1e-4 relative) on 20 random elements. 4. `MassTarget::Absolute` hits the mass within 0.5 %. |
 | GEN-16 | Stress-constrained min mass: `qp`-relaxed centroid von Mises, per-case p-norm with adaptive normalisation, `σ_y / SF`, adjoint sensitivities, preserve cells included; reported safety factor | GEN-05 | P1 | Todo | 1. Stress p-norm sensitivities pass finite differences (1e-4 relative). 2. L-bracket (Le et al. 2010 geometry, extruded), SF 2: max voxel von Mises ≤ 1.05 σ_allow, and below the max of the compliance design with the same mass. 3. The reported `min_safety_factor` equals σ_y / max σ_vM of the final design within 1e-9. 4. 1 M-voxel stress study, 100 iterations < 10 min (recorded for QUESTIONS #93). |
-| GEN-06 | Additive overhang filter: `am_filter` and adjoint (plus stencil, smooth min/max, layer sweep on GPU and CPU), build axis ±X/±Y/±Z, angle via voxel aspect (30°–60°), minimum thickness → filter radius, checks against AM-02 | GEN-04, GEN-07, AM-02 | P1 | Todo | 1. Filter sensitivities pass finite differences (1e-5, CPU f64); GPU matches CPU within 1e-6. 2. Cantilever, build +Z, α = 45° and α = 55°: on the GEN-07 mesh, `classify_faces` (AM-02, same α and direction) finds overhang area outside preserve faces and the contact layer ≤ 2 % of the downward area; the same study unrestricted finds ≥ 10 %. 3. Build −X gives the mirrored-direction result of +X on a symmetric case. 4. Bench `topopt/am-filter-1m`: forward + adjoint < 0.1 s. 5. Owner check (manual, recorded): the 45° outcome exported as 3MF slices in OrcaSlicer at a 45° threshold with no support generated outside preserves. |
+| GEN-06 | Additive overhang filter: `am_filter` and adjoint (plus stencil, smooth min/max, layer sweep on GPU and CPU), build axis ±X/±Y/±Z, angle via voxel aspect (30°–60°), minimum thickness → filter radius, checks against AM-02 | GEN-04, GEN-07, AM-02 | P1 | Review | 1. Filter sensitivities pass finite differences (1e-5, CPU f64); ~~GPU matches CPU within 1e-6~~ *amended by the coordinator 2026-12-05, pending the owner (QUESTIONS #110):* the GPU sweep (f32) matches the CPU forward within 1e-6 (max abs) and the adjoint within 1e-5 (relative L2 and worst element relative to the largest). 2. ~~Cantilever, build +Z, α = 45° and α = 55°: on the GEN-07 mesh, `classify_faces` (AM-02, same α and direction) finds overhang area outside preserve faces and the contact layer ≤ 2 % of the downward area; the same study unrestricted finds ≥ 10 %.~~ *Amended by the coordinator 2026-12-05, pending the owner (QUESTIONS #110):* cantilever, build +Z, α = 45° and 55°: no solid design cell (x̄ ≥ 0.5) above the plate layer without a solid or preserve cell in its plus stencil below; on the GEN-07 mesh, `classify_faces` (same α and direction) finds overhang area outside preserve faces, their GEN-07 junction zone (bridge + blend, 2 mm) and the contact layer ≤ 1/3 of the unrestricted study's share and ≤ 8 % (45°) / ≤ 12 % (55°) of the downward area; the unrestricted study finds ≥ 10 %; the largest connected overhang patch is recorded. 3. Build −X gives the mirrored-direction result of +X on a symmetric case. 4. Bench `topopt/am-filter-1m`: forward + adjoint < 0.1 s. 5. Owner check (manual, recorded; **pending the owner**, files and steps in `G:/amalgam-tools/gen06-owner-check/`): the 45° outcome exported as 3MF slices in OrcaSlicer at a 45° threshold with no support generated outside preserves. |
 | GEN-07 | Outcome → body: `convert::outcome_sdf` (cubic resample, redistancing, smoothing, `SampledGrid::from_dense`, smooth union with exact preserves, minus offset obstacles), `outcome_mesh` (IMP-04), `gen.outcome_body` feature with baked payload, `CreateOutcomeBody` job (mesh or implicit body) | GEN-04, GEN-02, GEN-01, IMP-04, IMP-12, IMP-03, DOC-08 | P1 | Done | 1. Cantilever outcome → mesh: closed, oriented, 0 non-manifold edges, 0 self-intersections (MESH-02); volume within 3 % of Σ x̄ V. 2. Preserve faces farther than the blend radius from a junction are reproduced within 0.05 mm (one-sided Hausdorff). 3. No output vertex lies inside an obstacle's offset by more than half a conversion cell. 4. Bench `topopt/convert-1m`: 1 M-voxel outcome → mesh < 20 s. 5. `gen.outcome_body` round-trips save/load and undo as one entry; re-converting with other smoothing replaces the payload. 6. Golden mesh stats (volume, area, bbox) in `tests/golden/topopt/`. |
 | GEN-17 | Validation FEA: patch assignment of the converted body to load-case targets, re-targeted `LoadCase`, TET10 mesh (FEM-02/FEM-14), `solve_static` (FEM-04), `ValidationReport` in the outcome header, `ValidateOutcome` job | GEN-07, GEN-15, FEM-04, FEM-14 | P1 | Todo | 1. Converted cantilever: the tet mesher succeeds and the validation max displacement is within 10 % of the voxel prediction. 2. Reaction resultant equals the applied load within 1 %. 3. Every constrained or loaded target maps to ≥ 1 patch; a target that maps to none gives a diagnostic, not a panic. 4. The report is stored with the outcome and survives save/load. 5. Cancel in each phase returns within 1 s and leaves the record unchanged. 6. Validation runs only on request or as part of Create body, never automatically when an outcome finishes (QUESTIONS #94; kittest: a finished outcome has `validation == None`). |
 | GEN-18 | Run job and storage: `RunOutcome` (voxelise → map BCs → optimise → store), `store::{write, read}` (`AMGGENO1`), progress phases, cancel, live previews, `load_outcome`, out-of-date on arrival | GEN-01, GEN-15, GEN-04 | P1 | Todo | 1. A cantilever study generates from a `Document` as a job; progress reaches 1.0 through 4 named phases; cancel in each phase returns `Cancelled` within 1 s and leaves the record unchanged. 2. `store` round-trip is bit-identical; a 1 M-voxel outcome blob ≤ 6 MB. 3. Save→load keeps outcomes; `load_outcome` equals the in-memory outcome. 4. An edit during the run marks the arriving outcome `OutOfDate`. 5. Previews arrive every `preview_every` iterations; undo snapshots hold no blob bytes. |
@@ -865,6 +905,7 @@ targets in note §11.
 | GEN-09 | Min/max member size: robust formulation (eroded, intermediate, dilated projections; worst case over the three; η ± Δη from the target size), max member size by a local volume constraint (p-norm) | GEN-05 | P2 | Todo | 1. Cantilever with min size 3 mm at h = 0.5: the measured minimum wall thickness (MESH-11 on the GEN-07 mesh) ≥ 3 mm − 1 voxel. 2. Max size 4 mm: no member thicker than 4 mm + 1 voxel (distance-transform measure). 3. Robust compliance within 10 % of the non-robust design at the same mass. 4. Iteration cost ≤ 3.5× GEN-04's (three solves). |
 | GEN-19 | Frequency limit: first eigenfrequency ≥ limit, LOBPCG on the voxel operator with the MG preconditioner, Pedersen low-density mass modification, eigen sensitivities (simple and repeated-mode guard) | GEN-05, CMP-04 | P2 | Todo | 1. LOBPCG on a voxel cantilever matches CMP-04 shift-invert Lanczos on the assembled CPU matrix within 1e-4 (first 3 modes). 2. Design with f₁ ≥ limit: final f₁ ≥ 0.98 × limit and no localised mode (≥ 90 % of modal strain energy in cells with x̄ > 0.5). 3. GEN-17-style S13 modal validation of the converted body within 10 % of the voxel f₁. |
 | GEN-20 | Rotated grid frame: arbitrary build directions (for example from an S16 print setup's orientation) and tilted symmetry planes via a `GridFrame` rotation, with the overhang filter and symmetry working in the rotated frame (QUESTIONS #91, P3; about 2 days) | GEN-02, GEN-06 | P3 | Todo | 1. A cantilever study with build direction (0, 1, 1)/√2 gives an outcome whose overhang check (AM-02 `classify_faces`) passes at the set angle, and rotating the model and the direction together gives the same compliance within 2 %. 2. A symmetry plane at 30° to an axis keeps mirror-symmetric cell states within one cell. 3. Axis-aligned studies are bit-identical to before (golden). |
+| GEN-21 | Additive-aware outcome conversion: for outcomes of an additive study (`Manufacturing::Additive`), keep the apex of ∧-shaped gaps between two α-steep undersides and 2-cell notches from being smoothed into flat ceilings (for example smoothing anisotropic along the build axis, or a level shift / minimum-slope correction of downward-facing regions before meshing), so the converted mesh keeps the filter's overhang promise (GEN-06 log: 3.2 % / 10.0 % of the downward area at 45° / 55° on the voxel-supported design, mostly rounded apexes) | GEN-06, GEN-07 | P2 | Todo | 1. On GEN-06's Done-when 2 cantilever (45° and 55°) the AM-02 overhang share outside preserves, their junction zone and the contact layer is ≤ 2 % of the downward area, and the largest connected overhang patch is ≤ 3 mm across. 2. GEN-07's Done-when 1–3 and its golden still pass for unrestricted outcomes (bit-identical when the study is not additive). 3. `topopt/convert-1m` stays < 20 s. |
 | GEN-10 | Shape optimisation of an existing body: `GenKind::ShapeOptimization`, design space = the body (remove only), keep regions as preserves, mass-target slider, keep/remove ghost overlay (S10 ghost layer), convert like an outcome; `sim.shape_optimization` entry in the Simulation workspace | GEN-04, GEN-15, GEN-18, GEN-07, FEM-05 | P2 | Todo | 1. Bracket fixture, 60 % mass target: final mass within 1 % of the target and no cell outside the original body is solid. 2. Keep regions are never removed. 3. The overlay shows removed regions as ghosts and updates within 100 ms when the slider moves (iso-level change, no re-solve). 4. The result converts to a watertight body (GEN-07 checks). |
 | GEN-11 | Level-set method alternative (P3) | GEN-04 | P3 | Todo | MBB and cantilever compliance within 3 % of the SIMP baseline at equal volume, with a crisp boundary (no grey cells) and the same budget class. |
 | GEN-12 | Milling / 2-axis / casting constraints (P3) | GEN-04 | P3 | Todo | 2-axis cutting gives a prismatic design (every column along the cut axis uniform within 1e-6); 3-axis milling and die casting designs have no undercut along their tool/draw directions (ray check on the converted mesh). |
@@ -1556,6 +1597,122 @@ targets in note §11.
   if S08 later lets `MeshOpts` take a collapse filter or a per-point tolerance, `outcome_mesh`
   can go back to a single `to_mesh` call.
 
+### 2026-12-05 - GEN-06 additive overhang filter (lane F)
+- **Landed** in `crates/amg-topopt`: `am` module (`src/am.rs`: `AmFilter`, `am_filter`,
+  `am_filter_adjoint`, `smax`, `smin`, `smax_q`, `check_aspect`, `plane_axes`, constants;
+  `src/am/gpu.rs`: `GpuAmFilter`, the f32 WGSL layer sweep), the filter in the GEN-04 chain
+  (`opt/chain.rs`: projection → AM filter → x̄), `opt::codes::OVERHANG_ASPECT`, tests
+  `tests/am_filter.rs` (6) and two unit tests in `src/am.rs` + one in `opt/chain.rs`, bench
+  `benches/am_filter.rs`. `crates/amg-features`: test `tests/sim_generative_am.rs` (2; AM-02
+  check on the GEN-07 mesh, 3MF export for Done-when 5). Interfaces above are the landed
+  signatures. No new dependency.
+- **Design as built** (note §7):
+  - Langelaar 2017: layer sweep from the build-plate side (`+axis`: low index; `−axis`: high
+    index); a `Design` cell prints `ξ = smin(x, smax(ξ_S))` over the 5-cell plus stencil of the
+    layer below (out-of-grid neighbours 0), P = 40, ε = 1e-4, Q = P + ln 5/ln 0.5 ≈ 37.678; the
+    first layer is plate-supported (ξ = x). Non-design cells pass through (preserve 1,
+    void/obstacle 0) and support the cells above them (an overhanging preserve is the user's;
+    note §7.3). The smooth maximum is evaluated scaled by the stencil maximum m,
+    `m·exp(((P − Q) ln m + ln Σ(ξ/m)^P)/Q)`: no underflow (a plain ξ⁴⁰ is 0 in f32 below
+    ξ ≈ 0.11) and a small exponent; integer powers are products.
+  - Mirror symmetry by construction: the stencil sum is `c + (l + r) + (f + b)`, so mirroring
+    across an in-plane grid plane mirrors the output bit for bit (symmetric studies keep
+    bit-identical mirrors; symmetry planes across the build axis stay a `validate` error), and
+    building along −X is bit for bit the mirror of +X.
+  - Adjoint: reverse layer sweep, gather only (each cell of layer ℓ − 1 collects from the ≤ 5
+    cells of layer ℓ whose stencil holds it), fixed order. Layers run in sequence, the cells of a
+    layer in parallel (rayon, 512 cells per task). Both CPU and GPU work on a layer-major copy
+    (layer, then the first in-plane axis fastest); for +Z that is the grid order and nothing is
+    copied.
+  - In the loop: x → density filter → x̃ → projection → x̂ → AM filter → printed → x̄ =
+    min(printed, 1). The clamp is needed because smin exceeds its smaller argument by up to
+    √ε/2 = 0.005 and smax overshoots near 1 (printed up to ≈ 1.004; `VoxelFe::set_densities`
+    takes [0, 1]); its derivative is 0 where it clamps.
+  - **`Optimizer::Auto` = MMA for additive studies** (OC stays for unrestricted max
+    stiffness, so GEN-04's behaviour is unchanged). With OC the 32×4×16 cantilever's objective
+    jumped ±40 % from one iteration to the next and ended at 300× the unrestricted compliance
+    (grey 0.12); with MMA it ends at +5 % (grey 0.013), as in Langelaar's MMA runs.
+  - Angle via voxel aspect (GEN-02 builds `h_build = h tan α`); `validate` now checks it
+    (`overhang-aspect`: in-plane sizes equal and h_build/h_plane = tan α within 1e-6 relative)
+    instead of warning `overhang-filter-pending` (the constant stays, no longer emitted).
+    Minimum thickness → filter radius is GEN-04's `max(1.5 h_min, t_min/2)`, now tested with an
+    additive method.
+  - GPU: f32 on every device (WGSL has no f64 `exp`/`log`; naga and Vulkan GLSL.std.450 define
+    them for f32 only). One dispatch per layer forward, two per layer for the adjoint (cells,
+    then the gather into the layer below); 7 per-element buffers (≈ 28 B per element); the
+    printed field of the last `apply` stays on the device for `apply_adjoint`; device work
+    under GEN-03's error scopes (`fe::gpu::{guarded, gpu_err}` made `pub(crate)`). The loop
+    uses the CPU filter (the GEN-04 chain lives on the host); the GPU sweep is there for a
+    device-resident chain later.
+- **Evidence** (debug-optimised test profile unless noted; RTX 5060 Ti, DX12 for the GPU).
+  1. FD (central, step 1e-6, J = Σ a ξ², every design element of a 7×6×8 grid with
+     anisotropic voxels, preserve and void cells, all six directions): worst error **2.4e-9**
+     relative to the largest sensitivity; the chain with the AM filter (two symmetry planes,
+     build ±Y, β none/8) < 1e-5 with mirrored printed densities bit-identical. GPU vs CPU
+     (36×28×24 mixed grid, random and design-like fields, six directions): forward max |Δ|
+     **8.8e-7**; adjoint relative L2 **3.4e-6** on uniform random densities (0.5e-6–1.4e-6 on
+     design-like fields), worst element **6.4e-6** of the largest. f32 rounding of the smooth
+     maximum (≈ 1e-7 relative) is amplified up to 1/√ε = 100× by ∂smin/∂x near x = smax, so the
+     original 1e-6 is out of reach in f32; the coordinator amended Done-when 1's GPU part
+     (forward 1e-6, adjoint 1e-5; pending the owner, QUESTIONS #110). Options declined: an f64
+     GPU path with software exp/log (Vulkan only; the default DX12 adapter has no
+     `SHADER_F64`).
+  2. Cantilever 48 × 12 × 24 mm, h = 1 mm in the build plane, wall pad (clamped, x 0.2–3.3,
+     almost full height) and tip pad at the bottom of the free end (loaded −Z), 25 % mass, 80
+     iterations, CPU; converted with the GEN-07 defaults; AM-02 `classify_faces` at the same α
+     along +Z, contact layer = the first voxel layer (h_z), preserve faces within 0.25 mm of a
+     box. Voxel level (solid design cells without a solid or preserve cell in the plus stencil
+     below): **0.00 %** at 45° and 55° (unrestricted 6.25 %). Mesh, outside preserve faces,
+     their 2 mm junction zone and the contact layer (MMA, as landed): **45°: 3.19 %** of the
+     downward area (24.4 of 765.0 mm²; 6.61 % with the junction zones), compliance 8.857
+     (−5.6 % against the unrestricted run's 9.382, which uses OC); **55°: 10.04 %** (82.2 of
+     818.2 mm²; 12.82 % with junctions), compliance 9.504 (+1.3 %). Unrestricted: 30.67 % at 45°,
+     47.31 % at 55° (31.71 % / 47.42 % with junctions). Largest connected overhang patch
+     (horizontal extent): additive 9.1 mm (45°) / 11.9 mm (55°), unrestricted 28.8 / 33.2 mm;
+     recorded, not asserted (the coordinator asked for a cap only if clearly below ≈ 3 mm; the
+     patches follow long α-steep undersides whose faces flip either side of α). Before the
+     MMA switch (OC): 8.30 % / 11.17 % without junction exclusion, 5.38 % / 9.81 % with it,
+     compliance +9.9 % / +24.1 %. Where the remaining overhang is: the apex of every ∧-shaped
+     gap between two α-steep undersides, and 2-cell notches the plus stencil allows (each
+     ceiling cell supported diagonally), are rounded by GEN-07's smoothing into short flat
+     ceilings (ψ ≈ 20–30°); faces at exactly α flip by ≈ 1°; GEN-07's bridge/blend under
+     preserves (excluded with the junction zone). The original ≤ 2 % is not reachable without
+     changing the conversion: the coordinator amended Done-when 2 (row above; pending the
+     owner, QUESTIONS #110) and filed GEN-21 (additive-aware conversion).
+  3. Filter level: −X on x equals the mirror of +X on the mirrored x bit for bit, forward and
+     adjoint, on the CPU and on the GPU. Whole optimisation (24×6×12 bridge, both ends clamped,
+     mid-span line load, 40 iterations, MMA): mirrored densities max |Δx̄| **4.7e-10**,
+     compliance equal to 4.7e-15 relative (the FE sums are not mirror-symmetric, hence not
+     bit-identical); the unmirrored designs differ (max |Δx̄| 1.0).
+  4. `topopt/am-filter-1m` (release, criterion, 100³ design cells, +Z, forward + adjoint, CPU
+     f64, the loop's backend): **28.3 ms** [28.2–28.4] (budget 100 ms); along −X (layer-major
+     copies) 39.4 ms; GPU f32 sweep including upload and readbacks (`topopt/am-filter-1m-gpu`,
+     DX12) 23.8 ms.
+  5. Pending the owner: `G:/amalgam-tools/gen06-owner-check/` holds
+     `gen06-cantilever-45deg.3mf` (the 45° outcome of item 2), the unrestricted outcome for
+     contrast, and a README with the OrcaSlicer steps (45° support threshold, no support
+     expected outside the preserve pads). Re-export: run `sim_generative_am` with
+     `AMG_GEN06_OWNER_CHECK_DIR` set.
+  Also: smooth min/max values (no underflow, ξ₀ fixed point), unsupported material removed and
+  α-steep walls kept on ±Z, fixed cells pass through and support, `validate` aspect checks,
+  wrong lengths are `Invalid`, the GPU adjoint before a forward pass is `Invalid`. Existing
+  amg-topopt tests and goldens pass; one existing assertion changed (`tests/opt.rs`
+  `validate_names_each_problem` expected the now-retired `overhang-filter-pending` warning; it
+  now expects `overhang-aspect` for 70° on cubic voxels and no pending warning).
+- **Busy feedback.** No UI in this WP. The filter runs inside `optimize` (a job: progress and
+  cancel per iteration as in GEN-04); one forward + adjoint is 28 ms at 1 M voxels (two adjoint
+  passes and one forward per iteration with MMA ≈ +60 ms per iteration at 1 M; OC probes would
+  have cost ≈ 30 forwards). The GPU sweep takes a `JobCtx` (cancel while waiting).
+- **Deviations.** Done-when 1 (GPU part) and 2 amended by the coordinator (above; pending the
+  owner, QUESTIONS #110). `am_filter`/`am_filter_adjoint` are f64 and return `Result` (the
+  chain is f64; provisional signatures were f32 without errors). `Optimizer::Auto` now picks
+  MMA for additive studies. The loop uses the CPU filter; the GPU sweep is standalone.
+- **Leftovers.** GEN-21 (additive-aware conversion, new). Done-when 5 (owner's OrcaSlicer
+  check). A device-resident chain (filter + projection + AM on the GPU) would let the GPU sweep
+  replace the host pass; not needed for the budget. The density filter itself does not see the
+  build direction (Langelaar's setting); thin overhanging "grey" chains decay only slowly
+  (smax of values above ξ₀ sustains them), which the projection before the filter keeps rare.
+
 ## Interface changes
 Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs"
 and as short notes in S08, S13, S15 and S16.
@@ -1610,3 +1767,11 @@ and as short notes in S08, S13, S15 and S16.
   `BakedTransaction::edit_feature_baked` to replace a feature's baked payload together with an
   `EditFeature` in one undo entry; recorded in S01 Interface changes (2026-12-05). No format,
   key or event change.
+### 2026-12-05: GEN-06 (lane F; additive)
+- `amg-topopt` (lane F) only: new `am` module (Interfaces), `opt::codes::OVERHANG_ASPECT`,
+  the AM filter in the private chain, `Optimizer::Auto` = MMA for additive studies,
+  `fe::gpu` made `pub(crate)` with `guarded`/`gpu_err` `pub(crate)` (crate-internal), bench
+  `am_filter`. No new dependency. No shared crate (`amg-core`, `amg-jobs`, `amg-compute`,
+  `amg-am`) changed.
+- `amg-features` (shared crate, lane F test only): `tests/sim_generative_am.rs` uses the public
+  `amg_am::overhang::classify_faces` (AM-02) and `amg_io::export` (3MF); no source change.

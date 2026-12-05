@@ -14,7 +14,7 @@
 //! Units: mm, N, MPa, t; displacements mm, compliance mJ (N·mm).
 
 mod cpu;
-mod gpu;
+pub(crate) mod gpu;
 mod h8;
 mod model;
 

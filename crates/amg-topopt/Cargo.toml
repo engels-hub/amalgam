@@ -47,5 +47,9 @@ harness = false
 name = "convert"
 harness = false
 
+[[bench]]
+name = "am_filter"
+harness = false
+
 [lints]
 workspace = true

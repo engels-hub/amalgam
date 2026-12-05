@@ -14,6 +14,7 @@ use super::{
     Objective, OptSettings, Optimizer, OutcomeMetrics, OutcomeStatus,
 };
 use crate::TopoptError;
+use crate::am::AmFilter;
 use crate::bc::VoxelCase;
 use crate::fe::{self, Backend, VoxelFe, VoxelMaterial};
 use crate::grid::{Cell, DesignGrid, GridFrame};
@@ -48,8 +49,11 @@ pub mod codes {
     pub const OVERHANG_ANGLE: &str = "overhang-angle";
     /// A symmetry plane perpendicular to the build axis (error).
     pub const SYMMETRY_ACROSS_BUILD: &str = "symmetry-across-build";
-    /// The overhang filter is not applied yet (GEN-06; warning).
+    /// Retired by GEN-06 (the overhang filter is applied); no longer emitted.
     pub const OVERHANG_FILTER_PENDING: &str = "overhang-filter-pending";
+    /// The voxel aspect does not give the overhang angle (`h_build/h_plane ≠ tan α`, or
+    /// unequal in-plane sizes; error, GEN-06).
+    pub const OVERHANG_ASPECT: &str = "overhang-aspect";
     /// Displacement or frequency limits are not applied yet (GEN-05/GEN-19; warning).
     pub const LIMIT_PENDING: &str = "limit-pending";
     /// The robust formulation is not applied yet (GEN-09; warning).
@@ -71,7 +75,9 @@ pub struct Problem {
     pub objective: Objective,
     /// Limits (MinMass, GEN-05/GEN-16).
     pub limits: Limits,
-    /// Manufacturing method (minimum thickness → filter radius; overhang GEN-06).
+    /// Manufacturing method: the minimum thickness sets the filter radius; additive methods
+    /// add the AM overhang filter along the build direction (GEN-06; the grid's voxel aspect
+    /// must give the angle, see [`crate::am::check_aspect`]).
     pub manufacturing: Manufacturing,
     /// Settings.
     pub settings: OptSettings,
@@ -180,7 +186,8 @@ impl Problem {
     /// and mass target, settings, the additive angle, symmetry against the build axis, and
     /// (with `available_bytes`) the memory estimate of the FE model in f64 (an upper bound;
     /// the GPU f32 path needs about half the solver share). Errors block [`optimize`];
-    /// warnings name what GEN-04 does not apply yet (overhang filter, limits, robust).
+    /// warnings name what is not applied yet (limits, robust). Additive methods also need the
+    /// grid's voxel aspect to give the overhang angle (`overhang-aspect`).
     pub fn validate(&self, available_bytes: Option<u64>) -> Vec<FemDiagnostic> {
         let mut out = Vec::new();
         let g = &self.grid;
@@ -315,11 +322,9 @@ impl Problem {
                     ),
                 ));
             }
-            out.push(diag(
-                Severity::Warning,
-                codes::OVERHANG_FILTER_PENDING,
-                "the additive overhang filter is not applied yet (GEN-06); only the minimum thickness is",
-            ));
+            if let Err(e) = crate::am::check_aspect(f, build, angle) {
+                out.push(diag(Severity::Error, codes::OVERHANG_ASPECT, e.to_string()));
+            }
         }
         if let Some(have) = available_bytes {
             let need = fe::estimate_bytes(f, self.cases.len().max(1), 8);
@@ -397,7 +402,10 @@ pub fn optimize(
     let g = &*p.grid;
     let vols = p.volumes().map_err(TopoptError::Invalid)?;
     let filter = DensityFilter::new(&g.frame, &g.cells, p.filter_radius())?;
-    let chain = Chain::new(g, filter);
+    let mut chain = Chain::new(g, filter);
+    if let Some((build, _)) = p.manufacturing.build() {
+        chain = chain.with_am(AmFilter::new(&g.frame, &g.cells, build)?);
+    }
     let nv = chain.n_vars;
     if nv == 0 {
         return Err(TopoptError::EmptySpace("no design variable".to_owned()));
@@ -408,7 +416,13 @@ pub fn optimize(
     let use_mma = match s.optimizer {
         Optimizer::Mma => true,
         Optimizer::Oc => false,
-        Optimizer::Auto => !matches!(p.objective, Objective::MaxStiffness { .. }),
+        // OC oscillates with the AM filter (its sensitivities are non-local along the build
+        // axis; GEN-06 measured objective jumps of ±40 % per iteration), so additive studies
+        // use MMA, as Langelaar did.
+        Optimizer::Auto => {
+            !matches!(p.objective, Objective::MaxStiffness { .. })
+                || p.manufacturing.build().is_some()
+        }
     };
 
     // Initial variables: the grid's initial density of each orbit's first element.

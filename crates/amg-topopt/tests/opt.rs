@@ -962,7 +962,11 @@ fn validate_names_each_problem() {
         overhang: 70f64.to_radians(),
         min_thickness: 2.0,
     };
-    assert!(has(&p, codes::OVERHANG_ANGLE) && has(&p, codes::OVERHANG_FILTER_PENDING));
+    assert!(has(&p, codes::OVERHANG_ANGLE) && has(&p, codes::OVERHANG_ASPECT));
+    assert!(
+        !has(&p, codes::OVERHANG_FILTER_PENDING),
+        "GEN-06 applies the filter"
+    );
     let mut g = base.grid.as_ref().clone();
     g.symmetry = vec![SymmetryPlane {
         axis: Axis::Z,

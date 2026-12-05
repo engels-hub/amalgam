@@ -30,7 +30,7 @@ use crate::bc::VoxelCase;
 use crate::grid::DesignGrid;
 
 /// Maps an amg-compute error of the GPU path.
-pub(super) fn gpu_err(e: ComputeError) -> TopoptError {
+pub(crate) fn gpu_err(e: ComputeError) -> TopoptError {
     match e {
         ComputeError::Cancelled(_) | ComputeError::Gpu(GpuError::Cancelled(_)) => {
             TopoptError::Cancelled
@@ -68,7 +68,10 @@ fn lost(e: GpuError) -> TopoptError {
 /// Runs `f` after a device poll (a lost device fails here, before any work is recorded) under
 /// validation and out-of-memory error scopes: wgpu reports a destroyed or lost device as
 /// validation errors first, and those must not reach the default handler, which panics.
-fn guarded<T>(gpu: &Gpu, f: impl FnOnce() -> Result<T, TopoptError>) -> Result<T, TopoptError> {
+pub(crate) fn guarded<T>(
+    gpu: &Gpu,
+    f: impl FnOnce() -> Result<T, TopoptError>,
+) -> Result<T, TopoptError> {
     gpu.poll().map_err(lost)?;
     let oom = gpu
         .device()

@@ -305,7 +305,10 @@ precheck error (a mirrored part cannot be self-supporting in both directions).
 ### 7.4 Check
 The filter's promise is checked on the converted mesh with S16's `classify_faces` (AM-02) at the
 same `α` and build direction: overhang area outside preserve faces and outside the contact layer.
-Smoothing (§8) rounds the staircase, so the test allows 2 % of the downward area.
+Smoothing (§8) rounds the staircase, so the test allows 2 % of the downward area. *As built (GEN-06, 2026-12-05):* smoothing also rounds the apex of every ∧-shaped gap between
+two α-steep undersides into a short flat ceiling, so the converted mesh shows 3.2 % (45°) /
+10.0 % (55°) of the downward area on a fully self-supporting voxel design; GEN-06 Done-when 2
+was amended (S14 row, QUESTIONS #110) and GEN-21 (additive-aware conversion) targets the 2 %.
 
 ## 8. Outcome → body (GEN-07)
 

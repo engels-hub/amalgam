@@ -149,7 +149,8 @@ impl Manufacturing {
 /// Optimiser choice.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Optimizer {
-    /// OC for max stiffness with one mass constraint, MMA otherwise.
+    /// OC for max stiffness with one mass constraint, MMA otherwise and for every additive
+    /// study (GEN-06: OC oscillates with the AM filter).
     #[default]
     Auto,
     /// Optimality criteria.
