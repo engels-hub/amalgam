@@ -27,6 +27,13 @@
 //! after the grace); the live guides draw one lattice cell in the lattice frame and the dialog
 //! notes list the cell count and the minimum-feature warnings. Lattice bodies are displayed
 //! from the shared mesh cache without decimation.
+//!
+//! IMP-10: Automated Modeling (`implicit.connect`, Design > Solid > Create,
+//! `cmd/implicit-connect.svg`) is a generic dialog too (connect faces, obstacle bodies,
+//! clearance, tube diameter, smoothness, cover faces). Preparing the face bodies, the
+//! free-space grid and the tube routing run in the dialog's preview job (busy spinner after
+//! the grace) and in the recompute job; the result is an implicit body, ray-marched while
+//! edited and meshed for display in the "Display body" job.
 
 use amg_core::{Aabb3, Cancelled, Point3};
 use amg_doc::BodyGeom;

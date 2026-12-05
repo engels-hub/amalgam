@@ -31,10 +31,17 @@
 //!   [`prepare`] (cached spatial indexes) and [`resolve_faces`]; graded values can also follow
 //!   the distance to picked faces ([`FieldParam::DistanceToFaces`]).
 //!
+//! - IMP-10: [`ImplicitConnectFeature`] (`implicit.connect`, Automated Modeling in
+//!   Design > Solid > Create): tubes routed between two or more picked faces around obstacle
+//!   bodies (with a clearance), face pads and smooth unions, as a new implicit body
+//!   ([`amg_implicit::connect`]).
+//!
 //! Call [`link`] from a binary or test so the registrations are linked in.
 
 mod base;
 mod combine;
+mod connect;
+mod connect_dialog;
 mod dialog;
 mod error;
 mod export;
@@ -55,6 +62,10 @@ mod to_mesh;
 pub use crate::mesh::OutputMode;
 pub use base::{emit, emit_created, input_graph};
 pub use combine::{ImplicitCombineFeature, MAX_IMPLICIT_TOOLS};
+pub use connect::{
+    CONNECT_KIND, ConnectValues, DEFAULT_CLEARANCE, DEFAULT_SMOOTHNESS, DEFAULT_TUBE_DIAMETER,
+    ImplicitConnectFeature, connect_values,
+};
 pub use error::ImplicitFeatureError;
 pub use export::{
     ExportQuality, MeshCache, MeshCacheStats, MeshPurpose, SHARED_BUDGET, cached_mesh,
