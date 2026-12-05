@@ -10,6 +10,11 @@
 //!   grid, graph).
 //! - `topopt/convert-1m-additive` (GEN-21): the same outcome converted as from an additive study
 //!   (+Z, 45°): support carve, redistance, overhang-aware decimation. Same < 20 s budget.
+//! - `topopt/convert-1m-additive-55` (GEN-22): the generator on layered 55° voxels
+//!   (`h_z = h tan 55°`, 200×100×50), converted as from a +Z 55° study: sheared resampling,
+//!   exact redistance and carve; at this size the default cell is h/2 (`LAYERED_MAX_SAMPLES`).
+//! - `topopt/convert-200k-additive-55` (GEN-22): the same at 100×50×40 voxels, the largest
+//!   kind of layered outcome that still gets the finest default cell (h/4).
 
 #![allow(
     clippy::expect_used,
@@ -103,11 +108,12 @@ fn space_body(m: IndexedMesh, offset: f64, label: &str) -> SpaceBody {
 /// pad and a tip pad, with a cylindrical obstacle across the middle (fixed cells classified
 /// analytically like `build_grid`: preserve `d ≤ h/2`, obstacle `d ≤ offset`). Densities
 /// ramp from 1 to 0 across one voxel at the member surface.
-fn truss(dims: [u32; 3], h: f64) -> (Outcome, Vec<SpaceBody>, Vec<SpaceBody>) {
+fn truss(dims: [u32; 3], hs: [f64; 3]) -> (Outcome, Vec<SpaceBody>, Vec<SpaceBody>) {
+    let h = hs[0].min(hs[1]).min(hs[2]);
     let l = Vec3::new(
-        f64::from(dims[0]) * h,
-        f64::from(dims[1]) * h,
-        f64::from(dims[2]) * h,
+        f64::from(dims[0]) * hs[0],
+        f64::from(dims[1]) * hs[1],
+        f64::from(dims[2]) * hs[2],
     );
     let at = |u: f64, v: f64, w: f64| Point3::new(u * l.x, v * l.y, w * l.z);
     let pads = [
@@ -148,7 +154,7 @@ fn truss(dims: [u32; 3], h: f64) -> (Outcome, Vec<SpaceBody>, Vec<SpaceBody>) {
     };
     let frame = GridFrame {
         origin: Point3::ZERO,
-        h: [h; 3],
+        h: hs,
         dims,
     };
     let n = frame.elem_count();
@@ -193,7 +199,7 @@ fn truss(dims: [u32; 3], h: f64) -> (Outcome, Vec<SpaceBody>, Vec<SpaceBody>) {
 }
 
 fn bench(c: &mut Criterion) {
-    let (o, p, ob) = truss([200, 100, 50], 1.0);
+    let (o, p, ob) = truss([200, 100, 50], [1.0; 3]);
     let opts = ConvertOpts::default();
     // One timed run with the split, for the record.
     let t0 = Instant::now();
@@ -245,6 +251,39 @@ fn bench(c: &mut Criterion) {
             outcome_mesh(&g, &p, &add, None, &ctx()).expect("mesh")
         })
     });
+    // GEN-22: layered 55° voxels, as from a +Z 55° study.
+    let add55 = ConvertOpts::default().for_method(&Manufacturing::Additive {
+        build: amg_topopt::AxisDir::PLUS_Z,
+        overhang: 55f64.to_radians(),
+        min_thickness: 2.0,
+    });
+    let hs = [1.0, 1.0, 55f64.to_radians().tan()];
+    for (name, dims) in [
+        ("convert-1m-additive-55", [200, 100, 50]),
+        ("convert-200k-additive-55", [100, 50, 40]),
+    ] {
+        let (o, p, ob) = truss(dims, hs);
+        let t0 = Instant::now();
+        let (g, carve) = outcome_sdf_with_report(&o, &p, &ob, &add55, &ctx()).expect("sdf");
+        let t_sdf = t0.elapsed().as_secs_f64();
+        let (m, rep) = outcome_mesh(&g, &p, &add55, None, &ctx()).expect("mesh");
+        eprintln!(
+            "{name}: {} voxels, cell {:.3} mm, sdf {t_sdf:.2} s, total {:.2} s (decimation \
+             {:.2} s), {} triangles, {} self-intersections; carve {carve:?}",
+            o.frame.elem_count(),
+            add55.cell_for(&o.frame),
+            t0.elapsed().as_secs_f64(),
+            rep.decimation_seconds,
+            m.tris.len(),
+            rep.self_intersections
+        );
+        grp.bench_function(name, |b| {
+            b.iter(|| {
+                let g = outcome_sdf(black_box(&o), &p, &ob, &add55, &ctx()).expect("sdf");
+                outcome_mesh(&g, &p, &add55, None, &ctx()).expect("mesh")
+            })
+        });
+    }
     grp.finish();
 }
 
