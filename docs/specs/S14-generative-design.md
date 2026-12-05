@@ -548,7 +548,7 @@ pub mod am {                                     // GEN-06 (landed: src/am.rs, s
     }
 }
 
-pub mod convert {                                // GEN-07 (landed: src/convert.rs)
+pub mod convert {                                // GEN-07, GEN-21 (landed: src/convert.rs)
     use super::*;
     pub const DEFAULT_SMOOTHING: f64 = 0.5;       // σ = 0.75 h_min
     pub const MAX_SMOOTHING_VOXELS: f64 = 1.5;    // σ at smoothing 1, in h_min
@@ -557,16 +557,38 @@ pub mod convert {                                // GEN-07 (landed: src/convert.
     pub const MAX_SAMPLES: usize;                 // = amg_implicit::grid::MAX_DENSE_SAMPLES (2²⁸)
     pub const PRESERVE_DECIMATE_BAND: f64 = 0.5;  // conversion cells around preserve bodies …
     pub const PRESERVE_DECIMATE_TOLERANCE: f64 = 0.01; // … where decimation keeps |f| ≤ 0.01 mm
+    // GEN-21: additive outcomes (support carve + overhang-aware decimation).
+    pub const OVERHANG_MARGIN_DEG: f64 = 3.0;     // the carve cuts to α + 3°
+    pub const OVERHANG_CARVE_DEPTH: f64 = 2.0;    // deepest cut below the smoothed surface, h_min
+    pub const OVERHANG_MESH_MARGIN_DEG: f64 = 0.5; // decimation refuses collapses leaving faces flatter than α + 0.5°
+    pub const CARVE_REVERT_FRACTION: f64 = 0.10;  // carve removing > 10 % of the design material is undone
+    pub const CARVE_WARN_FRACTION: f64 = 0.05;    // > 5 %: kept, with a warning
+    #[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct OverhangLimit { pub build: AxisDir, pub overhang: f64 }   // α rad, 30°..60°
+    #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct CarveReport {
+        pub design_volume: f64,                   // mm³ of the smoothed density field before the carve
+        pub removed: f64,                         // mm³ the carve removed (also when undone)
+        pub reverted: bool,                       // removed > CARVE_REVERT_FRACTION: plain field kept
+    }
+    impl CarveReport {
+        pub fn removed_fraction(&self) -> f64;
+        pub fn warning(&self) -> Option<String>;  // reverted, or removed > CARVE_WARN_FRACTION
+    }
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct ConvertOpts {
         pub iso: f32,                             // 0.5
         pub smoothing: f64,                       // 0..=1 → σ = 0..1.5 h_min (default 0.5)
         pub cell_size: Option<f64>,               // None = h_min / 2
         pub blend: Option<f64>,                   // preserve smooth-union radius; None = h_min
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub overhang: Option<OverhangLimit>,      // GEN-21; None = plain GEN-07 (bit for bit)
     }
     impl Default for ConvertOpts { fn default() -> Self; }
     impl ConvertOpts {
         pub fn validate(&self) -> Result<(), TopoptError>;          // Invalid naming the field
+        /// `overhang` from `method.build()` (Additive), `None` otherwise.
+        #[must_use] pub fn for_method(self, method: &opt::Manufacturing) -> ConvertOpts;
         pub fn cell_for(&self, f: &grid::GridFrame) -> f64;
         pub fn blend_for(&self, f: &grid::GridFrame) -> f64;
         pub fn sigma_for(&self, f: &grid::GridFrame) -> f64;
@@ -579,8 +601,16 @@ pub mod convert {                                // GEN-07 (landed: src/convert.
     /// Steps 1–4 alone (the distance grid); `without_preserve_cells` as `outcome_sdf` does with preserves.
     pub fn outcome_grid(o: &opt::Outcome, without_preserve_cells: bool, opts: &ConvertOpts, ctx: &JobCtx)
         -> Result<amg_implicit::SampledGrid, TopoptError>;
+    /// GEN-21: the same, with what the support carve did (`None` without `opts.overhang`).
+    pub fn outcome_sdf_with_report(o: &opt::Outcome, preserves: &[grid::SpaceBody],
+        obstacles: &[grid::SpaceBody], opts: &ConvertOpts, ctx: &JobCtx)
+        -> Result<(amg_implicit::SdfGraph, Option<CarveReport>), TopoptError>;
+    pub fn outcome_grid_with_report(o: &opt::Outcome, without_preserve_cells: bool, opts: &ConvertOpts,
+        ctx: &JobCtx) -> Result<(amg_implicit::SampledGrid, Option<CarveReport>), TopoptError>;
     /// `to_mesh` (IMP-04) at the conversion cell (opts, else the graph's grid cell), sharp features,
     /// decimation to half a cell, finer near `preserves` (the bodies the graph was built with);
+    /// with `opts.overhang` no collapse leaves an overhang face outside the plate layer and crossing
+    /// slivers left by IMP-04's repair are refilled (MESH-21) (GEN-21);
     /// CPU sampling when the graph has mesh SDFs. Closed, oriented, manifold.
     pub fn outcome_mesh(g: &amg_implicit::SdfGraph, preserves: &[grid::SpaceBody], opts: &ConvertOpts,
                         gpu: Option<&amg_implicit::GpuEvaluator>, ctx: &JobCtx)
@@ -800,13 +830,15 @@ pub fn space_bodies(s: &GenStudy, d: &Design, e: &Evaluated, ctx: &amg_jobs::Job
     -> Result<(Vec<amg_topopt::grid::SpaceBody>, Vec<amg_topopt::grid::SpaceBody>), GenError>;
 /// Job: convert → `OutcomeBodyPlan` (AddFeature + baked body, or EditFeature + replaced body).
 /// `data` is the outcome (until GEN-18's `load_outcome`); `replace` re-converts an existing feature.
+/// GEN-21: converts with `opts.for_method(study method)`; the feature stores those options.
 pub struct CreateOutcomeBody { pub key: ExtKey, pub outcome: u32, pub opts: amg_topopt::convert::ConvertOpts,
                                pub output: OutcomeBodyKind, pub design: amg_doc::DesignSnapshot, pub eval: Arc<Evaluated>,
                                pub data: Arc<amg_topopt::opt::Outcome>, pub replace: Option<FeatureId> }
 impl amg_jobs::Job for CreateOutcomeBody { type Output = OutcomeBodyPlan; type Error = GenError;
     fn label(&self) -> std::borrow::Cow<'static, str>; fn run(self, ctx: &amg_jobs::JobCtx) -> Result<OutcomeBodyPlan, GenError>; }
 pub struct OutcomeBodyPlan { pub label: String, pub command: Command, pub payload: BodyGeom, pub name: String,
-                             pub mesh_report: Option<amg_implicit::MeshReport> }
+                             pub mesh_report: Option<amg_implicit::MeshReport>,
+                             pub carve: Option<amg_topopt::convert::CarveReport> }   // GEN-21; UI shows warning()
 impl OutcomeBodyPlan {
     pub fn feature(&self) -> Option<&OutcomeBodyFeature>;
     /// One undo entry: `Document::add_feature_baked` (new) or `Document::edit_feature_baked` (re-convert).
@@ -905,7 +937,8 @@ targets in note §11.
 | GEN-09 | Min/max member size: robust formulation (eroded, intermediate, dilated projections; worst case over the three; η ± Δη from the target size), max member size by a local volume constraint (p-norm) | GEN-05 | P2 | Todo | 1. Cantilever with min size 3 mm at h = 0.5: the measured minimum wall thickness (MESH-11 on the GEN-07 mesh) ≥ 3 mm − 1 voxel. 2. Max size 4 mm: no member thicker than 4 mm + 1 voxel (distance-transform measure). 3. Robust compliance within 10 % of the non-robust design at the same mass. 4. Iteration cost ≤ 3.5× GEN-04's (three solves). |
 | GEN-19 | Frequency limit: first eigenfrequency ≥ limit, LOBPCG on the voxel operator with the MG preconditioner, Pedersen low-density mass modification, eigen sensitivities (simple and repeated-mode guard) | GEN-05, CMP-04 | P2 | Todo | 1. LOBPCG on a voxel cantilever matches CMP-04 shift-invert Lanczos on the assembled CPU matrix within 1e-4 (first 3 modes). 2. Design with f₁ ≥ limit: final f₁ ≥ 0.98 × limit and no localised mode (≥ 90 % of modal strain energy in cells with x̄ > 0.5). 3. GEN-17-style S13 modal validation of the converted body within 10 % of the voxel f₁. |
 | GEN-20 | Rotated grid frame: arbitrary build directions (for example from an S16 print setup's orientation) and tilted symmetry planes via a `GridFrame` rotation, with the overhang filter and symmetry working in the rotated frame (QUESTIONS #91, P3; about 2 days) | GEN-02, GEN-06 | P3 | Todo | 1. A cantilever study with build direction (0, 1, 1)/√2 gives an outcome whose overhang check (AM-02 `classify_faces`) passes at the set angle, and rotating the model and the direction together gives the same compliance within 2 %. 2. A symmetry plane at 30° to an axis keeps mirror-symmetric cell states within one cell. 3. Axis-aligned studies are bit-identical to before (golden). |
-| GEN-21 | Additive-aware outcome conversion: for outcomes of an additive study (`Manufacturing::Additive`), keep the apex of ∧-shaped gaps between two α-steep undersides and 2-cell notches from being smoothed into flat ceilings (for example smoothing anisotropic along the build axis, or a level shift / minimum-slope correction of downward-facing regions before meshing), so the converted mesh keeps the filter's overhang promise (GEN-06 log: 3.2 % / 10.0 % of the downward area at 45° / 55° on the voxel-supported design, mostly rounded apexes) | GEN-06, GEN-07 | P2 | Todo | 1. On GEN-06's Done-when 2 cantilever (45° and 55°) the AM-02 overhang share outside preserves, their junction zone and the contact layer is ≤ 2 % of the downward area, and the largest connected overhang patch is ≤ 3 mm across. 2. GEN-07's Done-when 1–3 and its golden still pass for unrestricted outcomes (bit-identical when the study is not additive). 3. `topopt/convert-1m` stays < 20 s. |
+| GEN-21 | Additive-aware outcome conversion: for outcomes of an additive study (`Manufacturing::Additive`), keep the apex of ∧-shaped gaps between two α-steep undersides and 2-cell notches from being smoothed into flat ceilings (for example smoothing anisotropic along the build axis, or a level shift / minimum-slope correction of downward-facing regions before meshing), so the converted mesh keeps the filter's overhang promise (GEN-06 log: 3.2 % / 10.0 % of the downward area at 45° / 55° on the voxel-supported design, mostly rounded apexes) | GEN-06, GEN-07 | P2 | Review | 1. *(Amended by the coordinator 2026-12-05, pending the owner, QUESTIONS #111.)* On GEN-06's Done-when 2 cantilever at 45°, at 22, 25 and 28 % mass, the AM-02 overhang share outside preserves, their junction zone and the contact layer is ≤ 2 % of the downward area, and the widest connected overhang patch is ≤ 3 mm wide (minor in-plane extent; lengths recorded); 55° is recorded, not asserted (GEN-22). A carve that would remove > 10 % of the design material is undone and reported, > 5 % is kept with a warning; both sides tested. *(Original: 45° and 55° at 25 %, share ≤ 2 % and the largest patch ≤ 3 mm across.)* 2. GEN-07's Done-when 1–3 and its golden still pass for unrestricted outcomes (bit-identical when the study is not additive). 3. `topopt/convert-1m` stays < 20 s. |
+| GEN-22 | Additive conversion at α > 45° (anisotropic voxels): keep the thin α-steep plates of 55°-class outcomes through the support carve, for example a conversion grid that follows the layer height (`h_build = h tan α`), anisotropic smoothing/redistancing along the build axis, or a carve that follows the voxel staircase instead of the smoothed surface (GEN-21 log: at 55° the carve removes 6–32 % of the material and the guard undoes it at 22 and 25 % mass) | GEN-21 | P2 | Todo | 1. On GEN-06's Done-when 2 cantilever at 55° (22, 25, 28 % mass) the overhang share (GEN-21's measure) is ≤ 2 % with the widest patch ≤ 3 mm, and the converted design volume is within 5 % of the study's mass target, without the guard undoing the carve. 2. GEN-21's 45° results and the non-additive conversion are unchanged (bit-identical when the study is not additive). 3. `topopt/convert-1m-additive` < 20 s. |
 | GEN-10 | Shape optimisation of an existing body: `GenKind::ShapeOptimization`, design space = the body (remove only), keep regions as preserves, mass-target slider, keep/remove ghost overlay (S10 ghost layer), convert like an outcome; `sim.shape_optimization` entry in the Simulation workspace | GEN-04, GEN-15, GEN-18, GEN-07, FEM-05 | P2 | Todo | 1. Bracket fixture, 60 % mass target: final mass within 1 % of the target and no cell outside the original body is solid. 2. Keep regions are never removed. 3. The overlay shows removed regions as ghosts and updates within 100 ms when the slider moves (iso-level change, no re-solve). 4. The result converts to a watertight body (GEN-07 checks). |
 | GEN-11 | Level-set method alternative (P3) | GEN-04 | P3 | Todo | MBB and cantilever compliance within 3 % of the SIMP baseline at equal volume, with a crisp boundary (no grey cells) and the same budget class. |
 | GEN-12 | Milling / 2-axis / casting constraints (P3) | GEN-04 | P3 | Todo | 2-axis cutting gives a prismatic design (every column along the cut axis uniform within 1e-6); 3-axis milling and die casting designs have no undercut along their tool/draw directions (ray check on the converted mesh). |
@@ -1713,6 +1746,120 @@ targets in note §11.
   build direction (Langelaar's setting); thin overhanging "grey" chains decay only slowly
   (smax of values above ξ₀ sustains them), which the projection before the filter keeps rare.
 
+### 2026-12-05 - GEN-21 additive-aware outcome conversion (lane F)
+- **Landed** in `crates/amg-topopt` (`src/convert.rs`): `OverhangLimit`, `ConvertOpts::overhang`
+  (serde default, not written when `None`) and `ConvertOpts::for_method`, the support carve
+  (step 3b), `CarveReport` with the volume guard, `outcome_sdf_with_report` /
+  `outcome_grid_with_report`, overhang-aware decimation in `outcome_mesh`, constants
+  `OVERHANG_MARGIN_DEG`, `OVERHANG_CARVE_DEPTH`, `OVERHANG_MESH_MARGIN_DEG`,
+  `CARVE_REVERT_FRACTION`, `CARVE_WARN_FRACTION`; tests `tests/convert.rs` (`gen21_*`, 7);
+  bench `topopt/convert-1m-additive`. `crates/amg-features`: `CreateOutcomeBody` converts with
+  `opts.for_method(method)` and stores those options; `OutcomeBodyPlan::carve`; tests in
+  `tests/sim_generative_am.rs` (`gen21_*`, 2). No new dependency.
+- **Design as built.**
+  - *Support carve* (after step 3, the volume-preserving Gaussian; only with
+    `ConvertOpts::overhang`): a layer sweep of the sampled distance φ from the build plate, the
+    continuous form of GEN-06's filter. Layers up to the top of the outcome's first voxel layer
+    stay (plate-supported). Every later layer becomes `ψ = min(max(φ, S), φ + depth)`, where
+    `S` is the layer below, `min(ψ, support)`, dilated in the build plane by
+    `r = c / tan(α + 3°)` (first-order Godunov upwind steps of at most c/2, monotone): material
+    stays only where material of the layer below lies within r, i.e. where the underside is at
+    least α + 3° steep. `depth` = 2 h_min caps the cut, so a member that smoothing thinned does
+    not take everything above it along. With exact preserves the preserve cells are not in
+    the density field, so `support` is the trilinear preserve-cell field
+    `(iso − ρ_P)·h_min`: material on a preserve stays. Then redistance (interface distances +
+    fast sweeping) as in step 2. Build axis ±X/±Y/±Z by index mapping (−axis sweeps from the
+    high end); +X and −Z agree with +Z on the rotated/mirrored block to 1e-15 mm.
+  - *Why a margin*: the filter makes undersides at exactly α; meshed, their faces scatter about
+    1° either side, and AM-02's strict test counts the flatter half. Margin 0 left 5.9/5.2/3.7 %
+    at 55°; 3° is the smallest margin that brought 45° under 2 % at every mass.
+  - *Overhang-aware decimation*: with `overhang` the decimation runs in `outcome_mesh`'s
+    MESH-07 pass (as with preserves) and the collapse filter refuses any collapse whose ring
+    leaves a face flatter than α + 0.5° outside the plate layer (2 conversion cells above the
+    lowest point). Without it, IMP-04's decimation merged the carved ridges' faces back into
+    flat ones.
+  - *Self-intersections*: the carved ridges are sharp creases; on the 45° / 25 % outcome
+    IMP-04's repair left 3 crossing sliver pairs (of 154 raw) where the plain conversion has
+    none. Unprotecting them in the decimation did not help (their chunk is reverted), so after
+    the decimation an additive mesh with crossings gets MESH-21's local refill
+    (`remove_self_intersections_with`, default options), kept only if it has fewer pairs and
+    stays watertight and outward. All six cantilever meshes end with 0 (the plain GEN-07
+    conversion of 55° / 22 % keeps 3, as before GEN-21; recorded, not this WP's).
+  - *Volume guard* (coordinator, 2026-12-05): the carve's removed volume is measured on the
+    sampled field (`Samples::volume`, before vs after carve + redistance). Above 10 % of the
+    design material the plain field is kept (bit for bit) and `CarveReport::reverted` is set;
+    above 5 % the carve stays and `CarveReport::warning` names the loss. 10 % is the
+    coordinator's: the 45° cases lose 2.4–5.4 % and stay carved, 55° at 22/25 % loses 31.8 /
+    11.7 % and is undone. `CreateOutcomeBody` returns the report in `OutcomeBodyPlan::carve`
+    for GEN-13 to show.
+  - Without `overhang` nothing of this runs: the golden truss mesh hashes to `0b014426e130840c`
+    before and after (FNV-1a over position bits and indices; pinned in
+    `gen21_non_additive_conversion_is_bit_identical` on Windows x86-64), and GEN-07's tests and
+    golden pass unchanged.
+  - Tried and dropped (numbers at 55°, masses 22/25/28 %): a sharpening pass that moved mesh
+    vertices toward α-steep normals (folded faces, then self-intersections; removed); a
+    conversion cell of 0.25 mm (same shares, 4× the time); no redistance after the carve
+    (ridges blunter); a thickness-aware depth cap (κ = 0.5: 12.8/7.6/2.7 %); σ along the build
+    axis scaled by h_z/h (2.12/2.08/2.87 % at −28.5/−9.2/−4.7 % volume); designing at 58° and
+    checking at 55° (plain 10.8/10.3/6.2 %, carved 1.9/3.4/4.0 % at −41/−17/−8 %).
+- **Evidence** (debug-optimised test profile; the GEN-06 cantilever: 48 × 12 × 24 mm, h = 1 mm
+  in the build plane, h_z = h tan α, wall and tip box preserves, max stiffness, 80 iterations,
+  MMA; AM-02 `classify_faces` at α along +Z, outside preserve faces (0.25 mm), their 2 mm
+  junction zone and the contact layer (h_z); widest patch = minor in-plane extent of a
+  connected overhang patch, from the principal axes of its corner points; design volume = mesh
+  volume − exact preserve boxes, against the study's target `m·(design + preserve cells) −
+  preserve cells`).
+  1. Done-when 1 (amended): share / widest patch / longest patch / design volume vs target
+     (plain GEN-07 conversion in brackets: share, volume):
+
+     | α | 22 % mass | 25 % mass | 28 % mass |
+     |---|---|---|---|
+     | 45° | **1.71 %** / 1.33 / 4.3 mm / −6.6 % [7.89 %, −1.6 %] | **0.61 %** / 0.98 / 3.8 mm / −3.9 % [3.19 %, −0.4 %] | **0.36 %** / 1.01 / 3.4 mm / −2.7 % [2.39 %, 0.0 %] |
+     | 55° | 10.44 % / 3.30 / 8.1 mm / −5.1 % (*undone*, carve −31.8 %) | 9.62 % / 5.45 / 11.4 mm / −1.9 % (*undone*, −11.7 %) | 3.04 % / 2.09 / 7.6 mm / −6.8 % [10.77 %, −0.4 %] |
+
+     Carve removal on the sampled field: 45° 5.35 / 3.53 / 2.41 %, 55° 31.8 / 11.7 / 6.1 %. With
+     the carve kept at 55° (before the guard): 2.57 / 1.94 / 3.04 % at −35.5 / −13.5 / −6.8 %
+     design volume, widest patch 2.24 / 2.45 / 2.09 mm; the 25 % value was knife-edge (1.94 %),
+     the other masses miss 2 %. Unrestricted: 30.67 % (45°) / 47.39 % (55°). Mesh volume at 25 %:
+     45° 3118.5 → 3032.9 mm³ (−2.7 %), 55° 3164.8 → 2873.0 mm³ (−9.2 %) with the carve kept.
+     The original "largest patch ≤ 3 mm across" is not reachable with this conversion: every
+     horizontal gable ridge (and hip, at atan(tan α/√2)) is rounded at cell scale, leaving a
+     strip of faces flatter than α along the whole ridge (3.4–4.3 mm long at 45°, 3.9–7.6 mm at
+     55°), so the coordinator moved the cap to the width (0.98–1.33 mm at 45°).
+     Why 55° fails: the optimum has one-voxel plates at exactly α supported through in-plane
+     neighbours; with 1.43 mm layers and σ = 0.75 mm they become wavy staircases after
+     smoothing, and the carve's cut accumulates along each plate until it is eaten (GEN-22).
+     Mass target at 55° / 22 %: the converted design would miss the study's target by −35.5 %
+     with the carve, −5.1 % with the guard's plain conversion.
+     All additive meshes: 0 self-intersections (asserted). Conversion time on the cantilever:
+     plain 0.3–0.8 s, additive 0.4–1.2 s (incl. the refill on 55° / 22 %).
+  2. Done-when 2: non-additive conversion bit-identical (hash above); `for_method` of an
+     unrestricted study equals the default options; GEN-07's tests and golden pass unchanged;
+     `CreateOutcomeBody` tests (`sim_generative_body`, an additive −X study) pass unchanged.
+  3. Done-when 3 (release, criterion, 10 samples): `topopt/convert-1m` **8.78 s**
+     [8.64–8.94] (budget 20 s; unchanged code path), `convert-1m-sdf` 2.17 s;
+     `topopt/convert-1m-additive` (+Z 45° on the same truss) **11.77 s** [10.79–12.76]: SDF
+     3.9 s (carve + second redistance + the guard's copy), decimation 1.7 s. The truss is not
+     designed for +Z, so its carve would remove 40.7 % and is undone: the worst case, where the
+     plain field's round undersides refuse most collapses (104 688 triangles against 18 028
+     plain; on the 25 % cantilevers 2452 vs 1564 triangles at 45°, 3746 vs 1882 at 55°).
+  Also: a 2-cell notch's flat ceiling becomes a pointed roof (ceiling slope next to the middle
+  28° → 42°, AM-02 overhang at 45° 22.6 → 5.3 mm²); a slab on a preserve keeps its support; a
+  thin T loses 48.8 % to the carve and the guard returns the plain field bit for bit; serde of
+  pre-GEN-21 options; `validate` refuses 70°; determinism and cancel.
+- **Busy feedback.** No UI in this WP. The carve runs inside `outcome_sdf` (the
+  `CreateOutcomeBody` job) with its own progress phase ("keeping overhangs printable",
+  0.80–0.84 of the SDF part) and cancel checkpoints every 8 layers; measured: the cantilever's
+  SDF step 0.1 → 0.2 s, total conversion 0.3 → 0.45 s; at 1 M voxels 8.8 → 11.8 s (item 3),
+  inside the job's progress (no new blocking call).
+- **Deviations.** Done-when 1 amended by the coordinator (above; pending the owner, QUESTIONS
+  #111): 45° asserted over three masses, patch cap on the width, 55° recorded; volume guard
+  added. Done-when 1 does not change GEN-06's own test (`done_when_2_*`, plain conversion);
+  its owner-check export is now named `-old`.
+- **Leftovers.** GEN-22 (α > 45°, new). The owner's OrcaSlicer check (GEN-06 Done-when 5)
+  should use the refreshed `gen06-cantilever-45deg.3mf` (`G:/amalgam-tools/gen06-owner-check/`,
+  old files kept with `-old`). GEN-13 shows `OutcomeBodyPlan::carve`'s warning.
+
 ## Interface changes
 Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs"
 and as short notes in S08, S13, S15 and S16.
@@ -1775,3 +1922,16 @@ and as short notes in S08, S13, S15 and S16.
   `amg-am`) changed.
 - `amg-features` (shared crate, lane F test only): `tests/sim_generative_am.rs` uses the public
   `amg_am::overhang::classify_faces` (AM-02) and `amg_io::export` (3MF); no source change.
+### 2026-12-05: GEN-21 (lane F; additive)
+- `amg-topopt` (lane F) only (uses the public `amg_mesh::remove_self_intersections_with`,
+  MESH-21; no S07 change): `convert` items listed under Interfaces (`OverhangLimit`,
+  `CarveReport`, `ConvertOpts::{overhang, for_method}`, `outcome_sdf_with_report`,
+  `outcome_grid_with_report`, constants); `ConvertOpts` gained a field (serde default, not
+  written when `None`: stored `gen.outcome_body` options read and write unchanged; struct
+  literals outside the crate need `overhang`). Bench `topopt/convert-1m-additive`. No new
+  dependency.
+- `amg-features` (shared crate, lane F module `sim::generative` only): `CreateOutcomeBody`
+  converts with `opts.for_method(method)` (additive studies get the carve; the feature stores
+  the effective options), additive field `OutcomeBodyPlan::carve`. Test-only:
+  `tests/sim_generative_am.rs` gained the GEN-21 tests and renamed GEN-06's owner-check export
+  to `-old`. No other lane's code and no shared API touched.
