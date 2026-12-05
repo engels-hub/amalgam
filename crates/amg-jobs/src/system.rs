@@ -104,8 +104,17 @@ impl Inner {
     }
 
     pub(crate) fn unregister(&self, id: JobId) {
+        self.unregister_then(id, || {});
+    }
+
+    /// Removes `id` and runs `publish` while still holding the registry lock, so a waiter in
+    /// `Inner::shutdown` that sees the registry empty also sees the state `publish` stored
+    /// (FND-14: the terminal state was stored after the lock was released, and a handle could
+    /// still report "not finished" after the drop of the last [`JobSystem`] returned).
+    pub(crate) fn unregister_then(&self, id: JobId, publish: impl FnOnce()) {
         let mut reg = self.registry.lock();
         reg.remove(&id);
+        publish();
         if reg.is_empty() {
             self.registry_cv.notify_all();
         }

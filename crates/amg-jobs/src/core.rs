@@ -149,9 +149,14 @@ impl JobCore {
         if code == SUCCEEDED {
             self.fraction.fetch_max(1.0f32.to_bits(), Ordering::Relaxed);
         }
-        // Leave the registry first, so a handle that reports "finished" is never still listed.
-        self.unregister();
-        self.state.store(code, Ordering::Release);
+        // Leave the registry and publish the state under one registry lock: a handle that
+        // reports "finished" is never still listed, and a shutdown that sees the registry
+        // empty sees every job finished (FND-14).
+        let publish = || self.state.store(code, Ordering::Release);
+        match self.system.upgrade() {
+            Some(sys) => sys.unregister_then(self.id, publish),
+            None => publish(),
+        }
         self.wake_waiters_and_notify();
     }
 

@@ -1009,6 +1009,7 @@ pub mod budget {
 | FND-10 | `amg-core::units` (part 2 of core): `Dimension`, `Quantity`, typed quantities, `Unit` table, `LengthUnit`, `parse_quantity` (grammar in units note §7), `format_quantity` (Decimal/Fraction/FeetInch/Exact), `ParseQuantityError` with spans | FND-03 | P0 | Done | Tests pass. Every `Unit` symbol and alias parses (table-driven test generated from `Unit::all()`). Examples: `1/4 in` = 6.35 mm, `1 1/4"` = 31.75 mm, `5' 3 1/2"` = 1612.9 mm, `30 deg` = π/6, `20 degC` = 293.15 K, `7.85 g/cm^3` = 7.85e-9 t/mm³, `-.5e1 mm` = −5 mm. Errors carry correct spans for `12,5 mm`, `3 foo`, `1/0 in` and `1 m 20 cm`. Proptest round-trip: `Exact` style round-trips bit-for-bit, and `Decimal` stays within ½ ulp of the printed precision. `Fraction` prints `1 1/4 in` for 31.75 mm. Parsing a typical literal takes < 1 µs median (criterion). |
 | FND-13 | Bump vcpkg baseline to a tag shipping opencascade 8.0.1 (dev-setup §9 procedure: vcpkg.json builtin-baseline, CI clone tag, check-env pin, dev-setup table) | FND-05 | P0 | Done | CI green with the new baseline, and `vcpkg x-history opencascade` / the port file shows 8.0.1. |
 | FND-12 | Native crash capture: out-of-process minidumps via `crash-handler` + `minidumper` (access violations inside C++ deps), wired into `amg-app` and `amg-cli` | FND-07, BREP-01 | P2 | Done | A test binary that dereferences null through FFI produces a `.dmp` in the crash dir, and the recovery hooks ran. The dump opens in WinDbg/`minidump-stackwalk` with symbolised Rust frames. |
+| FND-14 | `amg-jobs` shutdown race: a job left the registry before its terminal state was stored, so the drop of the last `JobSystem` (UI-30) could return while a handle still reported "not finished" (gate flake `dropping_the_last_handle_cancels_and_joins_jobs`, twice); leave the registry and store the state under one registry lock | UI-30 | P1 | Done | A stress test (300 drops of a 3-job system) has every handle finished with `Cancelled` when the drop returns; it fails on the old ordering and passes 3/3 with the fix. |
 
 FND-11 is reserved for analytic curve primitives in `amg-core`. Create it when S02/S03
 refinement specifies them (open question 3). The number is held so later IDs stay stable.
@@ -1848,3 +1849,12 @@ of device memory).
   grids, so the app gets the 1.27 GB figure. `Gpu` is one shared render + compute device today,
   so this is either the shared device's setting (render impact not measured) or a separate
   compute device for studies; lane E decides.
+
+
+### 2026-12-06 - FND-14 (`amg-jobs` shutdown race; lane E, coordinator)
+`JobCore::finish` unregistered the job (which can wake `Inner::shutdown`) and only then stored
+the terminal state, so `JobHandle::try_take` right after the drop of the last handle could see
+the job unfinished and return `None`. `Inner::unregister_then` now removes the job and runs the
+state store while holding the registry lock; the "finished handles are never listed" order is
+kept. Regression test `every_job_is_finished_when_the_last_handle_drop_returns` (300 rounds)
+fails on the old code and passes with the fix. Crate-internal change, no public API change.

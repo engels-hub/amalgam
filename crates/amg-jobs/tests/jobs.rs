@@ -875,6 +875,38 @@ fn dropping_the_last_handle_cancels_and_joins_jobs() {
     }
 }
 
+/// FND-14: after the drop of the last handle returns, every job is finished with `Cancelled`
+/// (the terminal state used to be stored after the job left the registry, so a handle could
+/// still report "not finished"). Repeated to make the old race likely to show.
+#[test]
+fn every_job_is_finished_when_the_last_handle_drop_returns() {
+    for _ in 0..300 {
+        let js = system(2, 1);
+        let mut handles: Vec<_> = [
+            Priority::Interactive,
+            Priority::Interactive,
+            Priority::Background,
+        ]
+        .into_iter()
+        .map(|p| {
+            js.spawn_fn("loop", opts(p), move |ctx| -> R<()> {
+                loop {
+                    if let Err(c) = busy(ctx, Duration::from_micros(50)) {
+                        break Err(c.into());
+                    }
+                }
+            })
+        })
+        .collect();
+        wait_running(&handles.iter().collect::<Vec<_>>());
+        drop(js);
+        for h in &mut handles {
+            assert!(h.is_finished());
+            assert!(matches!(h.try_take(), Some(Err(JobError::Cancelled))));
+        }
+    }
+}
+
 #[test]
 fn the_drop_wait_is_bounded_by_the_drop_timeout() {
     let js = system(1, 1);
