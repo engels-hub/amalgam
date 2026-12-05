@@ -320,6 +320,13 @@ impl PyDocument {
     }
 
     /// The sketches (SCR-10): `doc.sketches.add("xy")`, then `with sketch.edit() as e:`.
+    /// The features: `doc.features.add(kind, **fields)`, generated creators
+    /// (`doc.features.solid.extrude(...)`), `add_raw(kind, data)` and `schema(kind)` (SCR-02).
+    #[getter]
+    fn features(slf: Py<Self>) -> super::features::PyFeatures {
+        super::features::PyFeatures::new(slf)
+    }
+
     #[getter]
     fn sketches(slf: Py<Self>) -> super::sketch::PySketches {
         super::sketch::PySketches { doc: slf }

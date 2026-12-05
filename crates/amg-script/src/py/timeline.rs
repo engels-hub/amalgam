@@ -3,7 +3,7 @@
 use amg_doc::{Command, FeatureId, Health, ParamKind};
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyTypeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyInt, PyList, PyString};
+use pyo3::types::{PyDict, PyInt, PyList, PyString};
 
 use super::convert::to_py;
 use super::doc::PyDocument;
@@ -182,7 +182,7 @@ impl PyTimeline {
 #[pyclass(module = "amalgam", name = "Feature", frozen, eq, hash)]
 #[derive(Debug)]
 pub struct PyFeature {
-    doc: Py<PyDocument>,
+    pub(crate) doc: Py<PyDocument>,
     pub(crate) id: FeatureId,
 }
 
@@ -317,6 +317,28 @@ impl PyFeature {
         let value = self.with(py, |n, _| serde_json::to_value(&n.feature))?;
         let value = value.map_err(|e| AmalgamError::new_err(e.to_string()))?;
         to_py(py, &value)
+    }
+
+    /// Edits the feature like its dialog's edit mode: the given fields (named as in
+    /// `doc.features.schema(kind)`) replace the current values, the others stay. A field bound
+    /// to a model parameter keeps it (the parameter's expression changes). One undo entry;
+    /// nothing happens if no value changes. Kinds without a dialog: `edit_raw`.
+    #[pyo3(signature = (**fields))]
+    fn edit(&self, py: Python<'_>, fields: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        super::features::edit(py, &self.doc, self.id, fields)
+    }
+
+    /// Replaces the feature's definition by serde `data` (the `"data"` part of `data`), for
+    /// any kind. One undo entry; nothing happens if it is unchanged.
+    fn edit_raw(&self, py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<()> {
+        super::features::edit_raw(py, &self.doc, self.id, data)
+    }
+
+    /// The dialog's field values by field name (expressions as their text, selections as
+    /// reference dicts): `feature.edit(**feature.values)` changes nothing.
+    #[getter]
+    fn values<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        super::features::values(py, &self.doc, self.id)
     }
 
     /// The references this feature resolved in the last recompute, in call order (naming

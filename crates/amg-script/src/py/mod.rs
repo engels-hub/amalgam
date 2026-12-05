@@ -16,6 +16,7 @@ mod bodies;
 mod convert;
 mod doc;
 mod errors;
+mod features;
 mod params;
 mod select;
 mod sketch;
@@ -44,6 +45,8 @@ pub fn init_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<params::PyParam>()?;
     m.add_class::<timeline::PyTimeline>()?;
     m.add_class::<timeline::PyFeature>()?;
+    m.add_class::<features::PyFeatures>()?;
+    m.add_class::<features::PyCreator>()?;
     m.add_class::<bodies::PyBodies>()?;
     m.add_class::<bodies::PyBody>()?;
     m.add_class::<select::PySelection>()?;

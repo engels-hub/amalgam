@@ -215,7 +215,7 @@ pub(crate) fn created_by(
 #[pyclass(module = "amalgam", name = "Selection", frozen)]
 #[derive(Debug)]
 pub struct PySelection {
-    doc: Py<PyDocument>,
+    pub(crate) doc: Py<PyDocument>,
     pub(crate) sel: Selection,
 }
 
