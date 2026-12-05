@@ -65,7 +65,16 @@ fn allowed(krate: &str) -> Option<BTreeSet<&'static str>> {
         // S18 SCR-09 (coordinator 2026-12-05, pending owner confirmation, QUESTIONS #108):
         // `amg_script::select` reads surfaces, curves, topology and `sub_geom` through the
         // kernel trait and the plain `geom` types (no OCCT types).
-        "amg-script" => vec!["amg-doc", "amg-features", "amg-io", "amg-mesh", "amg-brep"],
+        // S18 SCR-10 (2026-12-05, pending owner confirmation, QUESTIONS #109): the sketch API
+        // names `amg_sketch` entities, constraints, builders and solver reports.
+        "amg-script" => vec![
+            "amg-doc",
+            "amg-features",
+            "amg-io",
+            "amg-mesh",
+            "amg-brep",
+            "amg-sketch",
+        ],
         "amg-app" | "amg-cli" => [
             DOMAINS,
             &[

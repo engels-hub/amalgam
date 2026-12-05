@@ -550,6 +550,7 @@ dependencies = [
  "amg-io",
  "amg-jobs",
  "amg-mesh",
+ "amg-sketch",
  "amg-testkit",
  "criterion 0.8.2",
  "pyo3",

@@ -18,6 +18,7 @@ mod doc;
 mod errors;
 mod params;
 mod select;
+mod sketch;
 mod timeline;
 
 use pyo3::prelude::*;
@@ -51,6 +52,14 @@ pub fn init_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<select::PyEdge>()?;
     m.add_class::<select::PyVertex>()?;
     m.add_class::<select::PyFaceGroup>()?;
+    m.add_class::<sketch::PySketches>()?;
+    m.add_class::<sketch::PySketch>()?;
+    m.add_class::<sketch::PySketchEdit>()?;
+    m.add_class::<sketch::PySketchEntity>()?;
+    m.add_class::<sketch::PySketchConstraint>()?;
+    m.add_class::<sketch::PyDimension>()?;
+    m.add_class::<sketch::PyShape>()?;
+    m.add_class::<sketch::PyProfile>()?;
     m.add_function(wrap_pyfunction!(registered_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(units, m)?)?;
     m.add_function(wrap_pyfunction!(select::measure, m)?)?;

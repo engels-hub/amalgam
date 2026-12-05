@@ -536,7 +536,7 @@ impl PySelection {
 #[pyclass(module = "amalgam", name = "Entity", subclass, frozen)]
 #[derive(Debug)]
 pub struct PyEntity {
-    doc: Py<PyDocument>,
+    pub(crate) doc: Py<PyDocument>,
     pub(crate) h: Handle,
 }
 

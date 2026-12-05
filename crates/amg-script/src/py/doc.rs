@@ -319,6 +319,12 @@ impl PyDocument {
         PyBodies { doc: slf }
     }
 
+    /// The sketches (SCR-10): `doc.sketches.add("xy")`, then `with sketch.edit() as e:`.
+    #[getter]
+    fn sketches(slf: Py<Self>) -> super::sketch::PySketches {
+        super::sketch::PySketches { doc: slf }
+    }
+
     /// Saves to `path`, or to the current file, and returns the path written. With `cache`
     /// (default) the geometry cache is saved too, so the file reopens without recomputing.
     #[pyo3(signature = (path = None, *, cache = true))]

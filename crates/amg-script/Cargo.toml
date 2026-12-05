@@ -18,6 +18,10 @@ amg-mesh.workspace = true
 # SCR-09: selectors read surfaces, curves, topology and `sub_geom` through the kernel trait and
 # the plain `geom` types (no OCCT types; layering edge recorded in S18 Interface changes).
 amg-brep.workspace = true
+# SCR-10: sketch entities, constraints, the SK-21 builders and the solver report of the sketch
+# API (layering edge recorded in S18 Interface changes; the types already reach amg-script
+# through `amg_doc::stub::SketchGeom` and `amg_features::sketch`).
+amg-sketch.workspace = true
 # Parallel bounding boxes of many sub-shapes (`select::nearest`).
 rayon.workspace = true
 serde.workspace = true
@@ -53,6 +57,11 @@ criterion.workspace = true
 
 [[bench]]
 name = "select"
+harness = false
+
+# SCR-10 Done-when 4: a 1 000-line sketch in one edit block.
+[[bench]]
+name = "sketch"
 harness = false
 
 [lints]

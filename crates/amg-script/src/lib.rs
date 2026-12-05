@@ -4,7 +4,7 @@
 //!
 //! Layers (S18 Design 1): [`ops`] (plain Rust, shared by the CLI and Python) on top of
 //! [`host::ScriptDoc`], the document a script works on; [`select`] picks faces, edges and
-//! vertices from evaluated bodies (SCR-09). The pyo3 module [`py`] (SCR-01,
+//! vertices from evaluated bodies (SCR-09); [`sketch`] creates and edits sketches in blocks (SCR-10). The pyo3 module [`py`] (SCR-01,
 //! cargo feature `python`) and the embedded interpreter (SCR-03) sit above them; without the
 //! feature this crate has no Python at all.
 
@@ -16,6 +16,7 @@ pub mod ops;
 #[cfg(feature = "python")]
 pub mod py;
 pub mod select;
+pub mod sketch;
 
 pub use error::ScriptError;
 

@@ -10,6 +10,8 @@
 //! ├── InspectError       a measurement or property computation failed
 //! ├── NotFoundError      no body, parameter or feature with that name or id
 //! ├── StaleEntityError   an entity handle outlived the document revision (SCR-09)
+//! ├── SketchError        a sketch edit was refused or does not solve (SCR-10; `.status`,
+//! │                      `.groups`, `.unsatisfied`, `.max_residual` for a solve failure)
 //! └── Cancelled          the operation was cancelled (not by Ctrl+C: that is KeyboardInterrupt)
 //! ```
 //!
@@ -78,6 +80,12 @@ create_exception!(
 );
 create_exception!(
     amalgam,
+    SketchError,
+    AmalgamError,
+    "A sketch edit was refused, or the edited sketch does not solve (the sketch is unchanged). For a solve failure: `status` (\"inconsistent\", \"redundant\", \"did_not_converge\"), `groups` [{kind, constraints}], `unsatisfied` (constraint ids) and `max_residual` (mm); otherwise `status` is None."
+);
+create_exception!(
+    amalgam,
     Cancelled,
     AmalgamError,
     "The operation was cancelled (Ctrl+C raises KeyboardInterrupt instead)."
@@ -95,6 +103,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("InspectError", py.get_type::<InspectError>())?;
     m.add("NotFoundError", py.get_type::<NotFoundError>())?;
     m.add("StaleEntityError", py.get_type::<StaleEntityError>())?;
+    m.add("SketchError", py.get_type::<SketchError>())?;
     m.add("Cancelled", py.get_type::<Cancelled>())?;
     Ok(())
 }
@@ -112,6 +121,7 @@ pub(crate) fn to_pyerr(py: Python<'_>, e: &ScriptError) -> PyErr {
         ScriptError::Inspect(_) => InspectError::new_err(msg),
         ScriptError::NotFound { .. } => NotFoundError::new_err(msg),
         ScriptError::StaleEntity { .. } => StaleEntityError::new_err(msg),
+        ScriptError::Sketch(_) | ScriptError::SketchSolve(_) => SketchError::new_err(msg),
         ScriptError::Cancelled => Cancelled::new_err(msg),
         _ => AmalgamError::new_err(msg),
     };
@@ -122,7 +132,47 @@ pub(crate) fn to_pyerr(py: Python<'_>, e: &ScriptError) -> PyErr {
     if let ScriptError::Field { field, .. } = e {
         let _ = value.setattr("field", field.as_str());
     }
+    if let ScriptError::Sketch(_) = e {
+        let _ = value.setattr("status", py.None());
+    }
+    if let ScriptError::SketchSolve(d) = e {
+        let _ = sketch_attrs(py, value, d);
+    }
     err
+}
+
+/// The solver diagnosis on a `SketchError`.
+fn sketch_attrs(
+    py: Python<'_>,
+    value: &Bound<'_, pyo3::exceptions::PyBaseException>,
+    d: &crate::sketch::SketchDiagnosis,
+) -> PyResult<()> {
+    use amg_sketch::solve::GroupKind;
+    value.setattr("status", super::sketch::status_name(d.status))?;
+    let groups = pyo3::types::PyList::empty(py);
+    for g in &d.groups {
+        let item = pyo3::types::PyDict::new(py);
+        item.set_item(
+            "kind",
+            match g.kind {
+                GroupKind::Conflicting => "conflicting",
+                GroupKind::Redundant => "redundant",
+                GroupKind::DegenerateConfiguration => "degenerate",
+            },
+        )?;
+        item.set_item(
+            "constraints",
+            g.constraints.iter().map(|c| c.0).collect::<Vec<_>>(),
+        )?;
+        groups.append(item)?;
+    }
+    value.setattr("groups", groups)?;
+    value.setattr(
+        "unsatisfied",
+        d.unsatisfied.iter().map(|c| c.0).collect::<Vec<_>>(),
+    )?;
+    value.setattr("max_residual", d.max_residual)?;
+    Ok(())
 }
 
 /// [`to_pyerr`] for a plain message of one class, with `hint = None`.

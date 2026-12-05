@@ -78,6 +78,13 @@ pub enum ScriptError {
         /// The formatted traceback.
         traceback: String,
     },
+    /// A sketch edit was refused (SCR-10): unknown entity, wrong entity kind, degenerate
+    /// geometry, ...
+    #[error("sketch edit refused: {0}")]
+    Sketch(#[from] amg_sketch::SketchError),
+    /// The edited sketch does not solve (SCR-10); the sketch is unchanged.
+    #[error("{}", .0.message)]
+    SketchSolve(Box<crate::sketch::SketchDiagnosis>),
     /// The operation was cancelled.
     #[error("cancelled")]
     Cancelled,
@@ -160,6 +167,10 @@ impl Diagnostic for ScriptError {
             ScriptError::StaleEntity { .. } => {
                 Some("Run the selector again after changing the document.".to_owned())
             }
+            ScriptError::SketchSolve(_) => Some(
+                "Remove or change one of the listed constraints (or make a dimension driven)."
+                    .to_owned(),
+            ),
             ScriptError::Format(e) => e.hint(),
             ScriptError::Command(e) => e.hint(),
             ScriptError::Io(e) => e.hint(),

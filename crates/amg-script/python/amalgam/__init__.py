@@ -17,6 +17,19 @@ Selectors pick faces, edges and vertices of the evaluated bodies::
     holes = doc.bodies[0].faces().kind("cylinder").radius(2.5)
     ref = top.to_ref()          # persistent reference for a feature field
 
+Sketches are edited in blocks; each block is one undo entry::
+
+    d = doc.params.add("d", "8 mm")
+    s = doc.sketches.add("xy")
+    with s.edit() as e:
+        r = e.center_rectangle((0, 0), 40, 20)
+        e.constraint("fix", r.center)
+        e.dimension(r.lines[0], "40 mm")
+        e.dimension(r.lines[1], "20 mm")
+        c = e.circle(r.center, 4)
+        e.dimension(c, d)       # a diameter driven by the parameter d
+    [p.area for p in s.profiles]
+
 Conventions:
 
 - Floats are internal units: mm, mm², mm³, radians, grams, seconds. Strings are expressions
@@ -38,6 +51,7 @@ from amalgam._native import (
     Body,
     Cancelled,
     CommandError,
+    Dimension,
     Document,
     Edge,
     Entity,
@@ -51,8 +65,16 @@ from amalgam._native import (
     NotFoundError,
     Param,
     Params,
+    Profile,
     RecomputeError,
     Selection,
+    Sketch,
+    SketchConstraint,
+    SketchEdit,
+    SketchEntity,
+    SketchError,
+    Sketches,
+    SketchShape,
     StaleEntityError,
     Timeline,
     Transaction,
@@ -83,6 +105,7 @@ __all__ = [
     "Body",
     "Cancelled",
     "CommandError",
+    "Dimension",
     "Document",
     "Edge",
     "Entity",
@@ -96,8 +119,16 @@ __all__ = [
     "NotFoundError",
     "Param",
     "Params",
+    "Profile",
     "RecomputeError",
     "Selection",
+    "Sketch",
+    "SketchConstraint",
+    "SketchEdit",
+    "SketchEntity",
+    "SketchError",
+    "Sketches",
+    "SketchShape",
     "StaleEntityError",
     "Timeline",
     "Transaction",

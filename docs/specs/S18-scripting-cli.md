@@ -304,19 +304,85 @@ pub mod features {
     pub fn attr_path(kind: &str) -> Vec<String>;
 }
 
-// ===== amg_script::sketch — SCR-10 helpers over lane B's SketchEdit =======================
+// ===== amg_script::sketch — sketch scripting (SCR-10, landed 2026-12-05) ==================
 pub mod sketch {
-    use amg_features::sketch::{PlaneInput, SketchEdit};
-    /// Rectangle, slot, polygon and arc helpers expand into one `SketchEdit::Batch`.
-    pub fn rectangle(a: amg_core::Point2, b: amg_core::Point2, constrained: bool) -> SketchEdit;
-    pub fn center_rectangle(c: amg_core::Point2, w: f64, h: f64) -> SketchEdit;
-    pub fn arc_3pt(a: amg_core::Point2, m: amg_core::Point2, b: amg_core::Point2) -> SketchEdit;
-    pub fn polygon(c: amg_core::Point2, r: f64, sides: u32, inscribed: bool) -> SketchEdit;
-    /// Applies the edits to a clone of the sketch feature → one `EditFeature`.
-    pub fn edit_command(doc: &super::ScriptDoc, sketch: amg_doc::FeatureId, edits: Vec<SketchEdit>)
-                        -> Result<amg_doc::Command, super::ScriptError>;
-    pub fn new_command(plane: PlaneInput, context: amg_doc::ComponentId, name: Option<String>) -> amg_doc::Command;
+    use amg_core::Point2;
+    use amg_doc::{Command, ComponentId, Design, EntityRef, Expr, Feature, FeatureId};
+    use amg_sketch::{solve::{DependencyGroup, SolveReport, SolveStatus}, Built, ConstraintId,
+                     ConstraintKind, DimensionKind, EditResult, EntityId, Profile, Quantity, Sketch};
+    pub use amg_features::sketch::{PlaneInput, SketchEdit, SketchFeature};
+
+    /// `AddFeature` of an empty `sketch.sketch` on `plane`.
+    pub fn new_command(plane: PlaneInput, context: ComponentId, name: Option<String>) -> Command;
+    /// The sketch feature `id` and its shared definition (`NotFound` if not a sketch).
+    pub fn sketch_feature(design: &Design, id: FeatureId)
+        -> Result<(&SketchFeature, &Arc<dyn Feature>), super::ScriptError>;
+    #[derive(Copy, Clone, Debug, PartialEq)]
+    pub enum PointArg { At(Point2), Entity(EntityId) }        // a new point or an existing one
+
+    /// One edit block: a working copy of the feature; every call goes through
+    /// `SketchFeature::apply` / `edit_sketch` at once (ids returned, a refused call changes
+    /// nothing); `commit` issues one `EditFeature`.
+    pub struct SketchEditor { /* id, base: Arc<dyn Feature>, work: SketchFeature, edits */ }
+    impl SketchEditor {
+        pub fn open(design: &Design, id: FeatureId) -> Result<SketchEditor, super::ScriptError>;
+        pub fn feature_id(&self) -> FeatureId;
+        pub fn feature(&self) -> &SketchFeature;
+        pub fn sketch(&self) -> &Sketch;
+        pub fn edits(&self) -> usize;
+        pub fn apply(&mut self, edit: SketchEdit) -> Result<EditResult, super::ScriptError>;
+        /// An `amg_sketch::build` (SK-21) builder; `construction` marks its curves.
+        pub fn build(&mut self, construction: bool,
+                     f: impl FnOnce(&mut Sketch) -> Result<Built, amg_sketch::SketchError>)
+                     -> Result<Built, super::ScriptError>;
+        pub fn point(&mut self, at: Point2, construction: bool) -> Result<EntityId, super::ScriptError>;
+        pub fn line(&mut self, a: PointArg, b: PointArg, construction: bool) -> Result<Built, super::ScriptError>;
+        pub fn circle(&mut self, center: PointArg, radius: f64, construction: bool) -> Result<Built, super::ScriptError>;
+        pub fn arc_3pt(&mut self, a: Point2, through: Point2, b: Point2, construction: bool) -> Result<Built, super::ScriptError>;
+        pub fn rectangle(&mut self, a: Point2, b: Point2, construction: bool) -> Result<Built, super::ScriptError>;
+        pub fn center_rectangle(&mut self, center: Point2, width: f64, height: f64, construction: bool)
+                                -> Result<Built, super::ScriptError>;     // centre point = last entity
+        pub fn polygon(&mut self, center: Point2, radius: f64, sides: u32, inscribed: bool,
+                       construction: bool) -> Result<Built, super::ScriptError>;
+        pub fn constraint(&mut self, kind: ConstraintKind) -> Result<ConstraintId, super::ScriptError>;
+        /// Driving dimension; `None`: the measured value as a literal. Signed kinds are oriented
+        /// to a positive value (as the dimension tool does).
+        pub fn dimension(&mut self, kind: DimensionKind, expr: Option<Expr>) -> Result<ConstraintId, super::ScriptError>;
+        pub fn set_dimension(&mut self, id: ConstraintId, expr: Expr) -> Result<(), super::ScriptError>;
+        pub fn set_construction(&mut self, id: EntityId, on: bool) -> Result<(), super::ScriptError>;
+        /// Solve of the working copy, dimension expressions evaluated against `design`.
+        pub fn solve(&self, design: &Design) -> Result<(Sketch, SolveReport), super::ScriptError>;
+        /// Solves; if the copy changed and solves `Converged` (or the sketch did not solve cleanly
+        /// before the block either), applies one `EditFeature` labelled `label` with the solved
+        /// values as stored geometry. Else `SketchSolve` and nothing is applied. `Field` if the
+        /// feature was replaced by another command since `open`.
+        pub fn commit(self, doc: &mut super::ScriptDoc, label: &str) -> Result<CommitReport, super::ScriptError>;
+    }
+    #[derive(Clone, Debug)]
+    pub struct CommitReport { pub committed: bool, pub status: Option<SolveStatus>, pub solve_ms: f64,
+                              pub commit_ms: f64, pub edits: usize, pub entities: usize, pub constraints: usize }
+    /// `ScriptError::SketchSolve(Box<SketchDiagnosis>)`.
+    #[derive(Clone, Debug)]
+    pub struct SketchDiagnosis { pub status: SolveStatus, pub message: String, pub unsatisfied: Vec<ConstraintId>,
+                                 pub groups: Vec<DependencyGroup>, pub max_residual: f64 }
+    pub const CONSTRAINT_KINDS: &[&str];   // coincident point_on midpoint horizontal vertical parallel
+                                           // perpendicular collinear tangent concentric equal symmetric fix
+    /// By name; H/V of a line or two points and the tangency variant follow the geometry.
+    pub fn constraint_kind(s: &Sketch, name: &str, ents: &[EntityId]) -> Result<ConstraintKind, super::ScriptError>;
+    pub const DIMENSION_KINDS: &[&str];    // distance horizontal vertical length angle radius diameter
+                                           // arc_length major minor
+    /// By name, or the dimension tool's choice (line length, circle diameter, arc radius, two
+    /// entities: distance, two non-parallel lines: angle).
+    pub fn dimension_kind(s: &Sketch, kind: Option<&str>, a: EntityId, b: Option<EntityId>)
+        -> Result<DimensionKind, super::ScriptError>;
+    pub fn literal(value: f64, q: Quantity) -> Expr;         // "<value> mm" | "<value> rad", exact
+    pub fn quantity_dim(q: Quantity) -> amg_core::Dimension;
+    pub fn dof(sketch: &Sketch) -> Option<u32>;               // SK-04 total DOF at the current values
+    pub fn entity_ref(sketch_feature: FeatureId, sketch: &Sketch, e: EntityId) -> EntityRef;
+    pub fn profile_ref(sketch_feature: FeatureId, p: &Profile) -> EntityRef;   // with its fingerprint
 }
+// ScriptError (SCR-10): + `Sketch(#[from] amg_sketch::SketchError)` (a refused call),
+//   `SketchSolve(Box<sketch::SketchDiagnosis>)` (the edited sketch does not solve).
 
 // ===== amg_script::runtime — embedded CPython (feature "python") ==========================
 #[cfg(feature = "python")]
@@ -446,6 +512,40 @@ class Entity:   # Face, Edge, Vertex, FaceGroup; eq/hash by (document, handle)
     axis: tuple | None; radius: float | None; bbox: tuple[tuple, tuple]
     def distance(self, point) -> float; def faces(self); def edges(self); def vertices(self)
     def adjacent(self, kind=None) -> Selection; def to_ref(self) -> dict     # {"Topo": TopoRef JSON}
+# SCR-10 (sketches; coordinates are sketch-plane mm, points (x, y) or a point SketchEntity):
+class Document:   # + sketches: Sketches
+class Sketches:   # len, iter, [index | name]
+    def add(self, plane="xy", *, name=None) -> Sketch   # "xy" | "yz" | "xz" | Face | ref dict
+    def all(self) -> list[Sketch]
+class Sketch:     # live handle; eq/hash by (document, id)
+    id: int; feature: Feature; name: str; plane: str | dict
+    def edit(self, label="Edit Sketch") -> SketchEdit   # context manager, one undo entry per block
+    entities, points, curves: list[SketchEntity]; constraints: list[SketchConstraint]
+    dimensions: list[Dimension]; profiles: list[Profile]          # profiles recompute first
+    status: str ("converged" | "redundant" | "inconsistent" | "did_not_converge"); dof: int
+    fully_constrained: bool
+class SketchEdit: # `with sketch.edit() as e:`; calls return handles at once; a raising block applies
+                  #   nothing; a block whose sketch does not solve raises SketchError on exit
+    def point(self, at, *, construction=False) -> SketchEntity
+    def line(self, a, b, *, construction=False) -> SketchEntity
+    def circle(self, center, radius, *, construction=False) -> SketchEntity
+    def arc_3pt(self, a, through, b, *, construction=False) -> SketchEntity
+    def rectangle(self, a, b, *, construction=False) -> SketchShape
+    def center_rectangle(self, center, width, height, *, construction=False) -> SketchShape
+    def polygon(self, center, radius, sides, *, inscribed=True, construction=False) -> SketchShape
+    def constraint(self, kind: str, *entities) -> SketchConstraint
+    def dimension(self, entity, expr=None, *, to=None, kind=None) -> Dimension  # expr: str | float | Param
+    def construction(self, entity, on=True)
+    sketch: Sketch; report: dict | None   # {"committed", "status", "solve_ms", "commit_ms", "edits",
+                                          #  "entities", "constraints"} after the block
+class SketchEntity:  # id, kind, sketch, start, end, center (topology, known at once); position, world,
+                     # radius, length (solved); construction; to_ref() -> {"SketchPoint"|"SketchCurve": ...}
+class SketchShape:   # entities, lines, points, arcs, circles, constraints, center
+class SketchConstraint:  # id, kind, is_dimension, sketch
+class Dimension:     # id, kind, sketch, expression (settable: one undo entry), param, driving, value
+class Profile:       # id, area, centroid, bbox, holes, sources, contains(point), to_ref()
+# SketchError(AmalgamError): refused call (status None) or solve failure (status, groups
+#   [{"kind", "constraints"}], unsatisfied, max_residual).
 # dir: "+z", "-x", "y" or (x, y, z); point: (x, y, z) or an Entity (its centroid).
 # AmalgamError(.hint) > CommandError, FieldError(.field), FeatureFailed(.features), RecomputeError,
 #   IoError, InspectError, NotFoundError, StaleEntityError, Cancelled.  Ctrl+C -> KeyboardInterrupt.
@@ -463,7 +563,7 @@ All lane E. SCR-01..06 keep their original meaning; SCR-05 lost `study run` (now
 | SCR-08 | CLI `kernel replay`, `kernel promote`, `kernel harness` (S20 request) over `amg_brep::capture::{replay, promote}` and the KH-02 harness entry point; harness worker processes are `amg-cli kernel harness-worker` (hidden) | KH-01, KH-02, SCR-05 | P1 | Done | 1. `kernel replay` on the KH-01 test dumps prints one line per dump and `--json` matches KH-01's `ReplayReport` serialisation; exit 0 if all `Reproduced`/`NowSucceeds`, 1 otherwise. 2. `kernel promote` produces the same corpus case as KH-01's `promote` test. 3. `kernel harness` on the KH-02 smoke subset writes the same report as the `kernel-harness` example (diff of the JSON ignoring timings is empty), and an injected access violation counts as `Crash` without ending the run. 4. S20's examples are kept or deleted per S20's choice; the spec log says which. |
 | SCR-01 | pyo3 module: `python` feature (`abi3-py312`), `amalgam._native` + pure-Python `amalgam` package, maturin `pyproject.toml`, wheel with OCCT/vcpkg DLLs (delvewheel); `Document` (open/new/save/undo/redo/transaction), `params` (get/set/add/rename/delete, values with units), timeline (features list, suppress, rename, delete, move, marker), raw `apply(dict)` (externally tagged `Command` JSON), `bodies` (name, kind, visible, volume/area/bbox), `export`/`properties` via `ops`, exception hierarchy, GIL released in Rust work, Ctrl+C polling | SCR-07, DOC-05 | P1 | Done | 1. In a clean venv on Windows, `pip install <wheel>` then `python -c "import amalgam; print(amalgam.__version__)"` works with no other env vars; the same with CPython 3.12 and the newest 3.x (CI). 2. pytest suite (`tests/py/test_doc.py`, ≥ 40 tests) covers every class/method listed, including: set a parameter → recompute → body volume changes as expected; `with doc.transaction()` makes one undo entry; an invalid expression raises `CommandError` with the `ParamError` text. 3. `doc.apply({"AddParam": {...}})` round-trips: the same JSON from `Command` serde. 4. Ctrl+C during a slow recompute raises `KeyboardInterrupt` within 200 ms and the document stays usable. 5. `import amalgam` cold < 500 ms on the reference machine (measured with `-X importtime`). 6. Wheel licence check: `THIRD_PARTY.md` lists pyo3, maturin, delvewheel. |
 | SCR-09 | Selectors: `amg_script::select` (`entities`, `filter`, `order`, `children`, `to_entity_ref`) and the Python `Selection`/`Face`/`Edge`/`Vertex` handles, `StaleEntityError`; mesh face groups; `feature.resolutions` and `doc.accept_matches(feature)` (naming note §7) | SCR-01, DOC-06, BREP-02, BREP-09 | P1 | Done | 1. On a box with a through-hole and filleted top edges: `faces().normal("+z").largest()` is the top face; `faces().kind("cylinder").radius(2.5)` has exactly the hole face; `edges().created_by(fillet)` count equals the fillet's face count; `nearest(p)` is checked against brute force on 1 000 random points. 2. A handle turned into a feature input via `to_entity_ref` survives the DOC-11 corpus edits used by SOL-05 (same entity resolved, `MatchQuality::Exact`). 3. Using a handle after an edit raises `StaleEntityError`. 4. Ordering ties are broken by index (determinism test over 2 runs and 1 vs 16 threads). 5. Selector on a 10 k-face body < 20 ms (criterion). |
-| SCR-10 | Sketch scripting: `doc.sketches.add(plane)`, `with sketch.edit() as e:` (`point`, `line`, `circle`, `arc_3pt`, `rectangle`, `center_rectangle`, `polygon`, `constraint(kind, ...)`, `dimension(entity, expr)`, `construction`), `sketch.profiles`, `sketch.dimensions`; one `EditFeature` per `edit()` block via `SketchFeature::apply` | SCR-01, SK-19 | P1 | Todo | 1. A script draws a fully constrained 40×20 rectangle with a centred Ø8 circle dimensioned by the parameter `d`; `sketch.profiles` has 2 regions with areas 800 − 16π and 16π (1e-9 relative); changing `d` re-solves. 2. A failing edit (conflicting constraint) raises with the solver diagnosis and leaves the sketch unchanged (undo stack unchanged). 3. One `edit()` block is one undo entry. 4. 1 000-line sketch built in one block in < 200 ms (excluding solve). |
+| SCR-10 | Sketch scripting: `doc.sketches.add(plane)`, `with sketch.edit() as e:` (`point`, `line`, `circle`, `arc_3pt`, `rectangle`, `center_rectangle`, `polygon`, `constraint(kind, ...)`, `dimension(entity, expr)`, `construction`), `sketch.profiles`, `sketch.dimensions`; one `EditFeature` per `edit()` block via `SketchFeature::apply` | SCR-01, SK-19 | P1 | Review | 1. A script draws a fully constrained 40×20 rectangle with a centred Ø8 circle dimensioned by the parameter `d`; `sketch.profiles` has 2 regions with areas 800 − 16π and 16π (1e-9 relative); changing `d` re-solves. 2. A failing edit (conflicting constraint) raises with the solver diagnosis and leaves the sketch unchanged (undo stack unchanged). 3. One `edit()` block is one undo entry. 4. 1 000-line sketch built in one block in < 200 ms (excluding solve). |
 | SCR-02 | Generated feature API: `amg_script::features` (`to_field_values`, `add_command`, `edit_command`, `raw_feature`, `attr_path`), `doc.features.add(kind, **kw)`, generated namespaces (`doc.features.solid.extrude(...)`), `feature.edit(**kw)`, `feature.values`, `add_raw(kind, dict)` for kinds without a dialog | SOL-01, SCR-09, SCR-10 | P1 | Todo | 1. A test enumerates `amg_doc::registry().kinds()`: every kind is creatable either through `add` (dialog) or `add_raw` (a serde fixture per kind), and none needs hand-written glue. 2. For every `DialogRegistration`: `add(kind)` with defaults on a fixture input gives the same `FeatureBox` JSON as `build(defaults(..))`, and `feature.edit()` with no args leaves the feature byte-identical. 3. Every `FieldKey` is a valid non-keyword Python identifier. 4. Wrong types, unknown keys, unknown choice ids and out-of-range ints raise `FieldError` naming the key and the valid values. 5. `distance=30` and `distance="30 mm"` give identical features. 6. Python rebuild of the `sol01_*` golden extrudes matches their golden volumes. |
 | SCR-11 | Python parity regression: `amg-cli run <script.py> [-- args]` (embedded interpreter, `python` feature), `tests/scripts/` rebuilding the S04 golden designs and the owner's Fusion references (SOL-29) in Python, CI `golden` job | SCR-02, SCR-05, SOL-29 | P1 | Todo | 1. Every SOL-29 Rust parity script has a Python twin; both give the same `design.json` hash and volumes within 1e-12 relative. 2. `amg-cli run` exits 1 with the traceback on stderr for a raising script and 130 on Ctrl+C. 3. The CI `golden` job runs the scripts (skipping owner data when `AMG_TESTDATA_DIR` is unset) in < 3 min. 4. The 50-feature bench part built from Python recomputes after a first-sketch edit within the < 500 ms vision budget (same as SOL-29; script overhead excluded and reported). |
 | SCR-03 | Embedded interpreter + console: `runtime` (discovery, delay-load, `embed` FFI module, script thread, `RunSource`, output capture, async-exception cancel, completion), `host::{Mirror, MirrorQueue}` + undo groups (`History::begin_group`/`end_group`, journal records), `amg-ui::script` console panel (`PanelDef`, history, multi-line input, tab completion, Stop), "Script running" enablement | UI-01, UI-02, SCR-01, QUESTIONS #56 | P1 | Todo | 1. Kittest: typing `doc.params.add("w", "10 mm")` in the console adds the parameter and Ctrl+Z removes it in one step. 2. With no Python found, the app starts normally and the console shows the not-found message with the searched locations (test overrides discovery). 3. A script with an infinite pure-Python loop stops within 200 ms of Stop; the interpreter is still usable after. 4. Mirror property test: 200 random command scripts through a shadow `ScriptDoc` + `MirrorQueue` into a second `Document` leave both `design.json` byte-identical; a forced id mismatch gives `Diverged` and stops the run. 5. During a 2 s script the UI frame time stays < 16 ms (tracing spans) and document commands show "Script running". 6. A script of 300 `AddParam` commands finishes in < 300 ms in the app (no per-command frame wait). 7. Undo after a run that created 5 features removes all 5 in one step; a crash mid-run recovers the applied part (DOC-14 recovery test). |
@@ -835,7 +935,115 @@ All lane E. SCR-01..06 keep their original meaning; SCR-05 lost `study run` (now
   in scripts. `Feature.faces(role)` takes one role tag; no string selector mini-language
   (kept out by note §6).
 
+### 2026-12-05 - SCR-10 (sketch scripting; lane E)
+- **Landed:** `amg_script::sketch` (Interfaces above): `new_command`, `sketch_feature`,
+  `SketchEditor` (`open`, `point`, `line`, `circle`, `arc_3pt`, `rectangle`, `center_rectangle`,
+  `polygon`, `constraint`, `dimension`, `set_dimension`, `set_construction`, `apply`, `build`,
+  `solve`, `commit`), `CommitReport`, `SketchDiagnosis`, `constraint_kind` / `dimension_kind`
+  (by name), `literal`, `dof`, `entity_ref`, `profile_ref`; `ScriptError::{Sketch, SketchSolve}`.
+  Python: `doc.sketches` (`add(plane, name=)`, index/name/iteration), `Sketch` (`edit()`,
+  `entities`, `points`, `curves`, `constraints`, `dimensions`, `profiles`, `status`, `dof`,
+  `fully_constrained`, `plane`, `name`, `feature`), `SketchEdit` (the context manager with
+  `point`, `line`, `circle`, `arc_3pt`, `rectangle`, `center_rectangle`, `polygon`,
+  `constraint(kind, *entities)`, `dimension(entity, expr=None, *, to=None, kind=None)`,
+  `construction(entity, on=True)`, `report`), `SketchEntity`, `SketchShape`,
+  `SketchConstraint`, `Dimension` (settable `expression`), `Profile`, `SketchError`.
+- **Behaviour to know (SCR-02, SCR-11):**
+  - Every call inside a block edits a working copy of the `SketchFeature` at once through lane
+    B's `SketchFeature::apply` (points, constraints, dimensions, construction) or
+    `SketchFeature::edit_sketch` running the SK-21 builders (`rectangle_2pt`,
+    `rectangle_center`, `polygon`, `arc_3pt`), so handles come back immediately and a refused
+    call (degenerate shape, unknown or wrong-kind entity) raises `SketchError` (status `None`)
+    without touching the copy; the block stays usable. Topology of a handle (`start`, `end`,
+    `center`) is known at once; positions and sizes are read from the solved sketch after the
+    block.
+  - Leaving the block solves the copy with the native solver, dimension expressions evaluated
+    against the document's parameters, then issues **one** `EditFeature` (one undo entry, or part
+    of an open `doc.transaction()`), storing the solved values as the feature's geometry (the
+    recompute's warm start). A raising block, and a block that changed nothing, apply nothing.
+  - **Refusal rule:** the block is refused (`SketchError`, nothing applied, undo stack
+    untouched) when the edited sketch does not solve `Converged` while the sketch before the
+    block did. Redundant constraints are refused too (status `"redundant"`), as Fusion refuses
+    over-constraining; a sketch that was already broken (e.g. made by a raw command) may still
+    be edited. The message names the status, the dependency groups and the unsatisfied
+    constraints as `c<id> (<kind>)` and ends with "the sketch is unchanged"; the exception has
+    `status`, `groups` (`[{"kind", "constraints"}]`), `unsatisfied`, `max_residual`.
+  - The block holds the feature definition it started from; if another command replaced the
+    sketch meanwhile, the commit is refused (`FieldError` on `sketch`).
+  - `dimension(entity, expr)`: a line gets its length, a circle its diameter, an arc its
+    radius, two entities their distance (to a circle's centre), two non-parallel lines their
+    angle; `kind=` overrides. `expr` is a string, a number (written as an exact literal in mm or
+    rad), a `Param` (stored as `Expr::Param`, so `dimension.param` is that parameter), or
+    `None` (the measured value). Signed kinds are oriented to a positive value as the dimension
+    tool does. Inline expressions become model parameters `d<n>` through the command layer.
+  - `constraint(kind, *entities)`: horizontal/vertical of a line or of two points, tangency
+    variant (line side, inner/outer, at a shared end point) from the current geometry.
+  - `doc.sketches.add(plane)`: `"xy"`, `"yz"`, `"xz"`, a planar `Face` handle (SCR-09, via
+    `to_entity_ref`) or a reference dict; the sketch is created in the root component.
+- **Done-when evidence** (Windows 11, machine shared with the GEN-07 worker):
+  1. `tests/sketch.rs::dw1_constrained_plate_with_a_parameter_driven_hole` (and
+     `dw1_center_rectangle_variant`); Python `test_dw1_fully_constrained_plate_and_profiles`:
+     a 40 × 20 rectangle drawn off size (38 × 21 / 37 × 23), one corner (or the centre) fixed,
+     two length dimensions, a circle centred by a midpoint constraint on a construction
+     diagonal (or drawn on the centre point) with its diameter driven by the user parameter
+     `d = 8 mm`: status converged, DOF 0, 2 profiles with areas 16π and 800 − 16π within 1e-9
+     relative (one with one hole). `d` → 10 mm re-solves: 25π and 800 − 25π, the circle stays
+     centred, the rectangle stays 40 × 20.
+  2. `dw2_a_conflicting_constraint_raises_and_changes_nothing` / Python
+     `test_dw2_...`: making the horizontal bottom line vertical gives `SketchSolve` with
+     status `Inconsistent` and a `Conflicting` group containing the new constraint; a contradicting
+     30 mm horizontal distance against the 40 mm length is `Inconsistent` too; a second
+     horizontal is refused as `ConvergedRedundant`. After each: the feature JSON, the applied
+     undo count, the history revision and `can_redo` are unchanged, and the design still
+     evaluates to the plate.
+  3. `dw3_one_block_is_one_undo_entry` / `test_dw3_...`: an 8-call block (rectangle, fix, two
+     lengths, diagonal, circle, midpoint, diameter) is one entry labelled with the block's
+     label; one undo restores the empty sketch, one redo the plate; an empty or raising block
+     leaves no entry; two blocks inside an undo group are one entry.
+  4. `benches/sketch.rs` (`budget/scr-sketch-1000-lines`, criterion, release, 20 samples): open
+     an editor on an empty sketch, 1 000 `line` calls (non-crossing segments, 3 000 entities),
+     commit: **82.8 ms** mean excluding the commit's solve (79.1-86.3 ms CI), 83.2 ms with it
+     (solve ~1 ms: no constraints). Debug-profile test `dw4_a_thousand_lines_in_one_block`:
+     125-142 ms (asserts < 400 ms to stay robust on a loaded machine). Python
+     (`test_dw4_...`, dev-profile module, wall time of the `with` block minus `solve_ms`):
+     93-95 ms best of 3 (asserts < 200 ms). Budget 200 ms.
+- **Tests:** `cargo nextest run -p amg-script`: 40 passed (8 new in `tests/sketch.rs`, 4 unit
+  tests in `sketch`); `-p amg-testkit --test layering` 3 passed. `cargo fmt -p amg-script -p
+  amg-testkit --check`, `cargo clippy --workspace --all-targets` and `cargo clippy -p amg-script
+  --all-targets --features python,occt` clean with `-D warnings`. pytest `tests/py/test_sketch.py` (8 tests)
+  within the 59-test suite: 55 passed, 4 skipped (the `test-features` tests), against
+  `maturin develop --profile dev --features extension-module,occt` in a venv on G:.
+- **Busy feedback:** no UI code; `__exit__`, `Dimension.expression =` and `Sketch.dof` run with
+  the GIL released through `py::blocking::run` (Ctrl+C polled), like other computing calls.
+  Measured: a 1 000-line commit ~1 ms solve; the plate solve and DOF analysis well under 10 ms.
+- **Deviations:** the planned `sketch::{rectangle, center_rectangle, arc_3pt, polygon} ->
+  SketchEdit` helpers and `edit_command` were replaced by `SketchEditor` (the SK-21 builders
+  already exist in `amg_sketch::build`; re-expanding them into `SketchEdit::Batch` would
+  duplicate lane B's code and could not return ids during the block). New layering edge
+  `amg-script → amg-sketch` (QUESTIONS #109, pending owner confirmation).
+- **Leftovers:** no slot, spline, ellipse, fillet/trim or projection calls in `SketchEdit` yet
+  (`SketchEditor::apply`/`build` reach them from Rust; Python wrappers when SCR-02/SCR-11 need
+  them); no `remove`/`delete` of entities or constraints from Python; sketches on planes of
+  sub-components (always the root component); the per-call working-copy clone of
+  `SketchFeature::apply` makes a block O(n²) in its size (82.8 ms at 1 000 lines; a 10 000-line
+  block would need a non-cloning batch API in lane B).
+
 ## Interface changes
+Landed with SCR-10 (2026-12-05), additive:
+- **Layering (S00 / architecture; pending owner confirmation, QUESTIONS #109):** new edge
+  `amg-script → amg-sketch` (architecture §Crates and §Layering, the `amg-testkit` layering
+  allow-list). `amg_script::sketch` names `amg_sketch` entities, constraints and dimension kinds,
+  runs the SK-21 builders and reads solver reports; these types already reached amg-script through
+  `amg_doc::stub::SketchGeom` and `amg_features::sketch`.
+- **This spec:** `amg_script::sketch` replaces the planned `rectangle`/`center_rectangle`/
+  `arc_3pt`/`polygon` → `SketchEdit` helpers and `edit_command` with `SketchEditor` (Interfaces
+  above): the composite shapes come from lane B's SK-21 builders through
+  `SketchFeature::edit_sketch` instead of being re-expanded into `SketchEdit::Batch`.
+  `ScriptError::{Sketch, SketchSolve}`; Python `Document.sketches`, `Sketches`, `Sketch`,
+  `SketchEdit`, `SketchEntity`, `SketchShape`, `SketchConstraint`, `Dimension`, `Profile`,
+  `SketchError`.
+- No change to `amg-doc`, `amg-features`, `amg-sketch` or `amg-core`.
+
 Landed with SCR-09 (2026-12-05), additive:
 - **Layering (S00 / architecture; coordinator decision 2026-12-05, QUESTIONS #108, pending owner
   confirmation):** new edge `amg-script → amg-brep` (architecture §Crates and §Layering, the

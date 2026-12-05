@@ -251,6 +251,11 @@ impl std::hash::Hash for PyParam {
 }
 
 impl PyParam {
+    /// True if the parameter belongs to `doc`.
+    pub(crate) fn doc_is(&self, doc: &Py<PyDocument>) -> bool {
+        self.doc.is(doc)
+    }
+
     pub(crate) fn new(doc: Py<PyDocument>, id: ParamId) -> PyParam {
         PyParam { doc, id }
     }
