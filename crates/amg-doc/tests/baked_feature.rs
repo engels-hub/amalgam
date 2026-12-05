@@ -305,3 +305,107 @@ fn add_in(context: amg_doc::ComponentId, slots: u32) -> Command {
         name: None,
     }
 }
+
+// ── S14 GEN-07: `Document::edit_feature_baked` ──
+
+/// Like [`BakedReader`] with a revision, so an edit changes the cache key (the cache does not
+/// hash baked payloads).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct BakedReaderRev {
+    slots: u32,
+    rev: u32,
+}
+
+impl Feature for BakedReaderRev {
+    fn inputs(&self) -> Vec<Dependency> {
+        Vec::new()
+    }
+
+    fn compute(&self, ctx: &mut RecomputeCtx<'_>) -> Result<FeatureOutput, FeatureError> {
+        BakedReader { slots: self.slots }.compute(ctx)
+    }
+}
+
+amg_doc::register_feature!(BakedReaderRev, "test.baked_reader_rev", version = 1);
+
+#[test]
+fn edit_feature_baked_replaces_the_payload_in_one_undo_entry() {
+    let jobs = jobs();
+    let mut doc = Document::new("rebake");
+    let a = tri(0.0);
+    let out = doc
+        .add_feature_baked(
+            "Insert",
+            Command::AddFeature {
+                at: None,
+                feature: FeatureBox::new(BakedReaderRev { slots: 1, rev: 0 }),
+                context: doc.design().root(),
+                name: None,
+            },
+            vec![(0, a.clone())],
+            vec![(0, named("Body"))],
+        )
+        .unwrap();
+    let CreatedId::Feature(fid) = out.created[0] else {
+        panic!()
+    };
+    let id = BodyId {
+        origin: fid,
+        slot: 0,
+    };
+    doc.recompute_blocking(&jobs).unwrap();
+    let blob_a = doc.design().baked(id).unwrap().blob.clone();
+    let applied = doc.history().stack().applied();
+
+    let b = tri(7.0);
+    let edit = |rev| Command::EditFeature {
+        id: fid,
+        feature: FeatureBox::new(BakedReaderRev { slots: 1, rev }),
+    };
+    doc.edit_feature_baked("Re-convert", edit(1), vec![(0, b.clone())])
+        .unwrap();
+    assert_eq!(doc.history().stack().applied(), applied + 1);
+    assert_eq!(doc.history().undo_label(), Some("Re-convert"));
+    let baked = doc.design().baked(id).unwrap();
+    assert_ne!(baked.blob, blob_a, "a fresh blob path");
+    assert_eq!(baked.component, doc.design().root());
+    assert_eq!(doc.design().body_props(id).name.as_deref(), Some("Body"));
+    doc.recompute_blocking(&jobs).unwrap();
+    assert!(doc.evaluated().body(id).unwrap().geom.same_as(&b));
+
+    // Undo restores data and payload together; redo the new ones.
+    assert!(doc.undo());
+    doc.recompute_blocking(&jobs).unwrap();
+    assert!(doc.evaluated().body(id).unwrap().geom.same_as(&a));
+    assert_eq!(doc.design().baked(id).unwrap().blob, blob_a);
+    assert!(doc.redo());
+    doc.recompute_blocking(&jobs).unwrap();
+    assert!(doc.evaluated().body(id).unwrap().geom.same_as(&b));
+
+    // Save and load keep the replaced payload.
+    let path = std::env::temp_dir().join(format!("amg-doc-rebake-{}.amg", std::process::id()));
+    save(&path, &doc.snapshot(), &SaveOptions::default()).unwrap();
+    let mut back = load(&path).unwrap().into_document();
+    back.recompute_blocking(&jobs).unwrap();
+    let m = mesh_of(&back, id);
+    assert_eq!(m.positions[0], Point3::new(7.0, 0.0, 0.0));
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(path.with_extension("amg.bak"));
+
+    // Refusals change nothing.
+    let applied = doc.history().stack().applied();
+    assert!(matches!(
+        doc.edit_feature_baked("x", add(&doc, 1), vec![]),
+        Err(CommandError::Invalid(_))
+    ));
+    assert!(matches!(
+        doc.edit_feature_baked("x", edit(2), vec![(1, tri(1.0))]),
+        Err(CommandError::Invalid(_))
+    ));
+    assert!(matches!(
+        doc.edit_feature_baked("x", edit(2), vec![(0, tri(1.0)), (0, tri(2.0))]),
+        Err(CommandError::Invalid(_))
+    ));
+    assert_eq!(doc.history().stack().applied(), applied);
+    assert!(doc.evaluated().body(id).unwrap().geom.same_as(&b));
+}

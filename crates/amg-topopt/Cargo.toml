@@ -43,5 +43,9 @@ harness = false
 name = "topopt_opt"
 harness = false
 
+[[bench]]
+name = "convert"
+harness = false
+
 [lints]
 workspace = true

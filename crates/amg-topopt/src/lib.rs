@@ -13,13 +13,14 @@
 //! design-space voxelisation ([`grid::build_grid`]). GEN-14 added the CPU f64 voxel FE
 //! reference ([`fe::VoxelFe`], [`fe::h8_stiffness`], [`bc::NodeConstraint`],
 //! [`bc::VoxelCase`]); GEN-03 the GPU backend; GEN-04 the SIMP loop ([`opt::optimize`],
-//! [`opt::filter`], [`mma`]). Later WPs add the rest without changing the serde shapes of
+//! [`opt::filter`], [`mma`]); GEN-07 the outcome → body conversion ([`convert`]). Later WPs add the rest without changing the serde shapes of
 //! these types: a shape change needs a `gen.study` version bump and a migration
 //! step in `amg_features::sim::generative`.
 //!
 //! Units are the `amg-core` canonical system: mm, t, s → N, MPa, mJ; angles in radians.
 
 pub mod bc;
+pub mod convert;
 pub mod fe;
 pub mod grid;
 pub mod mma;
