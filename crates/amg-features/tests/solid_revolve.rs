@@ -315,6 +315,125 @@ fn every_registration_still_round_trips_with_the_revolve() {
     assert_eq!((reg.read)(f.get(), doc.design()).unwrap(), v);
 }
 
+// ---- SOL-32: an edit keeps each side's taper (the dialog has no taper field) ----------------
+
+fn feature_json(f: &FeatureBox) -> String {
+    serde_json::to_string(f).unwrap()
+}
+
+/// A two-sided revolve whose tapers are bound to model parameters.
+fn param_tapered() -> (Revolve, Expr, Expr) {
+    let t1 = Expr::Param(amg_doc::ParamId(3));
+    let t2 = Expr::Param(amg_doc::ParamId(4));
+    let mut r = Revolve::angle(
+        vec![a_profile_ref()],
+        z_axis(),
+        "30 deg",
+        OpTarget::default(),
+    );
+    r.side1.taper = t1.clone();
+    r.direction = Direction::TwoSides;
+    r.side2 = Some(ExtentSide {
+        extent: Extent::Distance(ex("60 deg")),
+        taper: t2.clone(),
+    });
+    r.validate().unwrap();
+    (r, t1, t2)
+}
+
+#[test]
+fn sol32_edit_keeps_a_param_bound_taper_and_round_trips_byte_identical() {
+    let doc = Document::new("sol32");
+    let reg = dialog::registration("solid.revolve").unwrap();
+    let (r, t1, t2) = param_tapered();
+    let f = FeatureBox::new(r);
+    // build(read(f), Some(f)) is f, byte for byte (FeatureBox JSON).
+    let v = (reg.read)(f.get(), doc.design()).unwrap();
+    let back = (reg.build)(&v, Some(f.get())).unwrap();
+    assert_eq!(feature_json(&back), feature_json(&f));
+    let b = back.downcast_ref::<Revolve>().unwrap();
+    assert_eq!(b.side1.taper, t1);
+    assert_eq!(b.side2.as_ref().unwrap().taper, t2);
+    // One other field changed (side 1's and side 2's angle): the tapers stay bound.
+    for (key, angle) in [("angle", "45 deg"), ("side2_angle", "75 deg")] {
+        let edited =
+            (reg.build)(&v.clone().with(key, FieldValue::expr(angle)), Some(f.get())).unwrap();
+        let e = edited.downcast_ref::<Revolve>().unwrap();
+        assert_eq!(e.side1.taper, t1, "{key}");
+        assert_eq!(e.side2.as_ref().unwrap().taper, t2, "{key}");
+        let side = if key == "angle" {
+            &e.side1
+        } else {
+            e.side2.as_ref().unwrap()
+        };
+        assert_eq!(side.extent, Extent::Distance(ex(angle)), "{key}");
+    }
+    // A non-zero inline taper survives as well, and so does a symmetric revolve's.
+    let (mut r, _, _) = param_tapered();
+    r.side1.taper = ex("5 deg");
+    r.direction = Direction::Symmetric {
+        whole_length: false,
+    };
+    r.side2 = None;
+    let f = FeatureBox::new(r);
+    let v = (reg.read)(f.get(), doc.design()).unwrap();
+    let back = (reg.build)(&v, Some(f.get())).unwrap();
+    assert_eq!(feature_json(&back), feature_json(&f));
+    let edited = (reg.build)(&v.with("angle", FieldValue::expr("20 deg")), Some(f.get())).unwrap();
+    assert_eq!(
+        edited.downcast_ref::<Revolve>().unwrap().side1.taper,
+        ex("5 deg")
+    );
+}
+
+#[test]
+fn sol32_a_new_revolve_and_a_new_second_side_get_a_zero_taper() {
+    let doc = Document::new("sol32-new");
+    let reg = dialog::registration("solid.revolve").unwrap();
+    let two_sides = defaults()
+        .with("direction", FieldValue::Choice("two_sides"))
+        .with("extent", FieldValue::Choice("angle"))
+        .with("angle", FieldValue::expr("30 deg"))
+        .with("side2_extent", FieldValue::Choice("angle"))
+        .with("side2_angle", FieldValue::expr("60 deg"));
+    // A new feature (`old = None`): 0 deg on every side, for each direction.
+    for v in [
+        defaults(),
+        two_sides.clone(),
+        defaults()
+            .with("direction", FieldValue::Choice("symmetric"))
+            .with("angle", FieldValue::expr("90 deg")),
+    ] {
+        let f = (reg.build)(&v, None).unwrap();
+        let r = f.downcast_ref::<Revolve>().unwrap();
+        assert_eq!(r.side1.taper, ex("0 deg"));
+        if let Some(s2) = &r.side2 {
+            assert_eq!(s2.taper, ex("0 deg"));
+        }
+    }
+    // An edit that adds side 2 to a one-sided revolve: side 1 keeps its bound taper, the new
+    // side 2 starts at 0 deg.
+    let mut r = Revolve::angle(
+        vec![a_profile_ref()],
+        z_axis(),
+        "30 deg",
+        OpTarget::default(),
+    );
+    let t1 = Expr::Param(amg_doc::ParamId(3));
+    r.side1.taper = t1.clone();
+    let f = FeatureBox::new(r);
+    let v = (reg.read)(f.get(), doc.design()).unwrap();
+    let edited = (reg.build)(
+        &v.with("direction", FieldValue::Choice("two_sides"))
+            .with("side2_angle", FieldValue::expr("60 deg")),
+        Some(f.get()),
+    )
+    .unwrap();
+    let e = edited.downcast_ref::<Revolve>().unwrap();
+    assert_eq!(e.side1.taper, t1);
+    assert_eq!(e.side2.as_ref().unwrap().taper, ex("0 deg"));
+}
+
 #[cfg(feature = "occt")]
 #[path = "solid_revolve/occt.rs"]
 mod occt;

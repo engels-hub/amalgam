@@ -457,9 +457,8 @@ fn raw_feature_reports_unknown_kinds_and_bad_data() {
 // ---- Done-when 2: add with defaults = build(defaults); edit() is a no-op -------------------
 
 /// Dialogs whose `build(read(f), Some(f))` is not `f` once the command layer bound its
-/// expressions to model parameters: `solid.revolve` rebuilds the taper it does not show as an
-/// inline `0 deg` (lane A, S04 Interface changes).
-const KNOWN_ASYMMETRIC: &[&str] = &["solid.revolve"];
+/// expressions to model parameters. None since SOL-32 (the revolve keeps its hidden taper).
+const KNOWN_ASYMMETRIC: &[&str] = &[];
 
 #[test]
 fn dw2_add_with_defaults_equals_build_of_defaults_and_edit_changes_nothing() {

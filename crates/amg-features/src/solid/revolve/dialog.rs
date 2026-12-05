@@ -302,10 +302,13 @@ fn zero_deg() -> Expr {
     Expr::Inline(amg_doc::ExprSrc(ZERO_DEG.into()))
 }
 
-/// One side from its fields; `None` (with errors) when a used field is invalid.
+/// One side from its fields; `None` (with errors) when a used field is invalid. The dialog has
+/// no taper field: the side keeps `old`'s taper (a bound parameter or inline value survives an
+/// edit), and a side that did not exist before gets `0 deg`.
 fn build_side(
     v: &FieldValues,
     keys: [&'static str; 5],
+    old: Option<&ExtentSide>,
     errs: &mut FieldErrors,
 ) -> Option<ExtentSide> {
     let [k_ext, k_angle, k_obj, k_off, k_extend] = keys;
@@ -333,7 +336,7 @@ fn build_side(
     };
     Some(ExtentSide {
         extent: extent?,
-        taper: zero_deg(),
+        taper: old.map_or_else(zero_deg, |s| s.taper.clone()),
     })
 }
 
@@ -377,12 +380,9 @@ fn build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox, Field
     if matches!(direction, Direction::Symmetric { .. }) {
         // Symmetric: the angle of side 1, both ways.
         if let Some(a) = take_expr(v, ANGLE, &mut errs) {
-            f.side1 = ExtentSide {
-                extent: Extent::Distance(a),
-                taper: zero_deg(),
-            };
+            f.side1.extent = Extent::Distance(a);
         }
-    } else if let Some(s) = build_side(v, SIDE1, &mut errs) {
+    } else if let Some(s) = build_side(v, SIDE1, Some(&f.side1), &mut errs) {
         if direction == Direction::TwoSides && s.extent == Extent::Full {
             errs.0.push((
                 FieldKey(EXTENT),
@@ -392,7 +392,7 @@ fn build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox, Field
         f.side1 = s;
     }
     f.side2 = if direction == Direction::TwoSides {
-        build_side(v, SIDE2, &mut errs)
+        build_side(v, SIDE2, f.side2.as_ref(), &mut errs)
     } else {
         None
     };
