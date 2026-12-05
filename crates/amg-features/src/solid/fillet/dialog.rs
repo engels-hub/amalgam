@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use amg_core::{Dir3, Point3};
 use amg_doc::naming::KernelGeom;
-use amg_doc::{Design, Dim, EntityRef, Evaluated, Feature, FeatureBox, TopoKind, TopoRef};
+use amg_doc::{Design, Dim, EntityRef, Evaluated, Expr, Feature, FeatureBox, TopoKind, TopoRef};
 
 use super::{
     Chamfer, ChamferKind, ChamferSet, CornerType, Fillet, FilletRadius, FilletSet, VarRadius,
@@ -279,18 +279,8 @@ fn fillet_build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox
         Ok("constant") => v.expr(RADIUS).map(FilletRadius::Constant),
         Ok("chord") => v.expr(RADIUS).map(FilletRadius::Chord),
         Ok("variable") => v.expr(START_RADIUS).and_then(|s| {
-            v.expr(END_RADIUS).map(|e| {
-                FilletRadius::Variable(vec![
-                    VarRadius {
-                        at: inline("0"),
-                        radius: s,
-                    },
-                    VarRadius {
-                        at: inline("1"),
-                        radius: e,
-                    },
-                ])
-            })
+            v.expr(END_RADIUS)
+                .map(|e| FilletRadius::Variable(variable_points(f.sets.first(), s, e)))
         }),
         Ok(other) => Err((
             FieldKey(RADIUS_TYPE),
@@ -321,6 +311,38 @@ fn fillet_build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox
             errs.0.push(e);
             Err(errs)
         }
+    }
+}
+
+/// The variable-radius points from the dialog's start and end radius. The dialog shows only
+/// the first and last point's radius: an edit of a variable fillet keeps its points (middle
+/// points and every `at`, which may be bound to a parameter) and sets the first and last
+/// radius (SOL-33). A single point takes whichever radius changed. A fillet that was not
+/// variable gets two points at `0` and `1`.
+fn variable_points(old: Option<&FilletSet>, start: Expr, end: Expr) -> Vec<VarRadius> {
+    match old.map(|s| &s.radius) {
+        Some(FilletRadius::Variable(pts)) if !pts.is_empty() => {
+            let mut pts = pts.clone();
+            if let [only] = pts.as_mut_slice() {
+                only.radius = if end == only.radius { start } else { end };
+            } else {
+                pts[0].radius = start;
+                if let Some(last) = pts.last_mut() {
+                    last.radius = end;
+                }
+            }
+            pts
+        }
+        _ => vec![
+            VarRadius {
+                at: inline("0"),
+                radius: start,
+            },
+            VarRadius {
+                at: inline("1"),
+                radius: end,
+            },
+        ],
     }
 }
 
@@ -454,7 +476,7 @@ fn chamfer_defaults(init: &DialogInit<'_>) -> FieldValues {
 fn chamfer_read(f: &dyn Feature, design: &Design) -> Option<FieldValues> {
     let f = f.as_any().downcast_ref::<Chamfer>()?;
     let set = f.sets.first()?;
-    let x = |e: &amg_doc::Expr| FieldValue::from_expr(e, design);
+    let x = |e: &Expr| FieldValue::from_expr(e, design);
     let (ty, d, d2, angle, face) = match &set.kind {
         ChamferKind::Equal(d) => (
             "equal",

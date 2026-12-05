@@ -720,7 +720,7 @@ note §5.2 checked by at least one edit-and-resolve test per feature.
 | SOL-30 | Recompute budget follow-up (to SOL-29, owner 2026-11-28): re-measure `budget/sol-recompute-50` on an idle machine and speed up the booleans after blends that dominate it (pin pattern, pin, rim notch), e.g. by reusing KH-21's faster boolean or reordering independent features | SOL-29, KH-21 | P2 | Todo | 1. `budget/sol-recompute-50` median < 500 ms on the idle reference machine after an edit to the first sketch. 2. The bench's 5 slowest features are listed in the log before and after. 3. No golden changes. |
 | SOL-31 | Sweep taper parity with Fusion (owner 2026-11-29: "whatever Fusion has"): compare SOL-10's taper (linear scale of each loop about the path, holes shrink) with Fusion's on reference sweeps the owner exports from Fusion (circle, square, square with a hole, L-profile; taper ±5° on a line and an arc), and change the taper law if they differ | SOL-10 | P2 | Todo | 1. Fusion reference files (STEP + volumes) for the 4 profiles are in `$AMG_TESTDATA_DIR/solid/sweep-taper/`. 2. Amalgam's tapered sweeps match their volumes within 1e-4 relative and their end-section shapes (hole sizes, wall positions) within 1e-3 mm. 3. The S04 log records which law Fusion uses. |
 | SOL-32 | Revolve dialog keeps a parameter-bound taper (bug found by SCR-02, 2026-12-05): `solid.revolve`'s `build(values, Some(old))` writes `taper: 0 deg` for each side (`build_side` / `zero_deg` in `solid/revolve/dialog.rs`; the dialog has no taper field), so editing any revolve field from the dialog or a script replaces a taper bound to a model parameter (`Expr::Param`) or a non-zero inline taper with `{"Inline": "0 deg"}`. Take each side's taper from `old` when editing (zero only for a new feature) | SOL-03, SOL-01 | P1 | Done | 1. A regression test in amg-features: a revolve whose side-1 (and side-2) taper is `Expr::Param(p)` keeps `Expr::Param(p)` after `build(read(f), Some(f))` and after `build` with one other field changed (angle); `build(read(f), Some(f))` is byte-identical to `f` (FeatureBox JSON). 2. A new revolve (`old = None`) still gets a `0 deg` taper. 3. `solid.revolve` is removed from `KNOWN_ASYMMETRIC` in `crates/amg-script/tests/features.rs` and SCR-02's `dw2` test passes. |
-| SOL-33 | Other dialogs that overwrite a feature field they don't show on edit (found by SOL-32's survey, 2026-12-05): (a) `solid.hole`'s `build` ignores `old` and writes `Extent::ToObject { extend: false }` (the hole dialog has no extend field, `solid/hole/dialog.rs` `build`), so an edit resets a scripted `extend: true`; (b) `solid.fillet` with a variable radius shows only the first and last point's radius, and `build` rewrites the list as two points at `at = 0` and `at = 1` (`solid/fillet/dialog.rs`), so an edit drops middle points and replaces non-0/1 (or parameter-bound) `at` values; (c) `solid.pattern` / `solid.mirror` show `PatternObjects::Occurrences` as an empty body selection (`object_values` in `solid/pattern/dialog.rs`, "no dialog fields yet"), so an edit of an occurrence pattern or mirror replaces its objects with `Bodies([])`; (d) `solid.align`'s `from` and `solid.move`'s point-to-point `from` / `to` are read through `RefInput::entity()`, so an origin reference (`RefInput::Origin`, e.g. from a script or `Align::new`) reads as an empty selection and an edit drops it (align: `from = None`) or refuses (move: "select a point") (`solid/moves/dialog.rs`). Keep each such value from `old` when editing (or add the dialog field) | SOL-32, SOL-12, SOL-05, SOL-08, SOL-24 | P2 | Todo | 1. For each of (a)–(c), a test in amg-features: `build(read(f), Some(f))` is byte-identical to `f` (FeatureBox JSON) for a hole with `extend: true`, a variable fillet with three points and an `Expr::Param` `at`, a pattern and a mirror of occurrences, and an align / point-to-point move from an origin point; editing one shown field (depth / start radius / count or plane / angle) keeps the hidden value. 2. A new feature (`old = None`) still gets today's defaults. 3. Existing tests, goldens and SCR-02's `dw2` pass. |
+| SOL-33 | Other dialogs that overwrite a feature field they don't show on edit (found by SOL-32's survey, 2026-12-05): (a) `solid.hole`'s `build` ignores `old` and writes `Extent::ToObject { extend: false }` (the hole dialog has no extend field, `solid/hole/dialog.rs` `build`), so an edit resets a scripted `extend: true`; (b) `solid.fillet` with a variable radius shows only the first and last point's radius, and `build` rewrites the list as two points at `at = 0` and `at = 1` (`solid/fillet/dialog.rs`), so an edit drops middle points and replaces non-0/1 (or parameter-bound) `at` values; (c) `solid.pattern` / `solid.mirror` show `PatternObjects::Occurrences` as an empty body selection (`object_values` in `solid/pattern/dialog.rs`, "no dialog fields yet"), so an edit of an occurrence pattern or mirror replaces its objects with `Bodies([])`; (d) `solid.align`'s `from` and `solid.move`'s point-to-point `from` / `to` are read through `RefInput::entity()`, so an origin reference (`RefInput::Origin`, e.g. from a script or `Align::new`) reads as an empty selection and an edit drops it (align: `from = None`) or refuses (move: "select a point") (`solid/moves/dialog.rs`). Keep each such value from `old` when editing (or add the dialog field) | SOL-32, SOL-12, SOL-05, SOL-08, SOL-24 | P2 | Review | 1. For each of (a)–(c), a test in amg-features: `build(read(f), Some(f))` is byte-identical to `f` (FeatureBox JSON) for a hole with `extend: true`, a variable fillet with three points and an `Expr::Param` `at`, a pattern and a mirror of occurrences, and an align / point-to-point move from an origin point; editing one shown field (depth / start radius / count or plane / angle) keeps the hidden value. 2. A new feature (`old = None`) still gets today's defaults. 3. Existing tests, goldens and SCR-02's `dw2` pass. |
 
 **Dependency and scope changes in this refinement** (2026-11-08):
 - SOL-01: DOC-02, BREP-04 → DOC-06, BREP-03, BREP-04, BREP-05, BREP-10, SK-19 (naming,
@@ -3222,6 +3222,63 @@ primitives, rib, web, shell, thicken, the split / surface tools, offset / replac
 thread (class derived from size), the `construct.*` and `implicit.*` dialogs.
 
 **Deviations.** None. **Leftovers.** SOL-33 (above).
+
+### 2026-12-05 - SOL-33 the other dialogs keep their hidden values on edit (lane A)
+
+**What landed.** Each of the four cases keeps `old`'s value when editing; the dialog schemas are
+unchanged except that (d) now shows an origin reference instead of an empty selection.
+- (a) `solid/hole/dialog.rs` `build`: the to-object extent takes `extend` from `old` when `old`
+  extends to an object (`Extent::ToObject { extend: true }`); a new hole, and an edit that turns
+  a distance or through-all hole into a to-object one, get `extend: false` as before. The target
+  and offset may change; the extend stays (it is a mode of the hole, not of the target).
+- (b) `solid/fillet/dialog.rs` `variable_points`: an edit of a variable fillet keeps its point
+  list (middle points, every `at`, bound or not) and sets only the first point's radius from
+  "Start radius" and the last point's from "End radius"; a one-point law takes whichever of the
+  two radii changed. A new variable fillet, or a constant / chord fillet switched to variable,
+  gets the two points at `0` and `1` as before.
+- (c) `solid/pattern/dialog.rs` `keep_hidden_objects`: `PatternObjects::Occurrences` (and, for
+  the mirror, which has no face field, `Faces`) still read as an empty body selection; `build`
+  turns an empty body selection back into `old`'s occurrences (or the mirror's faces). Picking
+  bodies, typing feature ids or picking faces replaces them. No occurrence dialog field was
+  added: an occurrence `Pattern` / `Mirror` feature never computes (recompute refuses it, the
+  SOL-24 component builders `component::pattern_occurrences` / `mirror_occurrences` are the way
+  occurrences are patterned), so it only exists as script data. Note that the UI's own field
+  check (`min: 1` on the shown body selection) still keeps OK disabled when such a feature is
+  opened from the timeline; editing it is a script operation. If occurrence patterns ever become
+  timeline features, the dialog needs an occurrence object type with an `OCCURRENCE` selection
+  (a follow-up then, not filed now).
+- (d) `solid/moves/dialog.rs`: a `RefInput::Origin(o)` shows as the picked `EntityRef::Origin(o)`
+  (the selection the UI makes when the origin is clicked; `EntityFilter::admits` counts it as
+  the construction point / axis / plane the fields accept) for the align's `from` and the
+  point-to-point move's `from` / `to`; `build` (`kept_ref`) keeps `old`'s `RefInput` when the pick is the one `old`
+  shows, so an unchanged origin stays `RefInput::Origin` (byte-identical), and any other pick is
+  stored as `RefInput::Ref(picked)` as before. Also fixed here, the same bug: an align **to** the
+  origin point (`to: RefInput::Origin(Point)`, which the target choice does not list) read as the
+  XY plane; it now reads as a picked target and is kept.
+- Tests: `crates/amg-features/tests/solid_dialog_sol33.rs` (dialog/data tests, every build), one
+  per case and per Done-when item: `sol33_a_hole_keeps_its_extend_on_edit`,
+  `sol33_b_a_variable_fillet_keeps_its_points_on_edit` (three points, `Expr::Param` middle `at`,
+  non-0/1 ends), `sol33_c_a_pattern_and_a_mirror_of_occurrences_keep_them_on_edit`,
+  `sol33_d_an_align_from_an_origin_point_keeps_it_on_edit` (to an origin plane, a vertex and the
+  origin point), `sol33_d_a_point_to_point_move_from_and_to_origin_points_keeps_them_on_edit`
+  (DW1: `build(read(f), Some(f))` is byte-identical FeatureBox JSON, and an edit of a shown field
+  (offset / diameter / target, start / end radius / tangent chain, count / plane, angle / flip,
+  copy / bodies / the other point) keeps the hidden value; a new pick replaces it), and
+  `sol33_a_new_hole_to_an_object_does_not_extend`, `sol33_b_a_new_variable_fillet_gets_points_at_0_and_1`,
+  `sol33_c_a_new_pattern_and_mirror_take_the_picked_bodies`,
+  `sol33_d_new_aligns_and_moves_store_picks_as_before` (DW2: `old = None` builds what it built
+  before). The five DW1 tests fail on the code before this WP (checked); the DW2 ones pass on
+  both.
+- DW3: `cargo nextest run -p amg-features` 696/696 (1 skipped), the occt tests of the touched
+  kinds (`solid_moves`, `solid_hole`, `solid_fillet`, `solid_pattern`, `solid_pattern_sol23`, with `--features occt`: 108/108)
+  pass, SCR-02's `crates/amg-script/tests/features.rs` 8/8 (`dw2` included; `KNOWN_ASYMMETRIC`
+  stays empty, no change needed). No goldens changed.
+
+**Deviations.** (d) shows the origin reference in the existing selection field rather than
+keeping a hidden value, the pattern the hole, boundary-fill and construction dialogs already
+use; for a new feature a picked origin is still stored as `RefInput::Ref`. The align-to-origin-
+point read is an extra fix of the same kind. **Leftovers.** None filed; the occurrence-dialog
+note under (c) only applies if occurrence patterns become timeline features.
 
 ## Interface changes
 

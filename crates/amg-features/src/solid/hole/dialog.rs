@@ -793,9 +793,14 @@ fn thread_size(v: &FieldValues, errs: &mut FieldErrors) -> ThreadSize {
 }
 
 #[allow(clippy::too_many_lines, reason = "one block per dialog field")]
-fn build(v: &FieldValues, _old: Option<&dyn Feature>) -> Result<FeatureBox, FieldErrors> {
+fn build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox, FieldErrors> {
     let mut errs = FieldErrors::default();
     let placement = placement(v, &mut errs);
+    // The dialog has no extend field: an edit keeps the extend of a hole that already extends
+    // to an object (scripts set it, SOL-33); a new to-object extent does not extend.
+    let extend = old
+        .and_then(|f| f.as_any().downcast_ref::<Hole>())
+        .is_some_and(|h| matches!(h.extent, Extent::ToObject { extend: true, .. }));
     let extent = match take_choice(v, EXTENT, "distance", &mut errs) {
         "distance" => take_expr(v, DEPTH, &mut errs).map(Extent::Distance),
         "to_object" => {
@@ -804,7 +809,7 @@ fn build(v: &FieldValues, _old: Option<&dyn Feature>) -> Result<FeatureBox, Fiel
             target.zip(offset).map(|(target, offset)| Extent::ToObject {
                 target,
                 offset,
-                extend: false,
+                extend,
             })
         }
         "all" => Some(Extent::All),

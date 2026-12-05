@@ -206,6 +206,29 @@ fn read_objects(v: &FieldValues, errs: &mut FieldErrors) -> PatternObjects {
     }
 }
 
+/// The objects to build: `read`, the objects of the dialog, or `old`'s objects when the dialog
+/// cannot show them (SOL-33). Occurrences (SOL-24, set by scripts; the component builders take
+/// them, the feature itself never computes them) and, without `faces`, picked faces read as an
+/// empty body selection, so that selection keeps them; a picked body, a feature list or another
+/// object type replaces them.
+fn keep_hidden_objects(
+    read: PatternObjects,
+    old: Option<&PatternObjects>,
+    faces: bool,
+) -> PatternObjects {
+    match (read, old) {
+        (PatternObjects::Bodies(b), Some(o @ PatternObjects::Occurrences(_))) if b.is_empty() => {
+            o.clone()
+        }
+        (PatternObjects::Bodies(b), Some(o @ PatternObjects::Faces(_)))
+            if b.is_empty() && !faces =>
+        {
+            o.clone()
+        }
+        (read, _) => read,
+    }
+}
+
 /// The object field values; `faces` adds the face selection (patterns only).
 fn object_values(o: &PatternObjects, faces: bool) -> FieldValues {
     let mut picked: Vec<EntityRef> = Vec::new();
@@ -220,7 +243,8 @@ fn object_values(o: &PatternObjects, faces: bool) -> FieldValues {
             picked = t.iter().cloned().map(EntityRef::Topo).collect();
             ("faces", Vec::new(), String::new())
         }
-        // Occurrences (SOL-24) have no dialog fields yet; mirrors have no face fields.
+        // Occurrences (SOL-24) have no dialog fields; mirrors have no face fields. Both read as
+        // an empty body selection, which `keep_hidden_objects` turns back into them on edit.
         PatternObjects::Faces(_) | PatternObjects::Occurrences(_) => {
             ("bodies", Vec::new(), String::new())
         }
@@ -707,7 +731,7 @@ fn read_dir(v: &FieldValues, d: &DirKeys, errs: &mut FieldErrors) -> Option<Patt
 fn pattern_build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox, FieldErrors> {
     let mut errs = FieldErrors::default();
     let old = old.and_then(|o| o.as_any().downcast_ref::<Pattern>());
-    let objects = read_objects(v, &mut errs);
+    let objects = keep_hidden_objects(read_objects(v, &mut errs), old.map(|o| &o.objects), true);
     let kind = match push(v.choice(PATTERN_TYPE, "rectangular"), &mut errs) {
         Some("path") => read_path(v, &mut errs),
         Some("circular") => {
@@ -874,7 +898,7 @@ fn mirror_read(f: &dyn Feature, _design: &Design) -> Option<FieldValues> {
 fn mirror_build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox, FieldErrors> {
     let mut errs = FieldErrors::default();
     let old = old.and_then(|o| o.as_any().downcast_ref::<Mirror>());
-    let objects = read_objects(v, &mut errs);
+    let objects = keep_hidden_objects(read_objects(v, &mut errs), old.map(|o| &o.objects), false);
     let plane = push(read_axis(v, PLANE, PLANE_REF, "yz"), &mut errs);
     let op = match push(v.choice(OPERATION, "new_body"), &mut errs) {
         Some("join") => BodyOp::Join,

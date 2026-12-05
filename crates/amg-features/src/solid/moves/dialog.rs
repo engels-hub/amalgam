@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use amg_doc::{BodyId, Design, Dim, EntityRef, Evaluated, Feature, FeatureBox};
 
 use super::{Align, IDENTITY_MATRIX, Move, MoveSpec};
-use crate::construct::RefInput;
+use crate::construct::{OriginEntity, RefInput};
 use crate::dialog::{
     CommandMeta, Condition, DialogInit, DialogRegistration, DialogSchema, EntityFilter,
     FieldErrors, FieldKey, FieldKind, FieldSpec, FieldValue, FieldValues, ManipAnchor, ManipKind,
@@ -102,6 +102,24 @@ fn optional_ref(v: &FieldValues, key: &'static str, errs: &mut FieldErrors) -> O
     match v.selection(key) {
         Ok([]) => None,
         _ => one_ref(v, key, errs),
+    }
+}
+
+/// The selection that shows a reference: an origin entity as its picked form (SOL-33; it was
+/// read as an empty selection, so an edit dropped it).
+fn shown_ref(r: &RefInput) -> EntityRef {
+    match r {
+        RefInput::Origin(o) => EntityRef::Origin(*o),
+        RefInput::Ref(e) => e.clone(),
+    }
+}
+
+/// The reference for a pick: `old` when the pick is how `old` is shown (an unchanged
+/// `RefInput::Origin` stays one), otherwise the picked entity, as before SOL-33.
+fn kept_ref(picked: EntityRef, old: Option<&RefInput>) -> RefInput {
+    match old {
+        Some(o) if shown_ref(o) == picked => o.clone(),
+        _ => RefInput::Ref(picked),
     }
 }
 
@@ -210,8 +228,8 @@ fn move_values(m: &Move, design: &Design) -> FieldValues {
             "z",
             Vec::new(),
             FieldValue::expr(ZERO_DEG),
-            from.entity().cloned().into_iter().collect(),
-            to.entity().cloned().into_iter().collect(),
+            vec![shown_ref(from)],
+            vec![shown_ref(to)],
         ),
     };
     let [dx, dy, dz] = d;
@@ -240,9 +258,14 @@ fn move_read(f: &dyn Feature, design: &Design) -> Option<FieldValues> {
         .map(|m| move_values(m, design))
 }
 
-fn point_ref(v: &FieldValues, key: &'static str, errs: &mut FieldErrors) -> Option<RefInput> {
+fn point_ref(
+    v: &FieldValues,
+    key: &'static str,
+    old: Option<&RefInput>,
+    errs: &mut FieldErrors,
+) -> Option<RefInput> {
     match optional_ref(v, key, errs) {
-        Some(r) => Some(RefInput::Ref(r)),
+        Some(r) => Some(kept_ref(r, old)),
         None => {
             errs.0.push((FieldKey(key), "select a point".into()));
             None
@@ -254,10 +277,10 @@ fn move_build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox, 
     let mut errs = FieldErrors::default();
     let bodies = read_bodies(v, &mut errs);
     let copy = push(v.flag(COPY), &mut errs).unwrap_or(false);
+    let old = old.and_then(|f| f.as_any().downcast_ref::<Move>());
     let spec = match take_choice(v, MOVE_TYPE, "translate", &mut errs) {
         "free" => {
             let matrix = old
-                .and_then(|f| f.as_any().downcast_ref::<Move>())
                 .and_then(|m| match m.spec {
                     MoveSpec::Free { matrix } => Some(matrix),
                     _ => None,
@@ -272,8 +295,12 @@ fn move_build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox, 
                 .map(|(axis, angle)| MoveSpec::Rotate { axis, angle })
         }
         "point" => {
-            let from = point_ref(v, FROM_POINT, &mut errs);
-            let to = point_ref(v, TO_POINT, &mut errs);
+            let (old_from, old_to) = match old.map(|m| &m.spec) {
+                Some(MoveSpec::PointToPoint { from, to }) => (Some(from), Some(to)),
+                _ => (None, None),
+            };
+            let from = point_ref(v, FROM_POINT, old_from, &mut errs);
+            let to = point_ref(v, TO_POINT, old_to, &mut errs);
             from.zip(to)
                 .map(|(from, to)| MoveSpec::PointToPoint { from, to })
         }
@@ -371,19 +398,16 @@ fn align_schema() -> &'static DialogSchema {
 }
 
 fn align_values(a: &Align, design: &Design) -> FieldValues {
-    let (to, to_ref) = axis_values(&a.to, "xy");
+    // The target choice lists the origin planes and axes; the origin point is a picked target.
+    let (to, to_ref) = match &a.to {
+        RefInput::Origin(OriginEntity::Point) => ("picked", vec![shown_ref(&a.to)]),
+        to => axis_values(to, "xy"),
+    };
     FieldValues::default()
         .with(BODIES, bodies_value(&a.bodies))
         .with(
             FROM,
-            FieldValue::Selection(
-                a.from
-                    .as_ref()
-                    .and_then(RefInput::entity)
-                    .cloned()
-                    .into_iter()
-                    .collect(),
-            ),
+            FieldValue::Selection(a.from.iter().map(shown_ref).collect()),
         )
         .with(TO, FieldValue::Choice(to))
         .with(TO_REF, FieldValue::Selection(to_ref))
@@ -395,7 +419,7 @@ fn align_defaults(init: &DialogInit<'_>) -> FieldValues {
     let a = Align {
         bodies: preselected_bodies(init),
         from: None,
-        to: RefInput::Origin(crate::construct::OriginEntity::XYPlane),
+        to: RefInput::Origin(OriginEntity::XYPlane),
         flip: false,
         angle: amg_doc::Expr::Inline(amg_doc::ExprSrc(ZERO_DEG.into())),
     };
@@ -408,11 +432,16 @@ fn align_read(f: &dyn Feature, design: &Design) -> Option<FieldValues> {
         .map(|a| align_values(a, design))
 }
 
-fn align_build(v: &FieldValues, _old: Option<&dyn Feature>) -> Result<FeatureBox, FieldErrors> {
+fn align_build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox, FieldErrors> {
     let mut errs = FieldErrors::default();
+    let old = old.and_then(|f| f.as_any().downcast_ref::<Align>());
     let bodies = read_bodies(v, &mut errs);
-    let from = optional_ref(v, FROM, &mut errs).map(RefInput::Ref);
-    let to = push(read_axis(v, TO, TO_REF, "xy"), &mut errs);
+    let from =
+        optional_ref(v, FROM, &mut errs).map(|r| kept_ref(r, old.and_then(|a| a.from.as_ref())));
+    let to = push(read_axis(v, TO, TO_REF, "xy"), &mut errs).map(|to| match (to, old) {
+        (RefInput::Ref(r), Some(a)) => kept_ref(r, Some(&a.to)),
+        (to, _) => to,
+    });
     let flip = push(v.flag(FLIP), &mut errs).unwrap_or(false);
     let angle = take_expr(v, ANGLE, &mut errs);
     match (to, angle) {
@@ -452,7 +481,6 @@ inventory::submit! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::construct::OriginEntity;
     use amg_doc::{Document, FeatureId};
 
     fn body(origin: u64) -> BodyId {
