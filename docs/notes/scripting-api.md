@@ -56,6 +56,13 @@ scripts pick faces and edges, and how the CLI shares the same code.
   `<home>\python3.dll` with `LoadLibraryExW(.., LOAD_WITH_ALTERED_SEARCH_PATH)`; the delay-load
   stub then binds to the loaded module. Without Python the console shows
   "Python 3.12+ not found" with the discovery hint, and the rest of the app works.
+  **Does not link with pyo3 (SCR-11, 2026-12-05; QUESTIONS #112):** pyo3-ffi imports data
+  symbols from `python3.dll` (`PyType_Type`, `_Py_NoneStruct`, the `PyExc_*` objects), and data
+  imports cannot be delay-loaded (`rust-lld: error: cannot delay-load python3.dll due to import
+  of data: __declspec(dllimport) PyType_Type`; MSVC `link.exe` refuses the same, LNK1194).
+  `amg-cli` therefore links `python3.dll` normally behind its opt-in cargo feature `python`
+  (the default build has no Python at all). For the app, SCR-03 needs another seam, e.g. the
+  embedding in a separate DLL that the app loads with `LoadLibraryExW` after discovery.
 - **Home**: the interpreter is started with `Py_InitializeFromConfig` and `config.home = home`
   (pyo3 has no safe wrapper). This and the `LoadLibraryExW` call are the only `unsafe` in
   `amg-script`: one documented FFI module `runtime::embed` with `#[allow(unsafe_code)]` and a
@@ -256,7 +263,7 @@ amg-cli recompute <file.amg> [--save] [--json]
 amg-cli export <file.amg> -o <out> [--format F] [--bodies NAME,...] [--refinement low|medium|high] [--json]
 amg-cli convert <in> <out> [--unit mm|cm|m|in|ft] [--json]       # mesh/STEP formats, no document
 amg-cli props <file.amg> [--bodies NAME,...] [--json]
-amg-cli run <script.py> [-- args...]                               # needs Python (SCR-11)
+amg-cli run <script.py> [-- args...]                               # feature `python` (SCR-11)
 amg-cli kernel replay <dir>... [--robust] [--json]                 # S20 (SCR-08)
 amg-cli kernel promote <dump> --corpus <dir> --id <name>
 amg-cli kernel harness --corpus <dir>[,...] --strategy <name|all> --jobs N --report out.json
@@ -265,6 +272,9 @@ amg-cli study run <file.amg> --study <name> [--json]               # SCR-12, aft
 
 - **Exit codes**: 0 success; 1 error (I/O, format, script exception); 2 usage (clap);
   3 recompute finished but at least one feature has `Health::Error`; 130 cancelled (Ctrl+C).
+  `run` (SCR-11): 0 when the script returns, `n` for `sys.exit(n)`, 1 for an uncaught
+  exception (traceback on stderr, starting at the script), 130 for an uncaught
+  `KeyboardInterrupt` (Ctrl+C, and Ctrl+Break on Windows).
 - **Output**: human text on stdout; with `--json` one JSON document on stdout with
   `"schema": 1`. Progress and logs go to stderr only (with `AMG_LOG` per FND-07).
 - `convert` runs `amg_io::import` → `amg_io::export` without a document; `export` uses

@@ -70,9 +70,10 @@ jobs:
       # so amg-sketch is linted with every other feature. amg-occt-sys, amg-brep and amg-features
       # (`occt`) need the OCCT install and are linted in the occt job. amg-render's `static-dxc` downloads
       # a prebuilt DXC at build time, so amg-render is linted with every other feature (S10).
-      # amg-script's features need OCCT and a Python 3.12+ (pyo3): linted in the python job (S18 SCR-01).
+      # amg-script's and amg-cli's features need OCCT and a Python 3.12+ (pyo3): linted in the
+      # python job (S18 SCR-01, SCR-11).
       - name: clippy (all features)
-        run: cargo clippy --workspace --exclude amg-sketch --exclude amg-occt-sys --exclude amg-brep --exclude amg-features --exclude amg-render --exclude amg-script --all-targets --all-features -- -D warnings
+        run: cargo clippy --workspace --exclude amg-sketch --exclude amg-occt-sys --exclude amg-brep --exclude amg-features --exclude amg-render --exclude amg-script --exclude amg-cli --all-targets --all-features -- -D warnings
       - name: clippy (amg-render, all features but static-dxc)
         run: cargo clippy -p amg-render --all-targets --features egui -- -D warnings
       - name: clippy (amg-sketch, all features but slvs)
@@ -158,6 +159,8 @@ jobs:
   # no extra environment variables and runs the pytest suite, on CPython 3.12 and the newest 3.x.
   # On 3.12 the suite runs a second time against a module built with the amg-doc test features
   # (`test.slow` for Ctrl+C, `test.counter`), which a released wheel never has.
+  # S18 SCR-11 (3.12 only): lints amg-cli with all features, runs its tests with `python,occt`
+  # (`amg-cli run`) except the `golden_*` ones, and archives them for the golden job.
   python:
     name: python (${{ matrix.python }})
     runs-on: windows-2025
@@ -182,11 +185,38 @@ jobs:
           features: occt
       - name: Install the build tools
         run: python -m pip install maturin==1.16.0 delvewheel==1.13.4
+      - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        if: matrix.python == '3.12'
+        with:
+          tool: cargo-nextest@0.9
       - name: clippy (amg-script, all features)
         if: matrix.python == '3.12'
         run: |
           $env:PYO3_PYTHON = (Get-Command python).Source
           cargo clippy -p amg-script --all-targets --all-features -- -D warnings
+      - name: clippy (amg-cli, all features)
+        if: matrix.python == '3.12'
+        run: |
+          $env:PYO3_PYTHON = (Get-Command python).Source
+          cargo clippy -p amg-cli --all-targets --all-features -- -D warnings
+      # `amg-cli run` (S18 SCR-11): exit codes, Ctrl+C. The `golden_*` script tests run in the
+      # golden job from this archive.
+      - name: Test amg-cli with Python and archive its golden script tests
+        if: matrix.python == '3.12'
+        run: |
+          $env:PYO3_PYTHON = (Get-Command python).Source
+          cargo nextest run -p amg-cli --features python,occt --profile ci -E 'not test(golden_)'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cargo nextest archive -p amg-cli --features python,occt --profile ci --archive-file "${{ runner.temp }}\scripts-archive.tar.zst"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Upload the golden script archive
+        if: matrix.python == '3.12'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scripts-archive
+          path: ${{ runner.temp }}\scripts-archive.tar.zst
+          if-no-files-found: error
+          retention-days: 1
       - name: Build and repair the wheel
         working-directory: crates/amg-script
         run: |
@@ -235,7 +265,8 @@ jobs:
 
   golden:
     name: golden
-    needs: test
+    # `python` builds amg-cli with Python and OCCT for the SCR-11 script goldens.
+    needs: [test, python]
     runs-on: windows-2025
     timeout-minutes: 45
     env:
@@ -285,6 +316,25 @@ jobs:
           --workspace-remap .
           --extract-to "${{ runner.temp }}\nextest" --extract-overwrite
           -E 'test(golden_)' --no-tests=pass
+      # S18 SCR-11: the Python scripts of tests/scripts/ (S04 golden rebuilds, SOL-29 parity
+      # twins; owner designs skip without AMG_TESTDATA_DIR) through `amg-cli run`, from the
+      # python job's archive. Done-when 3: they run in under 3 minutes.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Download the golden script archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: scripts-archive
+          path: ${{ runner.temp }}
+      - name: Run the Python golden scripts from the archive
+        timeout-minutes: 3
+        run: >-
+          cargo nextest run --profile ci
+          --archive-file "${{ runner.temp }}\scripts-archive.tar.zst"
+          --workspace-remap .
+          --extract-to "${{ runner.temp }}\scripts" --extract-overwrite
+          -E 'test(golden_)'
       - name: Upload JUnit report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

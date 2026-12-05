@@ -471,6 +471,12 @@ pub mod py {
     /// Module init used by the wheel (`#[pymodule] fn _native`) and by `runtime` (`append_to_inittab!`).
     /// Calls `crate::link()`; adds `API_LEVEL`, `__version__`, the exception types and classes.
     pub fn init_module(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()>;
+    /// The package's `amalgam/__init__.py`, compiled in (SCR-11).
+    pub const PACKAGE_INIT: &str;
+    /// Installs `amalgam._native` (from `init_module`) and the `amalgam` package (`PACKAGE_INIT`)
+    /// in `sys.modules` of an interpreter this process embeds, so `import amalgam` works without
+    /// the wheel (SCR-11 `amg-cli run`; SCR-03's runtime may use it too).
+    pub fn install_embedded(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Bound<'_, pyo3::types::PyModule>>;
     pub const API_LEVEL: u32 = 1;
     /// `amalgam.Document`; holds the `ScriptDoc` (SCR-03 builds one per run around a shadow doc).
     #[pyo3::pyclass(module = "amalgam", name = "Document")]
@@ -598,7 +604,13 @@ class Feature:    # + edit(**fields) (dialog edit mode; bound params keep their 
 #   IoError, InspectError, NotFoundError, StaleEntityError, Cancelled.  Ctrl+C -> KeyboardInterrupt.
 ```
 
-`amg-cli` exposes no library API. Its subcommands are listed in the note §10.
+`amg-cli` exposes no library API. Its subcommands are listed in the note §10. `amg-cli run
+<script.py> [-- args]` (SCR-11) needs the cargo feature `python` of amg-cli (links
+`python3.dll`; with `occt` for solids): it embeds CPython, installs the module with
+`py::install_embedded`, sets `sys.argv = [script, *args]`, puts the script's folder first on
+`sys.path` and runs it as `__main__`. Exit codes: 0, `sys.exit(n)`, 1 for an exception
+(traceback from the script's frames on stderr), 130 for `KeyboardInterrupt` (Ctrl+C or
+Ctrl+Break). Built without `python`, `run` prints how to rebuild and exits 1.
 
 ## Work packages
 All lane E. SCR-01..06 keep their original meaning; SCR-05 lost `study run` (now SCR-12).
@@ -612,7 +624,7 @@ All lane E. SCR-01..06 keep their original meaning; SCR-05 lost `study run` (now
 | SCR-09 | Selectors: `amg_script::select` (`entities`, `filter`, `order`, `children`, `to_entity_ref`) and the Python `Selection`/`Face`/`Edge`/`Vertex` handles, `StaleEntityError`; mesh face groups; `feature.resolutions` and `doc.accept_matches(feature)` (naming note §7) | SCR-01, DOC-06, BREP-02, BREP-09 | P1 | Done | 1. On a box with a through-hole and filleted top edges: `faces().normal("+z").largest()` is the top face; `faces().kind("cylinder").radius(2.5)` has exactly the hole face; `edges().created_by(fillet)` count equals the fillet's face count; `nearest(p)` is checked against brute force on 1 000 random points. 2. A handle turned into a feature input via `to_entity_ref` survives the DOC-11 corpus edits used by SOL-05 (same entity resolved, `MatchQuality::Exact`). 3. Using a handle after an edit raises `StaleEntityError`. 4. Ordering ties are broken by index (determinism test over 2 runs and 1 vs 16 threads). 5. Selector on a 10 k-face body < 20 ms (criterion). |
 | SCR-10 | Sketch scripting: `doc.sketches.add(plane)`, `with sketch.edit() as e:` (`point`, `line`, `circle`, `arc_3pt`, `rectangle`, `center_rectangle`, `polygon`, `constraint(kind, ...)`, `dimension(entity, expr)`, `construction`), `sketch.profiles`, `sketch.dimensions`; one `EditFeature` per `edit()` block via `SketchFeature::apply` | SCR-01, SK-19 | P1 | Done | 1. A script draws a fully constrained 40×20 rectangle with a centred Ø8 circle dimensioned by the parameter `d`; `sketch.profiles` has 2 regions with areas 800 − 16π and 16π (1e-9 relative); changing `d` re-solves. 2. A failing edit (conflicting constraint) raises with the solver diagnosis and leaves the sketch unchanged (undo stack unchanged). 3. One `edit()` block is one undo entry. 4. 1 000-line sketch built in one block in < 200 ms (excluding solve). |
 | SCR-02 | Generated feature API: `amg_script::features` (`to_field_values`, `add_command`, `edit_command`, `raw_feature`, `attr_path`), `doc.features.add(kind, **kw)`, generated namespaces (`doc.features.solid.extrude(...)`), `feature.edit(**kw)`, `feature.values`, `add_raw(kind, dict)` for kinds without a dialog | SOL-01, SCR-09, SCR-10 | P1 | Done | 1. A test enumerates `amg_doc::registry().kinds()`: every kind is creatable either through `add` (dialog) or `add_raw` (a serde fixture per kind), and none needs hand-written glue. 2. For every `DialogRegistration`: `add(kind)` with defaults on a fixture input gives the same `FeatureBox` JSON as `build(defaults(..))`, and `feature.edit()` with no args leaves the feature byte-identical. 3. Every `FieldKey` is a valid non-keyword Python identifier, or a keyword reached through its PEP 8 Python name `<key>_` (amended 2026-12-05, see the SCR-02 log entry); Python names are unique per kind. 4. Wrong types, unknown keys, unknown choice ids and out-of-range ints raise `FieldError` naming the key and the valid values. 5. `distance=30` and `distance="30 mm"` give identical features. 6. Python rebuild of the `sol01_*` golden extrudes matches their golden volumes. |
-| SCR-11 | Python parity regression: `amg-cli run <script.py> [-- args]` (embedded interpreter, `python` feature), `tests/scripts/` rebuilding the S04 golden designs and the owner's Fusion references (SOL-29) in Python, CI `golden` job | SCR-02, SCR-05, SOL-29 | P1 | Todo | 1. Every SOL-29 Rust parity script has a Python twin; both give the same `design.json` hash and volumes within 1e-12 relative. 2. `amg-cli run` exits 1 with the traceback on stderr for a raising script and 130 on Ctrl+C. 3. The CI `golden` job runs the scripts (skipping owner data when `AMG_TESTDATA_DIR` is unset) in < 3 min. 4. The 50-feature bench part built from Python recomputes after a first-sketch edit within the < 500 ms vision budget (same as SOL-29; script overhead excluded and reported). |
+| SCR-11 | Python parity regression: `amg-cli run <script.py> [-- args]` (embedded interpreter, `python` feature), `tests/scripts/` rebuilding the S04 golden designs and the owner's Fusion references (SOL-29) in Python, CI `golden` job | SCR-02, SCR-05, SOL-29 | P1 | Review | 1. Every SOL-29 Rust parity script has a Python twin; both give the same `design.json` hash and volumes within 1e-12 relative. 2. `amg-cli run` exits 1 with the traceback on stderr for a raising script and 130 on Ctrl+C. 3. The CI `golden` job runs the scripts (skipping owner data when `AMG_TESTDATA_DIR` is unset) in < 3 min. 4. The 50-feature bench part built from Python recomputes after a first-sketch edit within the < 500 ms vision budget (same as SOL-29; script overhead excluded and reported). |
 | SCR-03 | Embedded interpreter + console: `runtime` (discovery, delay-load, `embed` FFI module, script thread, `RunSource`, output capture, async-exception cancel, completion), `host::{Mirror, MirrorQueue}` + undo groups (`History::begin_group`/`end_group`, journal records), `amg-ui::script` console panel (`PanelDef`, history, multi-line input, tab completion, Stop), "Script running" enablement | UI-01, UI-02, SCR-01, QUESTIONS #56 | P1 | Todo | 1. Kittest: typing `doc.params.add("w", "10 mm")` in the console adds the parameter and Ctrl+Z removes it in one step. 2. With no Python found, the app starts normally and the console shows the not-found message with the searched locations (test overrides discovery). 3. A script with an infinite pure-Python loop stops within 200 ms of Stop; the interpreter is still usable after. 4. Mirror property test: 200 random command scripts through a shadow `ScriptDoc` + `MirrorQueue` into a second `Document` leave both `design.json` byte-identical; a forced id mismatch gives `Diverged` and stops the run. 5. During a 2 s script the UI frame time stays < 16 ms (tracing spans) and document commands show "Script running". 6. A script of 300 `AddParam` commands finishes in < 300 ms in the app (no per-command frame wait). 7. Undo after a run that created 5 features removes all 5 in one step; a crash mid-run recovers the applied part (DOC-14 recovery test). |
 | SCR-13 | Script manager dialog (`amg-ui::script`): scripts and add-ins folders, list with run/stop/edit (opens the file in the system editor)/open folder, new-script template, recent runs with status and duration, Python path in prefs, `amalgam.debug.listen()` (debugpy if installed) | SCR-03 | P2 | Todo | 1. Kittest: a script dropped into the scripts folder appears without restart, runs from the dialog, and its failure shows the line number. 2. New-script template runs unchanged and prints the design name. 3. Re-running after editing a helper module in the script's folder uses the new code. 4. `debug.listen()` without debugpy raises a clear `ImportError` message; with debugpy, a VS Code attach hits a breakpoint (manual check, recorded in the log). |
 | SCR-04 | Add-ins: discovery (`manifest.toml`), enable/disable, run-on-startup (prefs), `run(ctx)`/`stop(ctx)`, `ctx.add_command` → `UiRegistry::register_dynamic` (`script.<addin>.<id>`, leaked ids reused), `CmdAction::Dyn` → `RunSource::AddinCommand` with the selection, automatic unregister on stop | SCR-03, SCR-13, UI-02 | P2 | Todo | 1. Kittest: an add-in registering `script.demo.hello` in `SOLID/CREATE` shows a toolbar button; clicking it with a face selected runs `on_execute` with that face handle; the run is one undo entry. 2. Disabling removes the button even when `stop` raises. 3. A new add-in folder is listed but not started until enabled; run-on-startup survives a restart. 4. An add-in whose manifest asks for a higher `api_level` is listed with an error and not started. 5. 100 enable/disable cycles leak ≤ one id string per distinct id (counter). |
@@ -1176,7 +1188,97 @@ All lane E. SCR-01..06 keep their original meaning; SCR-05 lost `study run` (now
   stubs (SCR-06); the raw fixtures reference the Rust fixture design's ids, so Python only
   checks their coverage, not that they apply.
 
+### 2026-12-05 - SCR-11 (Python parity regression, `amg-cli run`; lane E)
+- **Landed:** `amg-cli run <script.py> [-- args]` (`crates/amg-cli/src/run.rs`, cargo feature
+  `python` of amg-cli, with `occt` for solids): embedded CPython (pyo3 `Python::initialize`),
+  `amg_script::py::install_embedded` puts `amalgam` and `amalgam._native` into `sys.modules`
+  (no wheel needed), `sys.argv = [script, *args]`, the script's folder first on `sys.path`,
+  `runpy.run_path(.., run_name="__main__")`. SIGINT and SIGBREAK get Python's
+  `default_int_handler` (pyo3 starts the interpreter without signal handlers). Exit codes:
+  0, `sys.exit(n)` (non-int: printed, 1), 1 + traceback for an exception, 130 for
+  `KeyboardInterrupt`; the traceback starts at the script (the `runpy` frames are cut).
+  `tests/scripts/`: `_scripts.py` (options, nearest-centroid picks with the Rust tie rules,
+  keys, health, body metrics, golden check), the SOL-29 twins `sol29_bracket.py` (selfmade
+  bracket and its 3 variants) and `sol29_recompute50.py` (the 50-feature bench part, `--edits`,
+  `--bench N`), six S04 rebuilds `s04_sol0{1,3,4,5,6,7}_*.py` (33 goldens of
+  `tests/golden/solid/`), `fusion/README.md` (layout of the owner-design twins). Tests:
+  `crates/amg-cli/tests/run.rs` (Done-when 2), `crates/amg-cli/tests/scripts.rs` (all
+  `golden_scr11_*`), pytest `tests/py/test_scripts.py` (the same scripts with the wheel).
+- **Done-when 1 (met):** both SOL-29 Rust parity scripts have twins. Same `design.json`
+  blake3 (with `meta.uuid` zeroed, see below) and volume differences of 0: bracket
+  `e9a3b154…` (30 806 B), taller `37b699fa…`, wider bore `801b8966…`, broken `a15ec748…`
+  (health error on the far cut, as in Rust), 50-feature part `ea4277ff…` (162 432 B, volume
+  24 640.719851525464 mm³ in both). On a mismatch the test writes both `design.json` to
+  `<temp>/amg-scr11-diff/` and names the first differing line. The Python bracket also
+  passes SOL-29's STEP harness against a STEP written from the Rust bracket (the owner-design
+  path without private data). Owner designs: none supplied yet (S04 open question 1, SOL-29
+  `DESIGNS` is empty); `golden_scr11_owner_fusion_designs` runs `tests/scripts/fusion/<name>.py`
+  for every `$AMG_TESTDATA_DIR/fusion/<name>.step` and skips without the folder.
+- **Done-when 2 (met):** 8 tests in `tests/run.rs`: arguments/module/`__main__`, raising script
+  (exit 1, traceback with the script's frames only, `amalgam.CommandError`), `sys.exit`
+  codes, syntax error, missing script, Ctrl+Break during a Python loop (130 in 60 ms) and
+  during a `test.slow` recompute (cancelled, 130 in 121 ms; budget 500 ms), a script that
+  catches `KeyboardInterrupt` chooses its own code. Ctrl+C is sent as `CTRL_BREAK_EVENT` to a
+  child in its own process group (as SCR-05's test); Python's `time.sleep` only wakes early on
+  SIGINT, so the loop test sleeps in 10 ms slices.
+- **Done-when 3 (met locally, CI not run here):** the 6 `golden_*` script tests take 5.9 s
+  locally (debug build, nextest; slowest `parity_recompute_50` 5.9 s, `s04_rebuilds` 2.3 s for
+  33 goldens). pytest `test_scripts.py` runs the same scripts with the module in a plain
+  `python` (82 tests in the suite pass, 8.7 s). CI: the `python` job's 3.12 leg now lints amg-cli with all
+  features, runs its non-golden tests with `python,occt` and uploads a nextest archive of them;
+  the `golden` job (`needs: [test, python]`) sets up Python 3.12, downloads it and runs
+  `-E 'test(golden_)'` with `--workspace-remap .` under `timeout-minutes: 3`. `clippy (all
+  features)` in the test job excludes amg-cli (it needs Python). The owner-design test skips
+  without `AMG_TESTDATA_DIR` (and fails on STEP files without a script only with
+  `AMG_REQUIRE_TESTDATA=1`).
+- **Done-when 4 (deviation, accepted by the coordinator 2026-12-05 as for SOL-29):** Python
+  adds **at most 31 ms** (median 26 ms, 2.7 %) over the Rust recompute of the same edit,
+  measured interleaved; the absolute < 500 ms is SOL-30's (owner accepted SOL-29's 666 ms miss
+  on 2026-11-28). Release builds (`amg-cli --features python,occt`, `budget/sol-recompute-50`),
+  same machine (shared with other workers), 3 rounds strictly alternating, 15 first-sketch edits
+  each, medians of edit + recompute: Rust 1005.3 / 973.5 / 962.1 ms, Python 1012.7 / 1004.9 /
+  988.4 ms (Python − Rust +7 / +31 / +26 ms; the Rust bench alone moves 43 ms between rounds,
+  and its min–max within a run is ~270 ms). Within a Python run: sketch edit 0.8 ms, script
+  overhead (wall − measured) 0.4–0.7 ms, of which the `doc.recompute()` call 0.39–0.46 ms;
+  32 of 50 features recomputed in both. 5 slowest (both): pin pattern ~150 ms, pin ~130 ms,
+  rim notch ~125 ms, bottom fillet ~45 ms, vent pattern ~44 ms. A first, non-interleaved pair
+  (Python 969 ms, Rust criterion 816 ms [797, 847]) showed a 150 ms gap; it did not hold up
+  interleaved (machine load drifted between the runs). The document state is the same: the
+  parity test gives an identical `design.json`, and the same features recompute.
+- **Deviations:** (1) No delay-load: pyo3-ffi has data imports from `python3.dll`
+  (`PyType_Type`, `_Py_NoneStruct`, `PyExc_*`), which neither rust-lld nor MSVC link.exe can
+  delay-load (tested). `amg-cli` links `python3.dll` normally behind the opt-in feature
+  `python`; the default `amg-cli` has no Python. The app's plan (Design 2, S11 request) needs
+  another seam: QUESTIONS #112 (recommended: the embedding in a separate DLL loaded with
+  `LoadLibraryExW`), for SCR-03. (2) `run` does not use `runtime`/discovery (SCR-03 has not
+  landed): the interpreter is whatever `python3.dll` the loader finds (PATH); with SCR-03,
+  `run` should switch to `runtime::start`. (3) The parity hash masks `meta.uuid` (UUID v7, new
+  per `Document::new`): two documents never share it, in Rust either. (4) The CI golden job
+  runs the script tests from the python job's archive (its own archive has neither OCCT nor
+  Python).
+- **Behaviour to know (twins, SCR-06):** a pick from a selection gets `key` 0
+  ("position + 1") while the Rust scripts number their picks 1, 2, ... (same reference
+  otherwise); a twin sets the key through `to_ref()` (`_scripts.keyed`). Rust's
+  `Shell::inside(.., t)` sets the outside thickness too, the dialog default is 1 mm, so the twin
+  passes `outside=`. Neither needed hand glue beyond plain API arguments.
+- **Leftovers:** S04 goldens not rebuilt in Python: SOL-02 (holes), SOL-08/09 and later
+  (patterns/mirror/draft/...); the `*_keep_tools` combine cases. `run` with SCR-03's runtime
+  (discovery, `AMG_PYTHON_HOME`). Owner design twins when the files arrive. CI changes are
+  untested until the next push.
+
 ## Interface changes
+Landed with SCR-11 (2026-12-05), additive:
+- **This spec:** `amg_script::py::{install_embedded, PACKAGE_INIT}` (Interfaces above); amg-cli
+  subcommand `run` and cargo feature `python` (`dep:pyo3`, `amg-script/python`; `occt` now also
+  enables `amg-script/occt`).
+- **Design 2 / S11 request:** "delay-loaded `python3.dll`" cannot be built with pyo3
+  (QUESTIONS #112); the S11 request below needs SCR-03's answer to it.
+- **CI (`.github/workflows/ci.yml`):** `python` job (3.12) lints amg-cli with all features, runs
+  its tests with `python,occt` except `golden_*`, uploads `scripts-archive`; `golden` job needs
+  `python`, sets up Python 3.12 and runs `golden_*` from that archive; `clippy (all features)`
+  excludes amg-cli.
+- No change to `amg-doc`, `amg-features`, `amg-core` or the `amg-ui` framework.
+
 Landed with SCR-02 (2026-12-05), additive:
 - **This spec:** `amg_script::features` as in Interfaces (signatures differ from the planned
   ones, see the SCR-02 log: `Option<&SelectView>`, `&Design`, `Vec<Command>`, `AddOptions`,
