@@ -1132,3 +1132,216 @@ fn gen21_additive_conversion_is_deterministic_and_cancels() {
     let r = outcome_sdf(&o, &[], &[], &opts, &JobCtx::with_token(token));
     assert!(matches!(r, Err(TopoptError::Cancelled)), "{r:?}");
 }
+
+// ───────────────────────── GEN-22: layered (α ≠ 45°) additive conversion ─────────────────────────
+
+/// GEN-22 Done-when 2: cubic additive voxels (45°) keep GEN-21's conversion. The 45° additive
+/// meshes of the golden truss and of the notch block hash to the values the GEN-21 code gave
+/// (recorded on the reference machine, Windows x86-64, at the GEN-21 commit; other targets only
+/// print them), and the non-additive hash is `gen21_non_additive_conversion_is_bit_identical`.
+#[test]
+fn gen22_cubic_additive_conversion_is_bit_identical() {
+    let opts = additive_opts(AxisDir::PLUS_Z, 45.0);
+    let (o, p, ob) = truss([48, 24, 24], 1.0);
+    assert!(opts.layered(&o.frame).is_none());
+    let g = outcome_sdf(&o, &p, &ob, &opts, &ctx()).expect("sdf");
+    let (truss_mesh, _) = outcome_mesh(&g, &p, &opts, None, &ctx()).expect("mesh");
+    let notch = block_outcome([20, 8, 14], notch_block, |_| false);
+    let g = outcome_sdf(&notch, &[], &[], &opts, &ctx()).expect("sdf");
+    let (notch_mesh, _) = outcome_mesh(&g, &[], &opts, None, &ctx()).expect("mesh");
+    let (ht, hn) = (mesh_hash(&truss_mesh), mesh_hash(&notch_mesh));
+    eprintln!(
+        "45° additive hashes: truss {ht:016x} ({} triangles), notch {hn:016x} ({} triangles)",
+        truss_mesh.tris.len(),
+        notch_mesh.tris.len()
+    );
+    if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        assert_eq!(ht, GEN21_TRUSS_45, "the 45° additive conversion changed");
+        assert_eq!(hn, GEN21_NOTCH_45, "the 45° additive conversion changed");
+    }
+}
+
+/// [`gen22_cubic_additive_conversion_is_bit_identical`]'s reference hashes (GEN-21 code).
+const GEN21_TRUSS_45: u64 = 0x336b_6bb1_1f0f_3385;
+const GEN21_NOTCH_45: u64 = 0xc002_0e2e_ca1d_00ea;
+
+/// A binary outcome on 55°-class layered voxels (`h = 1`, `h_z = tan α`): a band in the
+/// middle of y (cells 2..8) that rises one cell in +x per layer, `w` cells wide, over `layers`
+/// layers from the plate.
+fn staircase(deg: f64, w: u32, layers: u32) -> Outcome {
+    let frame = GridFrame {
+        origin: Point3::ZERO,
+        h: [1.0, 1.0, deg.to_radians().tan()],
+        dims: [layers + w + 6, 10, layers + 2],
+    };
+    let (cells, xbar): (Vec<Cell>, Vec<f32>) = (0..frame.elem_count())
+        .map(|e| {
+            let [i, j, k] = frame.elem_ijk(e);
+            let solid = (2..8).contains(&j) && k < layers && i >= 3 + k && i < 3 + k + w;
+            (Cell::Design, if solid { 1.0 } else { 0.0 })
+        })
+        .unzip();
+    Outcome {
+        frame,
+        cells: cells.into(),
+        xbar: xbar.into(),
+        status: OutcomeStatus::Converged,
+        metrics: OutcomeMetrics::default(),
+        history: Vec::new(),
+        snapshots: Vec::new(),
+    }
+}
+
+/// Which outcomes are layered, and their default cell and smoothing.
+#[test]
+fn gen22_layered_outcomes_are_the_anisotropic_additive_ones() {
+    let o = staircase(55.0, 2, 8);
+    let add = additive_opts(AxisDir::PLUS_Z, 55.0);
+    let plain = ConvertOpts::default();
+    assert!(plain.layered(&o.frame).is_none());
+    assert_eq!(add.layered(&o.frame), add.overhang);
+    // Along +X the build-axis voxels (x, 1 mm) are as fine as the finest in-plane ones.
+    let plus_x = AxisDir {
+        axis: Axis::X,
+        positive: true,
+    };
+    assert!(additive_opts(plus_x, 55.0).layered(&o.frame).is_none());
+    let tall_x = GridFrame {
+        h: [o.frame.h[2], 1.0, 1.0],
+        ..o.frame.clone()
+    };
+    assert!(additive_opts(plus_x, 55.0).layered(&tall_x).is_some());
+    let cubic = block_outcome([8, 8, 8], |_| true, |_| false);
+    assert!(add.layered(&cubic.frame).is_none());
+    // Cell and σ: a quarter voxel and a third of the smoothing for a small layered outcome,
+    // GEN-07's for the rest; an explicit cell size wins.
+    assert_eq!(add.cell_for(&o.frame), 0.25);
+    assert_eq!(plain.cell_for(&o.frame), 0.5);
+    assert!((add.sigma_for(&o.frame) - plain.sigma_for(&o.frame) / 3.0).abs() < 1e-12);
+    let fixed = ConvertOpts {
+        cell_size: Some(0.4),
+        ..add.clone()
+    };
+    assert_eq!(fixed.cell_for(&o.frame), 0.4);
+    // A large layered outcome takes a coarser cell: about 1.3 M voxels at 55° get h / 2.
+    let big = GridFrame {
+        origin: Point3::ZERO,
+        h: [1.0, 1.0, 55f64.to_radians().tan()],
+        dims: [128, 128, 80],
+    };
+    assert_eq!(add.cell_for(&big), 0.5);
+}
+
+/// A one-voxel staircase chain at 55° (its cells touch only along edges): trilinear
+/// resampling thins it to almost nothing at every layer boundary (the carve then takes it),
+/// the layer-sheared one keeps it a rod of its cells' thickness.
+#[test]
+fn gen22_a_one_voxel_chain_stays_connected() {
+    let o = staircase(55.0, 1, 8);
+    let hz = o.frame.h[2];
+    let add = additive_opts(AxisDir::PLUS_Z, 55.0);
+    let g = outcome_grid(&o, false, &add, &ctx()).expect("additive");
+    // Plain GEN-07 for comparison, at the same cell and smoothing (the pinch is the
+    // resampling's, not the smoothing's).
+    let plain = ConvertOpts {
+        cell_size: Some(add.cell_for(&o.frame)),
+        smoothing: add.smoothing / 3.0,
+        ..ConvertOpts::default()
+    };
+    let gp = outcome_grid(&o, false, &plain, &ctx()).expect("plain");
+    let mut pinched = 0;
+    for k in 1..7u32 {
+        // The layer boundary between layers k − 1 and k: the chain's axis runs from the
+        // centre of cell 3 + k − 1 to that of cell 3 + k, so it crosses at x = 3 + k.
+        let p = Point3::new(3.0 + f64::from(k), 5.0, hz * f64::from(k));
+        let (v, vp) = (g.value(p), gp.value(p));
+        eprintln!("chain at layer boundary {k}: sheared {v:+.3}, trilinear {vp:+.3}");
+        assert!(v < -0.1, "the chain is pinched at {p:?}: {v}");
+        if vp > -0.1 {
+            pinched += 1;
+        }
+    }
+    assert!(
+        pinched > 0,
+        "the trilinear field should thin the chain to almost nothing"
+    );
+}
+
+/// Overhang share of the band's underside (faces facing down away from the plate, the top
+/// and the ends in y), as AM-02 counts it at `deg` along +Z.
+fn band_underside(m: &IndexedMesh, deg: f64, z: (f64, f64)) -> (f64, f64) {
+    let cos_a = deg.to_radians().cos();
+    let (mut down, mut over) = (0.0, 0.0);
+    for t in &m.tris {
+        let q = t.map(|i| m.positions[i as usize]);
+        let n = (q[1] - q[0]).cross(q[2] - q[0]);
+        let a = 0.5 * n.length();
+        let c = (q[0] + q[1] + q[2]) / 3.0;
+        if a <= 0.0 || n.z >= 0.0 || c.z < z.0 || c.z > z.1 || !(3.0..7.0).contains(&c.y) {
+            continue;
+        }
+        down += a;
+        if -n.z / (2.0 * a) > cos_a + 1e-12 {
+            over += a;
+        }
+    }
+    (over, down)
+}
+
+/// GEN-22: a three-voxel 55° staircase converts to a printable band: the carve is kept (it
+/// turns the underside from exactly α to α + 3°, a thin wedge), the underside away from the plate
+/// has no face flatter than α where the plain conversion has many, the volume stays within 10 %
+/// of the plain conversion's, and the mesh is watertight.
+#[test]
+fn gen22_a_55_deg_staircase_converts_to_a_printable_band() {
+    let (w, layers) = (3, 6);
+    let o = staircase(55.0, w, layers);
+    let hz = o.frame.h[2];
+    let opts = additive_opts(AxisDir::PLUS_Z, 55.0);
+    let (g, carve) = outcome_sdf_with_report(&o, &[], &[], &opts, &ctx()).expect("sdf");
+    let carve = carve.expect("additive conversions report the carve");
+    let (m, rep) = outcome_mesh(&g, &[], &opts, None, &ctx()).expect("mesh");
+    let a = analyze(&m, &AnalyzeOpts::default(), &ctx()).expect("analyze");
+    assert!(a.is_watertight() && !a.is_inverted && rep.self_intersections == 0);
+    let (over, down) = band_underside(&m, 55.0, (hz, (f64::from(layers) - 1.0) * hz));
+    // The plain GEN-07 conversion of the same voxels, for its overhang and volume.
+    let plain = ConvertOpts::default();
+    let gp = outcome_sdf(&o, &[], &[], &plain, &ctx()).expect("plain sdf");
+    let (mp, _) = outcome_mesh(&gp, &[], &plain, None, &ctx()).expect("plain mesh");
+    let (over_p, down_p) = band_underside(&mp, 55.0, (hz, (f64::from(layers) - 1.0) * hz));
+    let nominal = 6.0 * f64::from(w * layers) * hz;
+    let (vol, vol_p) = (m.signed_volume(), mp.signed_volume());
+    eprintln!(
+        "55° band: carve removed {:.2} % (reverted {}), underside overhang {over:.3} of {down:.1} \
+         mm² (plain {over_p:.2} of {down_p:.1}), volume {vol:.1} mm³ (plain {vol_p:.1}, voxels \
+         {nominal:.1})",
+        100.0 * carve.removed_fraction(),
+        carve.reverted,
+    );
+    assert!(
+        !carve.reverted && carve.removed_fraction() < 0.08,
+        "{carve:?}"
+    );
+    assert!(down > 20.0);
+    assert!(over <= 0.02 * down, "{over} of {down} mm² flatter than 55°");
+    assert!(
+        over_p > 0.1 * down_p,
+        "the plain band should overhang: {over_p} of {down_p}"
+    );
+    assert!(vol > 0.9 * vol_p, "volume {vol} vs plain {vol_p}");
+}
+
+#[test]
+fn gen22_layered_conversion_is_deterministic_and_cancels() {
+    let o = staircase(55.0, 2, 6);
+    let opts = additive_opts(AxisDir::PLUS_Z, 55.0);
+    let run = || {
+        let g = outcome_sdf(&o, &[], &[], &opts, &ctx()).unwrap();
+        outcome_mesh(&g, &[], &opts, None, &ctx()).unwrap().0
+    };
+    assert_eq!(mesh_hash(&run()), mesh_hash(&run()));
+    let token = CancelToken::new();
+    token.cancel();
+    let r = outcome_sdf(&o, &[], &[], &opts, &JobCtx::with_token(token));
+    assert!(matches!(r, Err(TopoptError::Cancelled)), "{r:?}");
+}

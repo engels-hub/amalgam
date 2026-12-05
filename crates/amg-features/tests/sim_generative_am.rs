@@ -28,10 +28,15 @@
 //! with the study's build direction and angle (`ConvertOpts::for_method`, the support carve).
 //! Done-when 1 as amended by the coordinator (2026-12-05, pending the owner; S14 refinement
 //! log): at 45° for all three masses the counted overhang share is ≤ 2 % and the widest
-//! overhang patch (its minor in-plane extent) is ≤ 3 mm; patch lengths are printed. 55° is
-//! recorded, not asserted (anisotropic voxels, follow-up WP), and its 22 % outcome exercises
-//! the volume guard: the carve would remove more than `CARVE_REVERT_FRACTION` of the material,
-//! so it is undone and reported, while 45° at 22 % stays carved with a warning.
+//! overhang patch (its minor in-plane extent) is ≤ 3 mm; patch lengths are printed. 45° at
+//! 22 % stays carved with a warning (the guard's undo side is
+//! `amg-topopt/tests/convert.rs::gen21_guard_undoes_a_carve_that_removes_too_much`).
+//!
+//! **GEN-22** (`gen22_done_when_1_*`): the same at 55°, where the voxels are layered
+//! (`h_z = h tan 55°`) and the conversion resamples the layers sheared along the plus stencil,
+//! redistances and carves exactly, on a finer cell with less smoothing
+//! (`ConvertOpts::layered`): for all three masses the carve is kept, the share is ≤ 2 %, the
+//! widest patch ≤ 3 mm and the design volume within 5 % of the study's target.
 
 #![allow(
     clippy::unwrap_used,
@@ -570,6 +575,9 @@ struct Gen21Case {
     carved: Areas,
     carve: CarveReport,
     mesh: IndexedMesh,
+    /// Converted design volume (mesh minus the exact preserve boxes) relative to the study's
+    /// design target, minus 1.
+    volume_error: f64,
 }
 
 fn box_volume((a, b): &(Point3, Point3)) -> f64 {
@@ -644,11 +652,13 @@ fn gen21_case(deg: f64, mass: f64) -> Gen21Case {
             100.0 * (design(m) / target - 1.0),
         );
     }
+    let volume_error = design(&mesh) / target - 1.0;
     Gen21Case {
         plain,
         carved,
         carve,
         mesh,
+        volume_error,
     }
 }
 
@@ -701,19 +711,46 @@ fn gen21_done_when_1_additive_45_deg_keeps_overhangs_off_the_mesh() {
     }
 }
 
-/// GEN-21 at 55° (recorded, not asserted: the voxels are `h tan 55°` tall and the optimum's
-/// thin α-plates do not survive the carve; follow-up WP). The 22 % case is the guard's "undo"
-/// side: the carve would remove far more than `CARVE_REVERT_FRACTION`, so the plain field is
-/// kept and the outcome reports it.
+/// GEN-22 Done-when 1: at 55° (layered voxels, `h_z = h tan 55°`) the converted cantilever at
+/// 22, 25 and 28 % mass keeps the carve (no revert), its counted overhang share is ≤ 2 %, its
+/// widest overhang patch ≤ 3 mm wide, and its design volume within 5 % of the study's target.
+/// With `AMG_GEN06_OWNER_CHECK_DIR` set, the 25 % mesh is written there as
+/// `gen06-cantilever-55deg.3mf` (the owner's slicer check).
 #[test]
-fn gen21_55_deg_is_recorded_and_the_guard_undoes_a_destructive_carve() {
+fn gen22_done_when_1_additive_55_deg_keeps_its_thin_plates_printable() {
     for mass in [0.22, 0.25, 0.28] {
         let r = gen21_case(55.0, mass);
-        if mass == 0.22 {
-            assert!(r.carve.reverted, "55° at 22 %: carve kept");
-            assert!(r.carve.removed_fraction() > CARVE_REVERT_FRACTION);
-            let w = r.carve.warning().expect("an undone carve warns");
-            assert!(w.contains("without it"), "{w}");
+        assert!(
+            !r.carve.reverted,
+            "55° at {mass}: carve undone ({:.2} %)",
+            100.0 * r.carve.removed_fraction()
+        );
+        assert!(r.carve.removed_fraction() <= CARVE_REVERT_FRACTION);
+        assert!(
+            r.carved.share() <= 0.02,
+            "55° at {mass}: {:.2} % overhang (plain {:.2} %)",
+            100.0 * r.carved.share(),
+            100.0 * r.plain.share()
+        );
+        assert!(
+            r.carved.widest_patch_width <= 3.0,
+            "55° at {mass}: widest patch {:.2} mm",
+            r.carved.widest_patch_width
+        );
+        assert!(
+            r.volume_error.abs() <= 0.05,
+            "55° at {mass}: design volume {:+.1} % vs the target",
+            100.0 * r.volume_error
+        );
+        assert!(r.carved.share() < r.plain.share());
+        if mass == 0.25
+            && let Some(dir) = std::env::var_os("AMG_GEN06_OWNER_CHECK_DIR")
+        {
+            export_3mf(
+                &r.mesh,
+                std::path::Path::new(&dir),
+                "gen06-cantilever-55deg.3mf",
+            );
         }
     }
 }

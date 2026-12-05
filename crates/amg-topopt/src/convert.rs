@@ -39,6 +39,22 @@
 //! mesh keeps the filter's overhang promise. Without `overhang` nothing of this runs and the
 //! conversion is bit for bit the GEN-07 one.
 //!
+//! **Layered outcomes** (GEN-22, [`ConvertOpts::layered`]: additive with voxels `h tan α` tall
+//! along the build axis, α ≠ 45°). The optimum's α-steep members there are one- and two-cell
+//! staircases that shift one cell per layer; trilinear resampling pinches the one-cell chains
+//! and makes the bands wavy, and on a member at exactly α every per-layer shortfall of the
+//! carve is kept by the layers above. So for these outcomes only:
+//! - step 1 resamples *sheared* along the plus stencil (`shear`): each pair of connected cells
+//!   in adjacent layers is swept straight from one to the other, so a staircase becomes a
+//!   straight α-steep band of its cells' thickness;
+//! - interface distances (steps 2 and after the carve) come from `|φ| / |∇φ|` (exact for any
+//!   linear field) instead of the per-axis crossings;
+//! - the carve dilates each layer exactly (`layer`: in-plane redistance, minus `r`) instead of
+//!   by upwind steps;
+//! - the default cell is finer ([`LAYERED_CELL_FRACTIONS`], within [`LAYERED_MAX_SAMPLES`]) and
+//!   σ is [`LAYERED_SMOOTHING_SCALE`] of the default: the concave creases the carve leaves are
+//!   rounded over about a cell, and σ = 0.75 h_min erodes one-voxel members.
+//!
 //! Everything runs on job threads with progress and cancel through [`JobCtx`]; sampling and
 //! meshing are deterministic (CPU), so equal inputs give equal meshes.
 
@@ -60,6 +76,9 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::grid::{Cell, GridFrame, SpaceBody};
+
+mod layer;
+mod shear;
 use crate::opt::{MAX_OVERHANG_DEG, MIN_OVERHANG_DEG, Manufacturing, Outcome};
 use crate::{AxisDir, TopoptError};
 
@@ -229,9 +248,23 @@ impl ConvertOpts {
         self
     }
 
-    /// The conversion cell size for an outcome on `frame`.
+    /// The conversion cell size for an outcome on `frame`: [`ConvertOpts::cell_size`], else
+    /// `h_min / 2`, or for a layered outcome ([`ConvertOpts::layered`]) the finest of
+    /// `h_min / 4`, `h_min / 3`, `h_min / 2` whose grid stays within [`LAYERED_MAX_SAMPLES`].
     pub fn cell_for(&self, frame: &GridFrame) -> f64 {
-        self.cell_size.unwrap_or(0.5 * frame.h_min())
+        if let Some(c) = self.cell_size {
+            return c;
+        }
+        let h = frame.h_min();
+        if self.layered(frame).is_none() {
+            return 0.5 * h;
+        }
+        let sigma = self.sigma_for(frame);
+        LAYERED_CELL_FRACTIONS
+            .iter()
+            .map(|f| f * h)
+            .find(|&c| sample_count(frame, c, sigma) <= LAYERED_MAX_SAMPLES as f64)
+            .unwrap_or(0.5 * h)
     }
 
     /// The preserve blend radius for an outcome on `frame`.
@@ -239,10 +272,53 @@ impl ConvertOpts {
         self.blend.unwrap_or(frame.h_min())
     }
 
-    /// σ of the smoothing for an outcome on `frame`, mm.
+    /// σ of the smoothing for an outcome on `frame`, mm: `smoothing · 1.5 h_min`, scaled by
+    /// [`LAYERED_SMOOTHING_SCALE`] for a layered outcome.
     pub fn sigma_for(&self, frame: &GridFrame) -> f64 {
-        self.smoothing * MAX_SMOOTHING_VOXELS * frame.h_min()
+        let scale = if self.layered(frame).is_some() {
+            LAYERED_SMOOTHING_SCALE
+        } else {
+            1.0
+        };
+        scale * self.smoothing * MAX_SMOOTHING_VOXELS * frame.h_min()
     }
+
+    /// GEN-22: the overhang limit if the outcome on `frame` is *layered*: additive
+    /// ([`ConvertOpts::overhang`]) with voxels taller or flatter along the build axis than in
+    /// the plane (`h_build = h tan α`, α ≠ 45°). Such outcomes convert with the layer-sheared
+    /// resampling, exact redistancing and carve, a finer default cell and less smoothing
+    /// (module docs); cubic additive voxels (45°) keep the GEN-21 conversion.
+    pub fn layered(&self, frame: &GridFrame) -> Option<OverhangLimit> {
+        let limit = self.overhang?;
+        let a = limit.build.axis.index();
+        let plane = frame.h[(a + 1) % 3].min(frame.h[(a + 2) % 3]);
+        ((frame.h[a] / plane - 1.0).abs() > LAYERED_ASPECT_TOLERANCE).then_some(limit)
+    }
+}
+
+/// GEN-22: voxels whose build-axis size differs from the in-plane size by more than this
+/// (relative) make an additive outcome layered ([`ConvertOpts::layered`]).
+pub const LAYERED_ASPECT_TOLERANCE: f64 = 1e-6;
+/// GEN-22: default conversion cells of a layered outcome, finest first, in voxels (`h_min`):
+/// the sampled distance rounds every concave crease (gable ridges, hips) over about a cell, and
+/// at α > 45° those strips are a large share of the downward area at `h_min / 2`.
+pub const LAYERED_CELL_FRACTIONS: [f64; 3] = [0.25, 1.0 / 3.0, 0.5];
+/// GEN-22: most samples of a layered outcome's default conversion grid; a larger outcome takes
+/// the next coarser of [`LAYERED_CELL_FRACTIONS`].
+pub const LAYERED_MAX_SAMPLES: usize = 24_000_000;
+/// GEN-22: smoothing of a layered outcome relative to [`ConvertOpts::sigma_for`]'s
+/// `smoothing · 1.5 h_min`: its α-steep members are often one voxel thin, which the default
+/// σ = 0.75 h_min erodes until the carve takes them.
+pub const LAYERED_SMOOTHING_SCALE: f64 = 1.0 / 3.0;
+
+/// Samples of the conversion grid of an outcome on `frame` at cell `c` (as `Samples::plan`).
+fn sample_count(frame: &GridFrame, c: f64, sigma: f64) -> f64 {
+    let b = frame.bounds();
+    let reach = BAND_CELLS * c + 3.0 * sigma + 2.0 * c;
+    let pad = (reach / c).ceil() + 1.0;
+    (0..3)
+        .map(|a| ((b.max[a] - b.min[a]) / c - 1e-9).ceil().max(1.0) + 1.0 + 2.0 * pad)
+        .product()
 }
 
 fn mesh_err(e: amg_mesh::MeshError) -> TopoptError {
@@ -463,6 +539,12 @@ pub fn outcome_grid_with_report(
         })
         .collect();
     let iso = opts.iso;
+    let layered = opts.layered(frame);
+    let shear = layered.map(|limit| {
+        let anchor: Option<Vec<bool>> =
+            without_preserve_cells.then(|| o.cells.iter().map(|c| *c == Cell::Preserve).collect());
+        shear::ShearLayers::new(frame, &density, anchor.as_deref(), limit.build.axis.index())
+    });
     let mut phi = vec![0.0f32; s.len()];
     let slab = s.dims[0] * s.dims[1];
     phi.par_chunks_mut(slab)
@@ -472,17 +554,26 @@ pub fn outcome_grid_with_report(
             for j in 0..s.dims[1] {
                 for i in 0..s.dims[0] {
                     let p = s.point([i, j, k]);
-                    out[i + s.dims[0] * j] = iso - density_at(frame, &density, p);
+                    out[i + s.dims[0] * j] = iso
+                        - shear
+                            .as_ref()
+                            .map_or_else(|| density_at(frame, &density, p), |sh| sh.at(p));
                 }
             }
             Ok(())
         })?;
     drop(density);
+    drop(shear);
     ctx.progress(0.15);
 
     // ── 2. redistance ──
     ctx.progress_msg(0.15, "redistancing");
-    let mut dist = s.interface_distances(&phi);
+    let precise = layered.is_some();
+    let mut dist = if precise {
+        s.interface_distances_grad(&phi)
+    } else {
+        s.interface_distances(&phi)
+    };
     ctx.progress(0.25);
     s.fast_sweep(&mut dist, reach, &ctx.sub(0.25, 0.65))?;
     phi.par_iter_mut()
@@ -523,10 +614,15 @@ pub fn outcome_grid_with_report(
             support.as_deref(),
             frame,
             limit,
+            precise,
             &ctx.sub(0.8, 0.82),
         )?;
         drop(support);
-        let mut dist = s.interface_distances(&phi);
+        let mut dist = if precise {
+            s.interface_distances_grad(&phi)
+        } else {
+            s.interface_distances(&phi)
+        };
         s.fast_sweep(&mut dist, reach, &ctx.sub(0.82, 0.84))?;
         phi.par_iter_mut()
             .zip(dist.par_iter())
@@ -709,6 +805,76 @@ impl Samples {
                             #[allow(clippy::cast_possible_truncation, reason = "distance ≤ c")]
                             {
                                 slab[i + nx * j] = (1.0 / inv2.sqrt()) as f32;
+                            }
+                        }
+                    }
+                }
+            });
+        out
+    }
+
+    /// GEN-22: unsigned distances of the samples next to a sign change of `phi` from the
+    /// gradient, `|φ| / |∇φ|`, bounded by the axis crossings; `f32::INFINITY` elsewhere. Along an
+    /// axis with a sign change the gradient component is the difference across the crossing,
+    /// else the central difference. Exact for a linear `phi` whatever the slope, where
+    /// [`Samples::interface_distances`] overestimates the distance (by up to `1/sin ψ`) at samples
+    /// whose crossing along some axis lies beyond the neighbour, which moves the zero set by a
+    /// few hundredths of a millimetre with the position of a steep face in the grid.
+    fn interface_distances_grad(&self, phi: &[f32]) -> Vec<f32> {
+        let [nx, ny, nz] = self.dims;
+        let st = self.strides();
+        let c = self.c;
+        let mut out = vec![f32::INFINITY; phi.len()];
+        out.par_chunks_mut(nx * ny)
+            .enumerate()
+            .for_each(|(k, slab)| {
+                for j in 0..ny {
+                    for i in 0..nx {
+                        let ijk = [i, j, k];
+                        let idx = i + nx * (j + ny * k);
+                        let p = f64::from(phi[idx]);
+                        if p == 0.0 {
+                            slab[i + nx * j] = 0.0;
+                            continue;
+                        }
+                        let mut theta_min = f64::INFINITY;
+                        let mut g2 = 0.0f64;
+                        for a in 0..3 {
+                            let n = [nx, ny, nz][a];
+                            let lo = (ijk[a] > 0).then(|| f64::from(phi[idx - st[a]]));
+                            let hi = (ijk[a] + 1 < n).then(|| f64::from(phi[idx + st[a]]));
+                            let mut best: Option<(f64, f64)> = None;
+                            for (q, sign) in [(lo, -1.0), (hi, 1.0)] {
+                                if let Some(q) = q
+                                    && (p < 0.0) != (q < 0.0)
+                                {
+                                    let theta = c * p / (p - q);
+                                    if best.is_none_or(|(t, _)| theta < t) {
+                                        best = Some((theta, sign * (q - p) / c));
+                                    }
+                                }
+                            }
+                            let ga = match (best, lo, hi) {
+                                (Some((theta, g)), _, _) => {
+                                    theta_min = theta_min.min(theta);
+                                    g
+                                }
+                                (None, Some(l), Some(h)) => (h - l) / (2.0 * c),
+                                (None, Some(l), None) => (p - l) / c,
+                                (None, None, Some(h)) => (h - p) / c,
+                                (None, None, None) => 0.0,
+                            };
+                            g2 += ga * ga;
+                        }
+                        if theta_min.is_finite() {
+                            let d = if g2 > 0.0 {
+                                (p.abs() / g2.sqrt()).min(theta_min)
+                            } else {
+                                theta_min
+                            };
+                            #[allow(clippy::cast_possible_truncation, reason = "distance ≤ c")]
+                            {
+                                slab[i + nx * j] = d as f32;
                             }
                         }
                     }
@@ -967,12 +1133,18 @@ impl Samples {
     /// of the layer below lies within `r`, i.e. where the underside is at least
     /// `α + margin` steep, and never cut deeper than [`OVERHANG_CARVE_DEPTH`]`· h_min`. The
     /// result has the right zero set but is no longer a distance (redistance it).
+    ///
+    /// `exact` (GEN-22, layered outcomes): the dilation is exact instead: the layer below is
+    /// redistanced in its plane (`layer::layer_signed_distance`) and `r` subtracted. The upwind
+    /// steps fall about 5 % short of `r` on curved contours, and on a member exactly at α
+    /// that shortfall never recovers: the carve lags further behind every layer.
     fn support_carve(
         &self,
         phi: &mut [f32],
         support: Option<&[f32]>,
         frame: &GridFrame,
         limit: OverhangLimit,
+        exact: bool,
         ctx: &JobCtx,
     ) -> Result<(), TopoptError> {
         let a = limit.build.axis.index();
@@ -997,6 +1169,8 @@ impl Samples {
         let k_step = r / steps as f64 / c;
         #[allow(clippy::cast_possible_truncation, reason = "a few mm in f32")]
         let depth = (OVERHANG_CARVE_DEPTH * frame.h_min()) as f32;
+        // In-plane distances are needed as far as the deepest cut reaches.
+        let cap = f64::from(depth) + r + 2.0 * c;
         // Layers (counted from the plate side) that stay: up to the top of the first voxel
         // layer of the outcome grid.
         let fb = frame.bounds();
@@ -1035,6 +1209,16 @@ impl Samples {
                         *o = support.map_or(src[i], |s| src[i].min(s[i]));
                     });
             }
+            if exact {
+                #[allow(clippy::cast_possible_truncation, reason = "distance")]
+                let rf = r as f32;
+                below = layer::layer_signed_distance(&below, nu, nv, c, cap)
+                    .into_iter()
+                    .map(|d| d - rf)
+                    .collect();
+                carve_layer(phi, &below, |k| at(l, k), depth);
+                continue;
+            }
             for _ in 0..steps {
                 let b = &below;
                 tmp.par_iter_mut()
@@ -1058,14 +1242,20 @@ impl Samples {
                     });
                 std::mem::swap(&mut below, &mut tmp);
             }
-            for (k, &sv) in below.iter().enumerate() {
-                let i = at(l, k);
-                let f = phi[i];
-                phi[i] = f.max(sv).min(f + depth);
-            }
+            carve_layer(phi, &below, |k| at(l, k), depth);
         }
         ctx.progress(1.0);
         Ok(())
+    }
+}
+
+/// One layer of [`Samples::support_carve`]: `ψ = min(max(φ, S), φ + depth)` with `S` the
+/// dilated layer below; `at` maps a layer index to the sample index.
+fn carve_layer(phi: &mut [f32], below: &[f32], at: impl Fn(usize) -> usize, depth: f32) {
+    for (k, &sv) in below.iter().enumerate() {
+        let i = at(k);
+        let f = phi[i];
+        phi[i] = f.max(sv).min(f + depth);
     }
 }
 
