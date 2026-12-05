@@ -62,7 +62,10 @@ fn allowed(krate: &str) -> Option<BTreeSet<&'static str>> {
         .concat(),
         // QUESTIONS #104 (S18 SCR-07, applied pending owner confirmation): `amg_script::ops`
         // takes `amg-io` formats and options and measures `amg-mesh` bodies.
-        "amg-script" => vec!["amg-doc", "amg-features", "amg-io", "amg-mesh"],
+        // S18 SCR-09 (coordinator 2026-12-05, pending owner confirmation, QUESTIONS #108):
+        // `amg_script::select` reads surfaces, curves, topology and `sub_geom` through the
+        // kernel trait and the plain `geom` types (no OCCT types).
+        "amg-script" => vec!["amg-doc", "amg-features", "amg-io", "amg-mesh", "amg-brep"],
         "amg-app" | "amg-cli" => [
             DOMAINS,
             &[

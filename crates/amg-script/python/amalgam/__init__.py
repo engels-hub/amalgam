@@ -11,6 +11,12 @@ evaluated bodies and export them::
         w.expression = "50 mm"
     doc.save("plate.amg")
 
+Selectors pick faces, edges and vertices of the evaluated bodies::
+
+    top = doc.bodies[0].faces().normal("+z").largest()
+    holes = doc.bodies[0].faces().kind("cylinder").radius(2.5)
+    ref = top.to_ref()          # persistent reference for a feature field
+
 Conventions:
 
 - Floats are internal units: mm, mm², mm³, radians, grams, seconds. Strings are expressions
@@ -33,6 +39,10 @@ from amalgam._native import (
     Cancelled,
     CommandError,
     Document,
+    Edge,
+    Entity,
+    Face,
+    FaceGroup,
     Feature,
     FeatureFailed,
     FieldError,
@@ -42,10 +52,13 @@ from amalgam._native import (
     Param,
     Params,
     RecomputeError,
+    Selection,
     StaleEntityError,
     Timeline,
     Transaction,
+    Vertex,
     __version__,
+    measure,
     registered_kinds,
     units,
 )
@@ -71,6 +84,10 @@ __all__ = [
     "Cancelled",
     "CommandError",
     "Document",
+    "Edge",
+    "Entity",
+    "Face",
+    "FaceGroup",
     "Feature",
     "FeatureFailed",
     "FieldError",
@@ -80,11 +97,14 @@ __all__ = [
     "Param",
     "Params",
     "RecomputeError",
+    "Selection",
     "StaleEntityError",
     "Timeline",
     "Transaction",
+    "Vertex",
     "__version__",
     "api_level",
+    "measure",
     "new",
     "open",
     "registered_kinds",

@@ -220,35 +220,66 @@ pub fn properties(doc: &mut ScriptDoc, bodies: &BodyFilter, cancel: &amg_jobs::C
 pub fn measure(doc: &mut ScriptDoc, a: &select::Handle, b: Option<&select::Handle>,
                cancel: &amg_jobs::CancelToken) -> Result<amg_features::inspect::MeasureReport, ScriptError>;
 
-// ===== amg_script::select — selectors (SCR-09) ============================================
+// ===== amg_script::select — selectors (SCR-09, landed 2026-12-05) =========================
 pub mod select {
-    use amg_doc::{BodyId, EntityRef, Revision, TopoKind};
-    #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+    use amg_core::{Point3, Vec3};
+    use amg_doc::{BodyId, EntityRef, Evaluated, FeatureId, GeomClass, GeomFingerprint, Revision,
+                  TopoKind, TopoName};
+    /// Sub-shape `index` (amg-brep in-shape index) of a solid, or face group `index` of a mesh.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
     pub struct Handle { pub body: BodyId, pub kind: TopoKind, pub index: u32, pub revision: Revision }
-    #[derive(Clone, Debug, Default)]
-    pub struct Selection(pub Vec<Handle>);
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct Selection(pub Vec<Handle>);          // len, is_empty, iter, first; &Selection: IntoIterator
+    pub const ANGLE_TOL: f64 = 1e-6;                // rad: default tolerance of parallel/perpendicular
     #[derive(Clone, Debug)]
     pub enum Filter {
-        Class(amg_doc::GeomClass),
-        Normal { dir: amg_core::Vec3, tol_rad: f64 },
-        Parallel(amg_core::Vec3), Perpendicular(amg_core::Vec3),
+        Class(GeomClass),
+        Normal { dir: Vec3, tol_rad: f64 },          // planar faces / face groups, outward normal
+        Parallel { dir: Vec3, tol_rad: f64 },        // axis: line dir (only line edges), plane
+        Perpendicular { dir: Vec3, tol_rad: f64 },   //   normal, cyl/cone/torus axis (CadQuery `|Z`)
         Radius { r: f64, tol: f64 },
-        At { p: amg_core::Point3, tol: f64 },
-        CreatedBy { feature: amg_doc::FeatureId, role: Option<String> },
-        Adjacent(Handle),
+        At { p: Point3, tol: f64 },                  // distance(p, entity) <= tol
+        CreatedBy { feature: FeatureId, role: Option<String> },  // Gen/Inst origin; edges, vertices: all faces
+        Adjacent(Handle),                            // shares an edge (faces) / vertex (edges); incident across kinds
     }
     #[derive(Copy, Clone, Debug)]
-    pub enum Order { Largest, Smallest, Nearest(amg_core::Point3), Axis(usize /* 0..3 */), Size }
+    pub enum Order { Largest, Smallest, Nearest(Point3), Axis(usize /* 0..3 */), Size }
+    /// Selector geometry of one revision (class/axis/radius, `sub_geom` fingerprints, face groups).
+    #[derive(Default)] pub struct SelectCache { /* Mutex<HashMap<BodyId, Arc<BodyGeo>>> */ }
+    impl SelectCache { pub fn new() -> SelectCache; }
+    /// Evaluated state + kernel at one revision.
+    pub struct SelectView<'a> { /* &'a Evaluated, &'a dyn amg_brep::BrepKernel, Arc<SelectCache> */ }
+    impl<'a> SelectView<'a> {
+        pub fn new(eval: &'a Evaluated, kernel: &'a dyn amg_brep::BrepKernel) -> SelectView<'a>;
+        pub fn with_cache(eval: &'a Evaluated, kernel: &'a dyn amg_brep::BrepKernel,
+                          cache: Arc<SelectCache>) -> SelectView<'a>;   // same revision only
+        pub fn cache(&self) -> &Arc<SelectCache>;
+        pub fn revision(&self) -> Revision;                              // = eval.revision
+        pub fn evaluated(&self) -> &'a Evaluated;
+        pub fn kernel(&self) -> &'a dyn amg_brep::BrepKernel;
+        pub fn check(&self, h: &Handle) -> Result<(), super::ScriptError>;      // StaleEntity / NotFound
+        pub fn geometry(&self, h: &Handle) -> Result<GeomFingerprint, super::ScriptError>;
+        pub fn distance(&self, h: &Handle, p: Point3) -> Result<f64, super::ScriptError>;
+        pub fn name(&self, h: &Handle) -> Option<&'a TopoName>;
+    }
     pub fn entities(view: &SelectView<'_>, body: BodyId, kind: TopoKind) -> Result<Selection, super::ScriptError>;
     pub fn filter(view: &SelectView<'_>, s: &Selection, f: &Filter) -> Result<Selection, super::ScriptError>;
+    /// Total order on quantised keys (`round(x / 1e-6)`, naming note §4.3), ties by (body, index).
     pub fn order(view: &SelectView<'_>, s: &Selection, o: Order) -> Result<Selection, super::ScriptError>;
-    /// Sub-entities of a selection (faces → edges, edges → vertices, …), deduplicated.
+    /// First of `order(Nearest(p))`, with box pruning (exact distances only where needed).
+    pub fn nearest(view: &SelectView<'_>, s: &Selection, p: Point3) -> Result<Option<Handle>, super::ScriptError>;
+    /// Incident entities of `kind` (faces → edges, edges → vertices, edges → faces, …), deduplicated.
     pub fn children(view: &SelectView<'_>, s: &Selection, kind: TopoKind) -> Result<Selection, super::ScriptError>;
-    /// Persistent reference for a feature field (naming note §10 `topo_ref_at`).
+    /// Persistent reference for a feature field (naming note §10 `topo_ref_at`, `key` 0).
     pub fn to_entity_ref(view: &SelectView<'_>, h: &Handle) -> Result<EntityRef, super::ScriptError>;
-    /// Evaluated state + kernel at one revision.
-    pub struct SelectView<'a> { /* &'a Evaluated, &'a dyn amg_brep::BrepKernel, revision */ _p: std::marker::PhantomData<&'a ()> }
 }
+// amg_script::ops (SCR-09): a feature's resolutions and the scripted Accept match (naming note §7).
+pub fn resolutions(doc: &mut ScriptDoc, feature: amg_doc::FeatureId, cancel: &amg_jobs::CancelToken)
+    -> Result<Arc<[amg_doc::ResolutionRecord]>, ScriptError>;
+/// One undoable `EditFeature` re-anchoring every warned (or non-`Exact`) single-entity record to
+/// its `current` ref, key kept; returns the number re-anchored (0: no edit).
+pub fn accept_matches(doc: &mut ScriptDoc, feature: amg_doc::FeatureId, cancel: &amg_jobs::CancelToken)
+    -> Result<usize, ScriptError>;
 
 // ===== amg_script::features — generated binding core (SCR-02), Python-free ================
 pub mod features {
@@ -396,6 +427,26 @@ class Body:     # (feature, slot) handle, valid while the body exists
     centroid: tuple | None; bbox: tuple[tuple, tuple] | None; watertight: bool | None
     def properties(self) -> dict
 class Transaction: label: str                          # __enter__ returns the Document
+# SCR-09 (selectors, note §6): handles belong to one revision; afterwards StaleEntityError.
+class Body:     # + faces(), edges(), vertices() (solids), face_groups() (meshes) -> Selection
+class Feature:  # + resolutions: list[dict]  ({"ref", "ok", "error", "resolved": [{"body", "kind",
+                #   "index", "quality", "warning"}], "current"}); faces/edges/vertices(role=None)
+class Document: # + accept_matches(feature) -> int   (one undoable edit; 0: nothing warned)
+class Selection:  # len, iter, [i | slice], in, ==
+    def kind(self, k) ; def normal(self, dir, tol_deg=1.0)
+    def parallel(self, dir, tol_deg=None) ; def perpendicular(self, dir, tol_deg=None)
+    def radius(self, r, tol=1e-6) ; def at(self, point, tol=1e-6) ; def created_by(self, feature, role=None)
+    def adjacent(self, entity) ; def faces(self) ; def edges(self) ; def vertices(self)  # -> Selection
+    def nearest(self, point) ; def largest(self) ; def smallest(self)                   # -> Entity
+    def sort(self, key, *, point=None, reverse=False)   # "x" "y" "z" "area" "length" "size" "distance"
+    def to_refs(self) -> list[dict]
+class Entity:   # Face, Edge, Vertex, FaceGroup; eq/hash by (document, handle)
+    kind: str; index: int; revision: int; body: Body; valid: bool; geom_class: str
+    measure: float; area: float | None; length: float | None; centroid: tuple; normal: tuple | None
+    axis: tuple | None; radius: float | None; bbox: tuple[tuple, tuple]
+    def distance(self, point) -> float; def faces(self); def edges(self); def vertices(self)
+    def adjacent(self, kind=None) -> Selection; def to_ref(self) -> dict     # {"Topo": TopoRef JSON}
+# dir: "+z", "-x", "y" or (x, y, z); point: (x, y, z) or an Entity (its centroid).
 # AmalgamError(.hint) > CommandError, FieldError(.field), FeatureFailed(.features), RecomputeError,
 #   IoError, InspectError, NotFoundError, StaleEntityError, Cancelled.  Ctrl+C -> KeyboardInterrupt.
 ```
@@ -411,7 +462,7 @@ All lane E. SCR-01..06 keep their original meaning; SCR-05 lost `study run` (now
 | SCR-05 | CLI: `recompute`, `export`, `convert`, `props` (S05 request) with `--json`, exit codes 0/1/2/3/130, progress on stderr | SCR-07, FND-07 | P1 | Done | 1. `assert_cmd` tests per subcommand on the SCR-07 fixtures: stdout JSON parses and matches the schema snapshot; nothing but JSON on stdout with `--json`. 2. Exit code 3 for the failing-feature design, 1 for a missing file and a corrupt `.amg` (message names the `FormatError`), 2 for bad usage. 3. `recompute --save` writes a file that loads with 0 feature computes (DOC-14 cache). 4. Ctrl+C (a test sends `CTRL_BREAK` to a child running a slow export) exits 130 within 500 ms and leaves no partial output file (atomic sink). 5. `amg-cli convert` of a 1 GB / 20 M-triangle binary STL to 3MF finishes in < 15 s on the reference machine (import budget 5 s + write), measured in the log. |
 | SCR-08 | CLI `kernel replay`, `kernel promote`, `kernel harness` (S20 request) over `amg_brep::capture::{replay, promote}` and the KH-02 harness entry point; harness worker processes are `amg-cli kernel harness-worker` (hidden) | KH-01, KH-02, SCR-05 | P1 | Done | 1. `kernel replay` on the KH-01 test dumps prints one line per dump and `--json` matches KH-01's `ReplayReport` serialisation; exit 0 if all `Reproduced`/`NowSucceeds`, 1 otherwise. 2. `kernel promote` produces the same corpus case as KH-01's `promote` test. 3. `kernel harness` on the KH-02 smoke subset writes the same report as the `kernel-harness` example (diff of the JSON ignoring timings is empty), and an injected access violation counts as `Crash` without ending the run. 4. S20's examples are kept or deleted per S20's choice; the spec log says which. |
 | SCR-01 | pyo3 module: `python` feature (`abi3-py312`), `amalgam._native` + pure-Python `amalgam` package, maturin `pyproject.toml`, wheel with OCCT/vcpkg DLLs (delvewheel); `Document` (open/new/save/undo/redo/transaction), `params` (get/set/add/rename/delete, values with units), timeline (features list, suppress, rename, delete, move, marker), raw `apply(dict)` (externally tagged `Command` JSON), `bodies` (name, kind, visible, volume/area/bbox), `export`/`properties` via `ops`, exception hierarchy, GIL released in Rust work, Ctrl+C polling | SCR-07, DOC-05 | P1 | Done | 1. In a clean venv on Windows, `pip install <wheel>` then `python -c "import amalgam; print(amalgam.__version__)"` works with no other env vars; the same with CPython 3.12 and the newest 3.x (CI). 2. pytest suite (`tests/py/test_doc.py`, ≥ 40 tests) covers every class/method listed, including: set a parameter → recompute → body volume changes as expected; `with doc.transaction()` makes one undo entry; an invalid expression raises `CommandError` with the `ParamError` text. 3. `doc.apply({"AddParam": {...}})` round-trips: the same JSON from `Command` serde. 4. Ctrl+C during a slow recompute raises `KeyboardInterrupt` within 200 ms and the document stays usable. 5. `import amalgam` cold < 500 ms on the reference machine (measured with `-X importtime`). 6. Wheel licence check: `THIRD_PARTY.md` lists pyo3, maturin, delvewheel. |
-| SCR-09 | Selectors: `amg_script::select` (`entities`, `filter`, `order`, `children`, `to_entity_ref`) and the Python `Selection`/`Face`/`Edge`/`Vertex` handles, `StaleEntityError`; mesh face groups; `feature.resolutions` and `doc.accept_matches(feature)` (naming note §7) | SCR-01, DOC-06, BREP-02, BREP-09 | P1 | Todo | 1. On a box with a through-hole and filleted top edges: `faces().normal("+z").largest()` is the top face; `faces().kind("cylinder").radius(2.5)` has exactly the hole face; `edges().created_by(fillet)` count equals the fillet's face count; `nearest(p)` is checked against brute force on 1 000 random points. 2. A handle turned into a feature input via `to_entity_ref` survives the DOC-11 corpus edits used by SOL-05 (same entity resolved, `MatchQuality::Exact`). 3. Using a handle after an edit raises `StaleEntityError`. 4. Ordering ties are broken by index (determinism test over 2 runs and 1 vs 16 threads). 5. Selector on a 10 k-face body < 20 ms (criterion). |
+| SCR-09 | Selectors: `amg_script::select` (`entities`, `filter`, `order`, `children`, `to_entity_ref`) and the Python `Selection`/`Face`/`Edge`/`Vertex` handles, `StaleEntityError`; mesh face groups; `feature.resolutions` and `doc.accept_matches(feature)` (naming note §7) | SCR-01, DOC-06, BREP-02, BREP-09 | P1 | Review | 1. On a box with a through-hole and filleted top edges: `faces().normal("+z").largest()` is the top face; `faces().kind("cylinder").radius(2.5)` has exactly the hole face; `edges().created_by(fillet)` count equals the fillet's face count; `nearest(p)` is checked against brute force on 1 000 random points. 2. A handle turned into a feature input via `to_entity_ref` survives the DOC-11 corpus edits used by SOL-05 (same entity resolved, `MatchQuality::Exact`). 3. Using a handle after an edit raises `StaleEntityError`. 4. Ordering ties are broken by index (determinism test over 2 runs and 1 vs 16 threads). 5. Selector on a 10 k-face body < 20 ms (criterion). |
 | SCR-10 | Sketch scripting: `doc.sketches.add(plane)`, `with sketch.edit() as e:` (`point`, `line`, `circle`, `arc_3pt`, `rectangle`, `center_rectangle`, `polygon`, `constraint(kind, ...)`, `dimension(entity, expr)`, `construction`), `sketch.profiles`, `sketch.dimensions`; one `EditFeature` per `edit()` block via `SketchFeature::apply` | SCR-01, SK-19 | P1 | Todo | 1. A script draws a fully constrained 40×20 rectangle with a centred Ø8 circle dimensioned by the parameter `d`; `sketch.profiles` has 2 regions with areas 800 − 16π and 16π (1e-9 relative); changing `d` re-solves. 2. A failing edit (conflicting constraint) raises with the solver diagnosis and leaves the sketch unchanged (undo stack unchanged). 3. One `edit()` block is one undo entry. 4. 1 000-line sketch built in one block in < 200 ms (excluding solve). |
 | SCR-02 | Generated feature API: `amg_script::features` (`to_field_values`, `add_command`, `edit_command`, `raw_feature`, `attr_path`), `doc.features.add(kind, **kw)`, generated namespaces (`doc.features.solid.extrude(...)`), `feature.edit(**kw)`, `feature.values`, `add_raw(kind, dict)` for kinds without a dialog | SOL-01, SCR-09, SCR-10 | P1 | Todo | 1. A test enumerates `amg_doc::registry().kinds()`: every kind is creatable either through `add` (dialog) or `add_raw` (a serde fixture per kind), and none needs hand-written glue. 2. For every `DialogRegistration`: `add(kind)` with defaults on a fixture input gives the same `FeatureBox` JSON as `build(defaults(..))`, and `feature.edit()` with no args leaves the feature byte-identical. 3. Every `FieldKey` is a valid non-keyword Python identifier. 4. Wrong types, unknown keys, unknown choice ids and out-of-range ints raise `FieldError` naming the key and the valid values. 5. `distance=30` and `distance="30 mm"` give identical features. 6. Python rebuild of the `sol01_*` golden extrudes matches their golden volumes. |
 | SCR-11 | Python parity regression: `amg-cli run <script.py> [-- args]` (embedded interpreter, `python` feature), `tests/scripts/` rebuilding the S04 golden designs and the owner's Fusion references (SOL-29) in Python, CI `golden` job | SCR-02, SCR-05, SOL-29 | P1 | Todo | 1. Every SOL-29 Rust parity script has a Python twin; both give the same `design.json` hash and volumes within 1e-12 relative. 2. `amg-cli run` exits 1 with the traceback on stderr for a raising script and 130 on Ctrl+C. 3. The CI `golden` job runs the scripts (skipping owner data when `AMG_TESTDATA_DIR` is unset) in < 3 min. 4. The 50-feature bench part built from Python recomputes after a first-sketch edit within the < 500 ms vision budget (same as SOL-29; script overhead excluded and reported). |
@@ -423,6 +474,8 @@ All lane E. SCR-01..06 keep their original meaning; SCR-05 lost `study run` (now
 | SCR-12 | Studies from script and CLI: `doc.studies`, `study.run()` (job with progress), results summary; `amg-cli study run` | FEM-01, SCR-07, SCR-01 | P2 | Blocked (S13 not refined; the study API is not defined yet) | Refine when S13 is `Refined`: running the S13 cantilever study from Python and from the CLI gives the same max displacement as the in-app run (1e-9 relative). |
 | SCR-15 | "Copy as script": turn undo entries (`UndoEntry::commands`) of the current session into a Python script using the generated API (dialog kinds) and `apply` (other commands) | SCR-02 | P3 | Todo | Replaying the generated script on the starting design gives a byte-identical `design.json` for the SOL-29 bench part built interactively in a kittest. |
 | SCR-16 | Python-defined dialogs for add-in commands (Fusion `CommandInputs`): runtime-built schema rendered by UI-05 | SCR-04, UI-05 | P3 | Todo | Needs the S11 change in Interface changes (owned schema). An add-in dialog with an expression field, a face selection and a choice runs `on_execute` with typed values and a live preview. |
+| SCR-17 | `section_stats(body, plane)` (open question 1, split from SCR-09): `ops::section_stats` over S05 `section_mesh` for a body and a planar `select::Handle` (or a plane given by point + normal), Python `Body.section_stats(plane)`; area, perimeter, loop count per section | SCR-09 | P2 | Todo | 1. A 40 × 30 × 10 box cut by its mid plane parallel to the top face: area 1 200 mm², perimeter 140 mm, 1 loop (tolerance 1e-6 relative). 2. A handle of a non-planar face is a `Field` error. 3. A stale handle raises `StaleEntityError`. |
+| SCR-18 | Warm the selector geometry cache in the background after a recompute (split from SCR-09): when a script document recomputes, an `amg-jobs` background job fills the revision's `SelectCache` (`sub_geom_all` of the bodies scripts touched), cancelled by the next edit; selectors wait on it rather than repeat it | SCR-09 | P3 | Todo | 1. On the SCR-09 10 k-face plate, `faces().largest()` issued after the warm-up finished takes < 20 ms (criterion, cold `SelectCache` replaced by the warmed one). 2. An edit during warm-up cancels it within 50 ms; no stale cache is ever used (revision check). 3. A selector issued during warm-up returns the same result as without warm-up. |
 
 ## Testing
 - **Rust unit/integration**: `ops`, `host`, `select`, `features` and `sketch` are Python-free and
@@ -458,6 +511,8 @@ All lane E. SCR-01..06 keep their original meaning; SCR-05 lost `study run` (now
    **Resolved 2026-11-08:** `ops::measure` and `ops::properties` (SCR-07), Python
    `am.measure(a, b)` / `body.physical_properties()` (SCR-01, SCR-09), `amg-cli props` (SCR-05).
    `section_stats` wraps S05 `section_mesh` and lands with SCR-09 (it needs a plane handle).
+   **2026-12-05 (SCR-09):** `ops::measure` and `amalgam.measure(a, b)` landed; `section_stats`
+   moved to SCR-17.
 2. (from S11, 2026-10-20) SCR-03 and SCR-04 use `UiRegistry::register_dynamic` (`script.*` ids)
    and `PanelDef`. **Resolved 2026-11-08:** adopted as is. Ids are `script.<addin>.<cmd>`; the
    `&'static str` in `CmdId` is met by leaking each distinct id once (note §9). The console is a
@@ -700,7 +755,101 @@ All lane E. SCR-01..06 keep their original meaning; SCR-05 lost `study run` (now
   detection, see Wheel); the documented `maturin build` command does. No progress reporting to
   Python yet (long calls are silent but interruptible).
 
+### 2026-12-05 - SCR-09 (selectors, resolutions, Accept match, measure; lane E)
+- **Landed:** `amg_script::select` (Interfaces above): `Handle {body, kind, index, revision}`,
+  `Selection`, `Filter`, `Order`, `SelectView` over an `Evaluated` + `BrepKernel`, `SelectCache`,
+  `entities`, `filter`, `order`, `nearest`, `children`, `to_entity_ref`. `ops::resolutions`,
+  `ops::accept_matches` (naming note §7) and `ops::measure` (the S05 request, over
+  `inspect::measure`). Python: `Selection` (chainable `kind`, `normal`, `parallel`,
+  `perpendicular`, `radius`, `at`, `created_by`, `adjacent`, `faces`/`edges`/`vertices`,
+  `nearest`, `largest`, `smallest`, `sort`, `to_refs`; `len`, iteration, index and slice, `in`),
+  `Entity` > `Face`/`Edge`/`Vertex`/`FaceGroup` (geometry getters, `distance`, `adjacent`,
+  `to_ref`, `valid`), `amalgam.measure(a, b=None)`, `Body.{faces, edges, vertices, face_groups}`,
+  `Feature.{resolutions, faces, edges, vertices}`, `Document.accept_matches(feature)`.
+- **Behaviour to know:**
+  - A handle carries the document's `History::revision` (every edit, undo and redo moves it), not
+    `Evaluated::revision` (the design revision, which goes back on undo); `SelectView::new` takes
+    it. Any use at another revision is `ScriptError::StaleEntity` / Python `StaleEntityError`,
+    checked before anything is computed. `to_ref()` gives the persistent `EntityRef` (`Topo`,
+    `key` 0: the feature allocates keys) that survives edits.
+  - Geometry is the body's own (component) frame, as `sub_geom` gives it; for bodies of the root
+    component that is world space. `measure` places each body at its first placement.
+  - Classes, axes and radii come from `Shape::surface` / `curve` (cheap); area, length, centroid
+    and box from `sub_geom` (or `sub_geom_all`, rayon-parallel, when a filter needs more than 32
+    entities and more than 1/8 of the body); `nearest` and `at` prune with sub-shape boxes
+    (`Shape::bbox`, rayon in bulk, no mass properties) and compute exact distances only where a
+    box can still win. All cached per body in `SelectCache`. Python keeps one
+    cache per revision on the `Document`, so a chain pays extraction once.
+  - Orders are total: keys quantised to `round(x / 1e-6)` (naming note §4.3), ties by
+    `(body, index)`; identical on 1 and 16 rayon threads.
+  - `parallel` / `perpendicular` on edges take line edges only (CadQuery `|Z`: a circle's normal
+    is not an edge direction); on faces the plane normal or the cylinder/cone/torus axis.
+  - `created_by(feature, role)`: a face whose name starts with `Gen{feature}` or carries an
+    `Inst{feature}` event; an edge or vertex whose adjacent faces all are. The mitre edges
+    between the four blends of a filleted rectangle count 4 = the fillet's face count.
+  - Mesh bodies have only `FaceGroup` handles (non-empty groups; the default group 0 that
+    segmentation leaves empty is skipped); solids have no `FaceGroup`. A wrong kind is a
+    `Field` error.
+  - `accept_matches` re-anchors every record with one resolved entity whose quality is not
+    `Exact` or that warned, and whose `current` ref differs, keeping the key; one undoable
+    `EditFeature` labelled "Accept match". Errors and ambiguous records are left for a re-pick.
+- **Done-when evidence** (Windows 11, release bench, debug-optimized tests; machine shared with the
+  GEN-04 worker):
+  1. `tests/select.rs::solids::dw1_*`: 40 × 30 × 10 box, Ø5 through-hole, the four top outer edges
+     picked by selectors and filleted r = 2. `faces().normal(+z).largest()` is the top face
+     (area 36·26 − π·2.5²); `kind(cylinder).radius(2.5)` is exactly the hole face (5 cylinders in
+     all); `edges().created_by(fillet)` = 4 = the fillet's face count (`role "Blend"` = 4);
+     `nearest(p)` equals brute force (minimum `distance`, ties by index) on 1 000 xorshift points,
+     alternating faces and edges.
+  2. Clarification (coordinator, 2026-12-05; row text unchanged): TNP-27 (height 40 → 50, the
+     corner sphere of a three-edge fillet; refs from `edges().nearest(p)` and
+     `faces().kind(sphere)`) resolves the same entities, `Exact`. TNP-11 inserts a 3 mm fillet
+     on the same edge before the 5 mm one, so the edge is gone by design: the selector-made ref
+     gives exactly the corpus outcome (`NotFound`; `removed_by` is `None` with the S04 fillet,
+     no tombstone), never a silent wrong pick, and selector refs to the entities the edit keeps
+     (top face, front face, far vertical edge) resolve `Exact` to the same entities.
+  3. `dw3_*` (Rust: `filter`, `order`, `nearest`, `children`, `to_entity_ref`, `geometry`,
+     `distance`, `measure` after an edit) and `test_handles_go_stale_after_an_edit` (Python, also
+     after undo) raise `StaleEntity` / `StaleEntityError`.
+  4. `dw4_*`: every selector on a cube and on a 10 × 10-hole plate with many equal areas, two
+     builds each, in rayon pools of 1 and 16 threads: identical handle lists.
+  5. `benches/select.rs` (`budget/scr-select-10k`, criterion, 20 samples): a 400 × 400 × 10 mm
+     plate with 100 × 100 holes (10 006 faces, 30 000+ edges). Mean per chain, **cold** (new
+     `SelectCache`: the first selector after an edit) / **warm** (the cache of an earlier
+     selector at the same revision, as later steps of a chain and later selectors of a script):
+     `faces().normal(+z).largest()` 22.7 ms / 0.84 ms; `faces().kind(cylinder).radius(0.8)`
+     3.1 / 1.2 ms; `faces().nearest(p)` 11.0 / 1.1 ms; `faces().largest()` over all faces
+     55.6 / 2.7 ms; `edges().parallel(z)` 9.5 / 2.1 ms. Every filter cold and every selector warm
+     meets 20 ms; `nearest` prunes with sub-shape boxes (`Shape::bbox`, no mass properties: cold
+     was 105 ms through `sub_geom`). **Deviation (coordinator, 2026-12-05; row text unchanged):**
+     area/length orders cold are bound by OCCT mass properties: the plate's top and bottom faces
+     carry 10 000 inner wires each and the top face's area alone is ~20 ms, `sub_geom_all` over
+     every face ~55 ms. Follow-up: SCR-18 (warm the cache in the background after a recompute).
+- **Tests:** 36 Rust tests in amg-script with `occt` (10 in `tests/select.rs`, 3 of them
+  mesh-only and run without OCCT; unit tests in `select` and `ops::measure`); pytest
+  `tests/py/test_select.py` (7 tests) within the 51-test suite, run against `maturin develop
+  --features extension-module,occt,test-features` in a venv.
+- **Leftovers:** SCR-18 (background cache warm-up, see 5). `section_stats(body, plane)` (open question 1: S05 `section_mesh` from a plane
+  handle) is not done: new WP SCR-17. Selectors work in body space; a world-space
+  variant for bodies placed in sub-components (one handle per placement) waits for assemblies
+  in scripts. `Feature.faces(role)` takes one role tag; no string selector mini-language
+  (kept out by note §6).
+
 ## Interface changes
+Landed with SCR-09 (2026-12-05), additive:
+- **Layering (S00 / architecture; coordinator decision 2026-12-05, QUESTIONS #108, pending owner
+  confirmation):** new edge `amg-script → amg-brep` (architecture §Crates and §Layering, the
+  `amg-testkit` layering allow-list). `amg_script::select` reads surfaces, curves, topology and
+  `sub_geom` through the `BrepKernel` trait and the plain `amg_brep::geom` types; no OCCT type is
+  named in amg-script. This replaces the SCR-07 line "`amg-script` has no direct `amg-brep` edge".
+- **This spec:** `amg_script::select` (Interfaces above; `Filter::{Parallel, Perpendicular}` gained
+  `tol_rad`; new `SelectCache`, `SelectView::{with_cache, cache, check, geometry, distance, name}`,
+  `nearest`, `ANGLE_TOL`; `SelectView::new` takes the `History::revision` the handles carry);
+  `ops::{resolutions, accept_matches, measure}`; Python `Selection`, `Entity`, `Face`, `Edge`,
+  `Vertex`, `FaceGroup`, `amalgam.measure`, `Body.{faces, edges, vertices, face_groups}`,
+  `Feature.{resolutions, faces, edges, vertices}`, `Document.accept_matches`.
+- No change to `amg-doc`, `amg-brep`, `amg-features`, `amg-core` or `amg-mesh`.
+
 Landed with SCR-01 (2026-12-03), additive:
 - **S01 (amg-doc, lane E):** `History::{begin_group, end_group, cancel_group, in_group}` and
   `GroupToken` (the 2026-11-08 request below, without the journal records, which stay with SCR-03).

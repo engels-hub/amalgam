@@ -15,6 +15,11 @@ amg-features.workspace = true
 # SCR-07: formats, options and the mesh writers (layering edges: QUESTIONS #104).
 amg-io.workspace = true
 amg-mesh.workspace = true
+# SCR-09: selectors read surfaces, curves, topology and `sub_geom` through the kernel trait and
+# the plain `geom` types (no OCCT types; layering edge recorded in S18 Interface changes).
+amg-brep.workspace = true
+# Parallel bounding boxes of many sub-shapes (`select::nearest`).
+rayon.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 # SCR-01: `Command` JSON for `Document.apply` (already a workspace dependency).
@@ -42,6 +47,13 @@ amg-doc = { workspace = true, features = ["test-features"] }
 amg-testkit.workspace = true
 # SCR-07: temporary directories (already used by `amg-io` tests, THIRD_PARTY.md).
 tempfile = "3.27.0"
+# SCR-09: selector determinism on 1 vs 16 threads (already a workspace dependency).
+# SCR-09: `benches/select.rs` (already a workspace dependency).
+criterion.workspace = true
+
+[[bench]]
+name = "select"
+harness = false
 
 [lints]
 workspace = true

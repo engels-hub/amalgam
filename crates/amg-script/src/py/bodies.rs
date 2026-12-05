@@ -5,9 +5,12 @@ use pyo3::exceptions::{PyIndexError, PyKeyError};
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyString};
 
+use amg_doc::TopoKind;
+
 use super::convert::report;
 use super::doc::PyDocument;
 use super::errors::not_found;
+use super::select::{PySelection, entities_of};
 use super::timeline::PyFeature;
 use crate::ops::BodyProps;
 
@@ -133,6 +136,11 @@ impl std::hash::Hash for PyBody {
 }
 
 impl PyBody {
+    /// A handle of body `id` of `doc`.
+    pub(crate) fn new(doc: Py<PyDocument>, id: BodyId) -> PyBody {
+        PyBody { doc, id }
+    }
+
     fn props(&self, py: Python<'_>) -> PyResult<BodyProps> {
         self.doc.bind(py).borrow_mut().body_props(py, self.id)
     }
@@ -256,6 +264,27 @@ impl PyBody {
     #[getter]
     fn watertight(&self, py: Python<'_>) -> PyResult<Option<bool>> {
         Ok(self.props(py)?.watertight)
+    }
+
+    /// Every face of a solid body, in index order: a `Selection` to narrow with
+    /// `.normal("+z")`, `.kind("cylinder")`, `.largest()`, ...
+    fn faces(&self, py: Python<'_>) -> PyResult<PySelection> {
+        entities_of(py, &self.doc, self.id, TopoKind::Face)
+    }
+
+    /// Every edge of a solid body, in index order.
+    fn edges(&self, py: Python<'_>) -> PyResult<PySelection> {
+        entities_of(py, &self.doc, self.id, TopoKind::Edge)
+    }
+
+    /// Every vertex of a solid body, in index order.
+    fn vertices(&self, py: Python<'_>) -> PyResult<PySelection> {
+        entities_of(py, &self.doc, self.id, TopoKind::Vertex)
+    }
+
+    /// Every face group of a mesh body, in id order.
+    fn face_groups(&self, py: Python<'_>) -> PyResult<PySelection> {
+        entities_of(py, &self.doc, self.id, TopoKind::FaceGroup)
     }
 
     /// Every property as one dict (the row of `Document.properties()`).
