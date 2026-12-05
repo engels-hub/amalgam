@@ -531,7 +531,9 @@ fn dw2_add_with_defaults_equals_build_of_defaults_and_edit_changes_nothing() {
     );
     assert_eq!(n, dialog::registrations().count());
     assert!(n >= 40, "every dialog kind of the build: {n}");
-    println!("{n} dialog kinds: add(defaults) == build(defaults), edit() and edit(**values) no-ops");
+    println!(
+        "{n} dialog kinds: add(defaults) == build(defaults), edit() and edit(**values) no-ops"
+    );
 }
 
 #[test]
@@ -695,7 +697,10 @@ fn dw3_every_field_key_is_a_non_keyword_python_identifier() {
         }
     }
     assert!(n > 100, "{n} keys checked");
-    println!("{n} field keys checked, {} keyword keys", keyword_keys.len());
+    println!(
+        "{n} field keys checked, {} keyword keys",
+        keyword_keys.len()
+    );
 }
 
 // ---- Done-when 4: FieldError names the key and the valid values ------------------------------
