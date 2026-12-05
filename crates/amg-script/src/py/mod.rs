@@ -69,6 +69,33 @@ pub fn init_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
+/// The source of the pure-Python package `amalgam` (`python/amalgam/__init__.py`), for an
+/// embedding interpreter that has no wheel installed ([`install_embedded`]).
+pub const PACKAGE_INIT: &str = include_str!("../../python/amalgam/__init__.py");
+
+/// Makes `import amalgam` work in an embedded interpreter without the wheel (S18 SCR-11,
+/// `amg-cli run`): creates `amalgam._native` ([`init_module`]) and the package `amalgam` from
+/// [`PACKAGE_INIT`], and puts both in `sys.modules`, ahead of any installed wheel. Returns the
+/// `amalgam` package.
+///
+/// # Errors
+/// What [`init_module`] or the package's own import raises.
+pub fn install_embedded(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    let modules = py.import("sys")?.getattr("modules")?;
+    let native = PyModule::new(py, "amalgam._native")?;
+    init_module(&native)?;
+    modules.set_item("amalgam._native", &native)?;
+    let code = std::ffi::CString::new(PACKAGE_INIT)
+        .map_err(|e| errors::AmalgamError::new_err(format!("amalgam/__init__.py: {e}")))?;
+    // Executes the package with itself in `sys.modules`, so its `from amalgam._native import`
+    // finds the module above.
+    let package = PyModule::from_code(py, &code, c"amalgam/__init__.py", c"amalgam")?;
+    package.setattr("__path__", pyo3::types::PyList::empty(py))?;
+    package.setattr("_native", &native)?;
+    modules.set_item("amalgam", &package)?;
+    Ok(package)
+}
+
 /// The registered feature kinds (`"solid.box"`, `"mesh.shell"`, ...), sorted: what
 /// `{"AddFeature": {"feature": {"kind": ...}}}` accepts.
 #[pyfunction]

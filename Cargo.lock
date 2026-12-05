@@ -243,17 +243,22 @@ dependencies = [
  "amg-jobs",
  "amg-mesh",
  "amg-script",
+ "amg-sketch",
  "amg-testkit",
  "assert_cmd",
+ "blake3",
  "clap",
  "ctrlc",
  "predicates",
+ "pyo3",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "toml",
  "tracing",
  "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]

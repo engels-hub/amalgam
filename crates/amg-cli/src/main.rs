@@ -9,6 +9,7 @@ use clap::{Parser, Subcommand};
 
 mod commands;
 mod kernel;
+mod run;
 mod runner;
 
 /// Crate version plus the git commit it was built from.
@@ -32,6 +33,8 @@ enum Command {
         #[command(subcommand)]
         command: kernel::KernelCommand,
     },
+    /// Run a Python script with the `amalgam` module (needs the `python` build feature).
+    Run(run::RunArgs),
 }
 
 fn main() -> std::process::ExitCode {
@@ -47,8 +50,9 @@ fn main() -> std::process::ExitCode {
         return kernel::worker(command);
     }
     // Before anything slow, so that an early Ctrl+C also ends with exit code 130. `info` keeps
-    // the default behaviour.
-    let cancel = (!matches!(cli.command, Command::Info)).then(commands::cancel_on_ctrl_c);
+    // the default behaviour; in `run`, Python's own handlers raise KeyboardInterrupt.
+    let cancel =
+        (!matches!(cli.command, Command::Info | Command::Run(_))).then(commands::cancel_on_ctrl_c);
     let diag = init_diagnostics();
     let _native = capture_native_crashes();
     match cli.command {
@@ -58,6 +62,7 @@ fn main() -> std::process::ExitCode {
         }
         Command::Kernel { command } => kernel::run(command, &cancel.unwrap_or_default(), diag),
         Command::Doc(command) => commands::run(command, &cancel.unwrap_or_default(), diag),
+        Command::Run(args) => run::run(args),
     }
 }
 

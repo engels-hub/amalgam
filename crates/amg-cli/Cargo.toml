@@ -30,6 +30,8 @@ serde.workspace = true
 serde_json.workspace = true
 # SCR-05: Ctrl+C and Ctrl+Break as a cancel flag (ADR-012, THIRD_PARTY.md).
 ctrlc = "3.5.3"
+# SCR-11: the embedded CPython of `amg-cli run` (feature `python`; already a workspace dependency).
+pyo3 = { workspace = true, optional = true }
 
 [dev-dependencies]
 # SCR-05: end-to-end tests of the commands (ADR-012, THIRD_PARTY.md).
@@ -40,6 +42,12 @@ amg-doc = { workspace = true, features = ["test-features"] }
 amg-mesh.workspace = true
 amg-testkit.workspace = true
 tempfile = "3.27.0"
+# SCR-11: the SOL-29 parity scripts (`amg-features/tests/solid_*`) built in `tests/scripts.rs`,
+# `design.json` read out of saved `.amg` files and hashed (all already workspace dependencies).
+amg-sketch.workspace = true
+blake3.workspace = true
+toml.workspace = true
+zip.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 # SCR-05: `GenerateConsoleCtrlEvent` for the Ctrl+Break test (already in the tree).
@@ -49,8 +57,12 @@ windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
 # Tracy profiler layer (forwards to amg-jobs).
 tracy = ["amg-jobs/tracy"]
 # Link OCCT for the `kernel` commands (S20): without it `kernel replay` and `kernel promote`
-# refuse to run and every `kernel harness` case is a setup error.
-occt = ["amg-brep/occt"]
+# refuse to run and every `kernel harness` case is a setup error. Also solid bodies in the
+# document commands and in `run` scripts (amg-script `occt`, as in the app).
+occt = ["amg-brep/occt", "amg-script/occt"]
+# SCR-11: `amg-cli run <script.py>` with CPython embedded (pyo3, abi3-py312). The binary then
+# links python3.dll: a CPython >= 3.12 must be on the DLL search path (PATH) to start it.
+python = ["dep:pyo3", "amg-script/python"]
 
 # SCR-08: the S20 KH-02 example `kernel-harness` of `amg-brep`, built with this crate so that
 # `tests/kernel.rs` can compare the report of `kernel harness` with the example's.
