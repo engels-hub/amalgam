@@ -482,7 +482,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 
 | ID | Title | Deps | Pri | Status | Done when |
 |---|---|---|---|---|---|
-| FRM-01 | Control cage + uniform refinement: `SubdCage` (n-gon half-edge, stable ids, sharpness/freeze tags, validation, `AMGS` encoding, blake3 hash, `CageBuilder`), `SubdOptions`, Catmull–Clark refinement with OpenSubdiv rules (smooth/crease/corner/dart, semi-sharp Uniform and Chaikin, both boundary modes, both triangle rules), limit masks, `refine`, `limit_of_vertices`; `osd-oracle` fixture tool + committed fixtures | MESH-01 | P2 | Todo | 1. On the fixture set (note §2: every rule, sharpness 0.5/1.5/2.5, Chaikin on/off, both boundary modes, both triangle rules, valence 3/5/6/8, pentagons), refined points at levels 1–3 and limit points match the committed OpenSubdiv fixtures within 1e-12 × bbox diagonal. 2. `AMGS` round trip is bit-exact and the hash is equal across runs and 1/4/16 threads; a corrupted byte fails decode with `Encoding`. 3. `from_polygons` rejects non-manifold and inconsistently oriented input with the offending element (proptest, 512 cases). 4. Ids are never reused across 1 000 random edits (proptest). 5. `refine` of C2 at level 3 < 20 ms. |
+| FRM-01 | Control cage + uniform refinement: `SubdCage` (n-gon half-edge, stable ids, sharpness/freeze tags, validation, `AMGS` encoding, blake3 hash, `CageBuilder`), `SubdOptions`, Catmull–Clark refinement with OpenSubdiv rules (smooth/crease/corner/dart, semi-sharp Uniform and Chaikin, both boundary modes, both triangle rules), limit masks, `refine`, `limit_of_vertices`; `osd-oracle` fixture tool + committed fixtures | MESH-01 | P2 | Review | 1. On the fixture set (note §2: every rule, sharpness 0.5/1.5/2.5, Chaikin on/off, both boundary modes, both triangle rules, valence 3/5/6/8, pentagons), refined points at levels 1–3 and limit points match the committed OpenSubdiv fixtures within 1e-12 × bbox diagonal. 2. `AMGS` round trip is bit-exact and the hash is equal across runs and 1/4/16 threads; a corrupted byte fails decode with `Encoding`. 3. `from_polygons` rejects non-manifold and inconsistently oriented input with the offending element (proptest, 512 cases). 4. Ids are never reused across 1 000 random edits (proptest). 5. `refine` of C2 at level 3 < 20 ms. |
 | FRM-15 | Exact evaluation and stencils: `PatchTable` (feature-adaptive, bicubic B-spline regular patches incl. boundary/crease phantom rules, Gregory end caps, `eval` with 2nd derivatives, `closest_point`, `ray_cast`), `StencilTable` (`apply`, `apply_partial`) | FRM-01 | P2 | Todo | 1. `PatchTable::eval` at the refined vertex parameters equals `refine` limit points within 1e-9 × diagonal (levels 1–4, fixture set); on regular faces it equals the analytic bicubic B-spline within 1e-12. 2. Near extraordinary vertices (valence 3, 5, 8), eval differs from Stam's exact evaluation (test-only implementation) by ≤ 1e-6 × diagonal at isolation level 6. 3. `closest_point` of 10 k random points within 5 mm of C2 agrees with dense-sampling brute force within 1e-6 mm. 4. `StencilTable::apply` equals `refine` within 1e-12 × diagonal; `apply_partial` after moving 10 vertices equals a full `apply`. 5. `apply` on C2 at level 3 < 2 ms (8 cores); stencil build < 100 ms. |
 | FRM-16 | Form bodies in the timeline: swap `amg-doc` `SubdMesh` stub, body codec arm (`AMGS`), `SubdMesh` caches, `to_mesh`/`to_mesh_tol`, `amg-features::form` base (`input_form`, errors), `FormFeature` (`form.create`), `FormConvertFeature` with `ConvertTarget::Mesh`, `mesh_for_export` cache | FRM-15, DOC-05, MESH-16 | P2 | Todo | 1. A `form.create` with C1 is undoable (undo/redo restores the exact cage hash), round-trips through `design.json` bit-exactly and survives `.amg` save/load with an equal cage hash. 2. Ten successive cage edits give ten undo steps, each restoring the previous hash. 3. `form.convert` (Mesh, chord 0.01 mm) on closed C1 gives a closed, oriented, manifold mesh (MESH-02 report clean) whose max distance to the limit surface (FRM-15 `closest_point` on 10 k samples) is ≤ 0.01 mm. 4. A second `mesh_for_export` call with the same inputs returns the same `Arc` in < 1 ms. 5. `cargo nextest run -p amg-doc` still passes. |
 | FRM-17 | Form environment shell in `amg-ui::form`: Create Form (creates the node, enters `form.edit`), FORM contextual tab and groups, Finish Form (commit, exit, add/update `form.convert` per `FinishOutput`), re-enter via timeline edit (`EditAction::StartTool`), display modes box/control frame/smooth, control-frame overlays, `FormTessellator` | FRM-16, UI-02, UI-05, UI-20, RND-07 | P2 | Todo | 1. Kittest: Create Form shows the FORM tab and hides it after Finish; Esc cancels and leaves no node. 2. Finish with `FinishOutput::Brep` adds exactly one `form.convert` after the form node; re-entering and finishing again does not add a second. 3. Ctrl+1/2/3 switch display modes (snapshot test on WARP for each). 4. A C2 body displays at Normal quality without a UI frame > 16 ms (tessellation on a job, latest-wins). 5. Display sub-ids map back to the right root `FaceId` (PickMap round trip for every face of C1). |
@@ -618,5 +618,56 @@ Reference cages (built in `amg-subd` tests): **C1** 6×6×6 box form with 8 crea
 - The owner has no `.tsm` files, so FRM-10 drops the `.tsm` reader and its stretch Done-when 4.
   FRM-10 reads OBJ control cages only. Note §11 keeps the `.tsm` research for a later WP.
 
+### 2026-12-05 - FRM-01 implemented (lane C, branch `engels-hub/frm-01`)
+- **Landed in `amg-subd`:** `SubdCage` (n-gon half-edge arenas with tombstones, ids never
+  reused, sharpness/freeze tags, validation, symmetry slot), `CageBuilder`, `SubdOptions`,
+  `SubdError` (+ `Diagnostic`), `AMGS` v1 encoding with a blake3 checksum and
+  `content_hash`, Catmull–Clark refinement with OpenSubdiv 3.6 rules (`eval::level`: dense CSR
+  levels built parent → child without hashing; smooth/crease/corner/dart, semi-sharp Uniform
+  and Chaikin with OSD's f32 sharpness arithmetic and fan order, both boundary modes, both
+  triangle rules, fractional parent/child rule blending), limit position and tangent masks
+  (incl. the Biermann irregular-crease tangent), `refine`, `refine_points`,
+  `limit_of_vertices`. Crate docs say lane C.
+- **Oracle:** `tools/osd-fixtures/osd_oracle.cpp` (C++ against OpenSubdiv v3.6.0 CPU
+  sources, built by hand outside the repo, no FFI) + `osd-fixtures` binary (feature
+  `osd-oracle`) generate 29 fixtures in `testdata/subd/osd/` (4.4 MB JSON). Measured: refined
+  points (levels 1–3) within 1.5e-15 mm, limit points (levels 0–3) within 2.0e-15 mm, level-0
+  limit tangents bit-equal, faces equal as cyclic lists, normals at level 1 within 1e-9 rad;
+  tolerance is 1e-12 × diagonal. A second test checks the fixtures discriminate the options
+  (switching crease method, boundary mode or triangle rule misses by > 1e-6 × diagonal).
+- **Measured** (`cargo bench -p amg-subd --bench refine`, release, shared 2026 dev machine):
+  `refine` C2 level 3 **16.9 ms** (target < 20 ms), C2 level 2 4.2 ms, level 1 0.89 ms,
+  C1 level 3 1.9 ms, `limit_of_vertices` C2 0.28 ms. Per-element rayon loops (fixed chunking,
+  no reductions), so results are identical on any thread count.
+- **Reference cages** (`crates/amg-subd/tests/common/mod.rs`, also used by the bench): C1 = 6×6×6
+  box (216 faces, 8 infinitely sharp edges); C2 = 18×18-per-side quadball with two 7-segment
+  limbs extruded from single faces, 2 000 faces, 24 extraordinary vertices, two semi-sharp base
+  loops (1.5 and 2.5), fixed-seed noise.
+- **Deviations / clarifications:**
+  - `refine(cage, 0)` of a cage with non-quad faces returns level 1 (`LimitMesh::level` says
+    so): a quad list cannot hold n-gons.
+  - `LimitSample::du/dv` are OpenSubdiv's `Limit` first-derivative tangents (unnormalised,
+    oriented by the vertex fan: `du` along the first fan edge); `face` is the first face of the
+    fan, `uv` the vertex's corner in it for quads and `[0, 0]` otherwise. FRM-15 will give
+    patch-parametric derivatives.
+  - `pub use mesh::SubdMesh` is not there yet (FRM-16, with the `amg-doc` stub swap);
+    `SubdCage::transformed` is FRM-03 (needs `edit::SoftFalloff`).
+  - Topology editing is a crate-private draft (`cage::Draft`: add/remove faces and vertices,
+    reassemble) used by the decoder and the id-reuse proptest; FRM-02 makes its public form.
+- **Additive public API** beyond the Interfaces block (listed under Interface changes):
+  `SubdCage::{id_counters, contains_vertex, contains_edge, contains_face, face_edges,
+  find_edge, vertex_faces, edge_halfedges, halfedge_origin, halfedge_face, halfedge_next,
+  halfedge_prev, halfedge_twin}`, `CageBuilder::corner`, `eval::MAX_LEVEL`,
+  `symmetry::{Symmetry, SymmetryKind}` with `Symmetry::orbits`.
+- **Leftovers:** none blocking. FRM-15 should reuse `eval::level::Level` (crate-private) for
+  feature-adaptive refinement; the bench runs at ~85 % of the budget on this machine, so a
+  serial topology split is the next thing to parallelise if the reference machine is slower.
+
 ## Interface changes
-None yet (the spec has not reached `Ready`).
+- 2026-12-05 (FRM-01, additive, `amg-subd` only): `SubdCage::{id_counters, contains_vertex,
+  contains_edge, contains_face, face_edges, find_edge, vertex_faces}` and the half-edge
+  accessors `edge_halfedges`, `halfedge_{origin, face, next, prev, twin}`;
+  `CageBuilder::corner(v, s)`; `eval::MAX_LEVEL = 6`; `symmetry::{Symmetry, SymmetryKind}`
+  (`Mirror(Plane)`, `Circular { axis: Ray3, segments }`, `Symmetry::orbits`). `amg-subd` now
+  depends on `rayon`, `serde`, `smallvec`, `blake3` (workspace versions; `THIRD_PARTY.md`
+  rows updated, OpenSubdiv row added as test oracle only). No other crate changed.

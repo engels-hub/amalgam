@@ -12,6 +12,37 @@ amg-core.workspace = true
 amg-jobs.workspace = true
 amg-brep.workspace = true
 amg-mesh.workspace = true
+# AMGS checksum and `content_hash` (FRM-01); already a workspace dependency.
+blake3.workspace = true
+# Parallel refinement loops (per-element, so results do not depend on the thread count).
+rayon.workspace = true
+serde.workspace = true
+# Face vertex lists and vertex fans; same pinned version as amg-sketch/amg-brep/amg-nurbs.
+smallvec = { version = "1.16.3", features = ["serde"] }
+thiserror.workspace = true
+# Fixture writer of the `osd-fixtures` tool only (feature `osd-oracle`).
+serde_json = { workspace = true, features = ["float_roundtrip"], optional = true }
+
+[features]
+# OpenSubdiv oracle (S09 FRM-01, docs/notes/subd-modeling.md §2): builds the `osd-fixtures`
+# tool that drives the external C++ oracle in `tools/osd-fixtures/` and rewrites the committed
+# fixtures under `testdata/subd/osd/`. Off by default; CI never builds it or OpenSubdiv.
+osd-oracle = ["dep:serde_json"]
+
+[dev-dependencies]
+amg-testkit.workspace = true
+criterion.workspace = true
+proptest.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+
+[[bin]]
+name = "osd-fixtures"
+path = "tools/osd_fixtures.rs"
+required-features = ["osd-oracle"]
+
+[[bench]]
+name = "refine"
+harness = false
 
 [lints]
 workspace = true

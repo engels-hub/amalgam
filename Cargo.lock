@@ -594,6 +594,15 @@ dependencies = [
  "amg-core",
  "amg-jobs",
  "amg-mesh",
+ "amg-testkit",
+ "blake3",
+ "criterion 0.8.2",
+ "proptest",
+ "rayon",
+ "serde",
+ "serde_json",
+ "smallvec 1.16.3",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
