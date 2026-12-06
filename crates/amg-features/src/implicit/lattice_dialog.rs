@@ -2,9 +2,11 @@
 //! nTop style:
 //!
 //! - **Body**: the solid, mesh or implicit body to fill (the preselection fills it).
-//! - **Cell**: the family (surface = TPMS, or struts) as an icon row, then the cell gallery of
-//!   that family with pictograms generated from the cell geometry ([`super::cell_pictogram`]),
-//!   and for surfaces the mode (sheet, network, inverse network) with its own pictograms.
+//! - **Cell**: the family (surface = TPMS, struts, or Voronoi foam) as an icon row, then the
+//!   cell gallery of that family with pictograms generated from the cell geometry
+//!   ([`super::cell_pictogram`]), for surfaces the mode (sheet, network, inverse network) with its
+//!   own pictograms, and for a foam (IMP-14) its **Seed** (the foam has one cell size, the mean
+//!   strut length, and neither a mapping nor a rotation, so those fields hide).
 //! - **Cell size** (one value, or one per axis) and the **Orientation** of the lattice frame
 //!   (the rotation fields show with **Rotate lattice**, on when the feature is rotated).
 //! - **Mapping** (IMP-09): a box grid, or cells bent around the lattice Z axis (cylindrical:
@@ -28,6 +30,7 @@ use amg_core::{Aabb3, Dimension, Point3, Transform, Vec3};
 use amg_doc::{
     BodyGeom, ComponentId, Design, EntityRef, Evaluated, Expr, Feature, FeatureBox, FeatureError,
 };
+use amg_implicit::lattice::stochastic::seed_spacing;
 use amg_implicit::{StrutCell, TpmsKind, TpmsMode};
 
 use super::DEFAULT_MIN_FEATURE;
@@ -44,7 +47,8 @@ use super::modeling_dialog::{
     read_faces, read_flag, read_graded, read_output,
 };
 use super::pictogram::{
-    cell_pictogram, mode_pictogram, strut_family_pictogram, surface_family_pictogram,
+    cell_pictogram, foam_family_pictogram, mode_pictogram, strut_family_pictogram,
+    surface_family_pictogram,
 };
 use crate::dialog::{
     ChoiceOption, ChoiceStyle, CommandMeta, Condition, DialogGuides, DialogInit,
@@ -59,6 +63,9 @@ const FAMILY: &str = "family";
 const TPMS_CELL: &str = "tpms_cell";
 const TPMS_MODE: &str = "tpms_mode";
 const STRUT_CELL: &str = "strut_cell";
+/// IMP-14: the seed of a Voronoi foam.
+const SEED: &str = "seed";
+const DEFAULT_SEED: u32 = 1;
 const CELL_SIZE: &str = "cell_size";
 const PER_AXIS: &str = "per_axis";
 const CELL_Y: &str = "cell_y";
@@ -91,7 +98,11 @@ const DEFAULT_CELLS_AROUND: &str = "24";
 const DEFAULT_INNER_RADIUS: &str = "0 mm";
 const DEFAULT_PATH_RADIUS: &str = "10 mm";
 
-const FAMILIES: [(&str, &str); 2] = [("surface", "Surface (TPMS)"), ("strut", "Struts")];
+const FAMILIES: [(&str, &str); 3] = [
+    ("surface", "Surface (TPMS)"),
+    ("strut", "Struts"),
+    ("foam", "Voronoi foam"),
+];
 const TPMS_CELLS: [(&str, &str, TpmsKind); 5] = [
     ("gyroid", "Gyroid", TpmsKind::Gyroid),
     ("schwarz_p", "Schwarz P", TpmsKind::SchwarzP),
@@ -183,6 +194,15 @@ fn is(k: &'static str, id: &'static str) -> Condition {
     Condition::Is(FieldKey(k), FieldValue::Choice(id))
 }
 
+fn not(c: Condition) -> Condition {
+    Condition::Not(Box::new(c))
+}
+
+/// Not a Voronoi foam (it has one cell size, no mapping and no rotation).
+fn not_foam() -> Condition {
+    not(is(FAMILY, "foam"))
+}
+
 fn schema() -> &'static DialogSchema {
     static S: OnceLock<DialogSchema> = OnceLock::new();
     S.get_or_init(|| {
@@ -196,11 +216,13 @@ fn schema() -> &'static DialogSchema {
             vec![
                 ("surface", FAMILIES[0].1, leak(surface_family_pictogram())),
                 ("strut", FAMILIES[1].1, leak(strut_family_pictogram())),
+                ("foam", FAMILIES[2].1, leak(foam_family_pictogram())),
             ],
         );
         family.tooltip = Some(
             "Surface: triply periodic minimal surfaces (smooth, self-supporting walls). \
-             Struts: beam cells."
+             Struts: beam cells. Voronoi foam: a random open-cell foam (struts along the \
+             edges of Voronoi cells), like bone or metal foam."
                 .into(),
         );
         let mut tpms = icon_row(
@@ -241,18 +263,40 @@ fn schema() -> &'static DialogSchema {
                 .collect(),
         );
         strut.visible_if = Some(is(FAMILY, "strut"));
+        let mut seed = FieldSpec::new(
+            SEED,
+            "Seed",
+            FieldKind::Int {
+                min: 0,
+                max: i64::from(u32::MAX),
+            },
+        );
+        seed.visible_if = Some(is(FAMILY, "foam"));
+        seed.tooltip = Some(
+            "Random seed of the foam: the same seed always gives the same foam; another seed \
+             gives another arrangement of the same density."
+                .into(),
+        );
         let mut size = expr(CELL_SIZE, "Cell size", "8 mm", DragRange::positive());
-        size.tooltip = Some("Edge of one lattice cell (the X size with per-axis sizes on).".into());
+        size.tooltip = Some(
+            "Edge of one lattice cell (the X size with per-axis sizes on). For a Voronoi foam: \
+             the mean strut length (the foam cells are about 2.3 times as wide)."
+                .into(),
+        );
         let mut per_axis = FieldSpec::new(PER_AXIS, "Size per axis", FieldKind::Bool);
         per_axis.tooltip = Some("Different cell sizes along the lattice X, Y and Z.".into());
-        let per = Condition::Is(FieldKey(PER_AXIS), FieldValue::Bool(true));
+        per_axis.visible_if = Some(not_foam());
+        let per = Condition::All(vec![
+            not_foam(),
+            Condition::Is(FieldKey(PER_AXIS), FieldValue::Bool(true)),
+        ]);
         let mut cy = expr(CELL_Y, "Cell size Y", "8 mm", DragRange::positive());
         cy.visible_if = Some(per.clone());
         let mut cz = expr(CELL_Z, "Cell size Z", "8 mm", DragRange::positive());
         cz.visible_if = Some(per);
-        let mut fields = vec![body, family, tpms, mode, strut, size, per_axis, cy, cz];
+        let mut fields = vec![body, family, tpms, mode, strut, seed, size, per_axis, cy, cz];
         fields.extend(mapping_fields());
-        let not_path = Condition::Not(Box::new(is(MAPPING, "path")));
+        let not_path = Condition::All(vec![not(is(MAPPING, "path")), not_foam()]);
         let mut rotate = FieldSpec::new(ROTATE, "Rotate lattice", FieldKind::Bool);
         rotate.tooltip = Some(
             "Turn the lattice frame (and a cylindrical or spherical mapping) about world X, Y              and Z."
@@ -372,6 +416,7 @@ fn schema() -> &'static DialogSchema {
 /// The mapping fields (IMP-09): the choice, then the fields of the chosen mapping.
 fn mapping_fields() -> Vec<FieldSpec> {
     let mut mapping = choice(MAPPING, "Mapping", &MAPPINGS);
+    mapping.visible_if = Some(not_foam());
     mapping.tooltip = Some(
         "How the cells are laid out. Box grid: straight rows in the lattice frame. \
          Cylindrical: around the lattice Z axis through the body's centre (cell size X \
@@ -379,7 +424,10 @@ fn mapping_fields() -> Vec<FieldSpec> {
          following path curves (X and Y across, Z along the path)."
             .into(),
     );
-    let round = Condition::Any(vec![is(MAPPING, "cylindrical"), is(MAPPING, "spherical")]);
+    let round = Condition::All(vec![
+        not_foam(),
+        Condition::Any(vec![is(MAPPING, "cylindrical"), is(MAPPING, "spherical")]),
+    ]);
     let mut around = FieldSpec::new(
         CELLS_AROUND,
         "Cells around",
@@ -407,7 +455,7 @@ fn mapping_fields() -> Vec<FieldSpec> {
          a cell around is half a radial cell)."
             .into(),
     );
-    let along = is(MAPPING, "path");
+    let along = Condition::All(vec![not_foam(), is(MAPPING, "path")]);
     let mut path = FieldSpec::new(
         PATH,
         "Path curves",
@@ -522,6 +570,7 @@ fn cell_choices(c: &LatticeCellParam) -> (&'static str, &'static str, &'static s
                 .map_or("octet", |(id, _, _)| *id),
         ),
         LatticeCellParam::Custom(_) => ("strut", "gyroid", "sheet", CUSTOM),
+        LatticeCellParam::Stochastic { .. } => ("foam", "gyroid", "sheet", "octet"),
     }
 }
 
@@ -547,7 +596,14 @@ fn values(f: &LatticeFeature, design: &Design) -> FieldValues {
         .with(FAMILY, FieldValue::Choice(family))
         .with(TPMS_CELL, FieldValue::Choice(tc))
         .with(TPMS_MODE, FieldValue::Choice(tm))
-        .with(STRUT_CELL, FieldValue::Choice(sc));
+        .with(STRUT_CELL, FieldValue::Choice(sc))
+        .with(
+            SEED,
+            FieldValue::Int(i64::from(match f.cell {
+                LatticeCellParam::Stochastic { seed } => seed,
+                _ => DEFAULT_SEED,
+            })),
+        );
     v = match &f.cell_size {
         CellSizeParam::Uniform(e) => v
             .with(CELL_SIZE, FieldValue::from_expr(e, design))
@@ -677,6 +733,24 @@ fn read_cell(
                 None
             }
         }
+        "foam" => match v.get(SEED) {
+            None => Some(LatticeCellParam::Stochastic { seed: DEFAULT_SEED }),
+            Some(FieldValue::Int(i)) => match u32::try_from(*i) {
+                Ok(seed) => Some(LatticeCellParam::Stochastic { seed }),
+                Err(_) => {
+                    errs.0.push((
+                        FieldKey(SEED),
+                        format!("the seed must be between 0 and {}", u32::MAX),
+                    ));
+                    None
+                }
+            },
+            Some(_) => {
+                errs.0
+                    .push((FieldKey(SEED), "expected a whole number".into()));
+                None
+            }
+        },
         other => {
             errs.0
                 .push((FieldKey(FAMILY), format!("unknown option `{other}`")));
@@ -690,8 +764,10 @@ fn build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox, Field
     let mut errs = FieldErrors::default();
     let body = read_body(v, BODY, &mut errs);
     let cell = read_cell(v, old, &mut errs);
+    // A foam has one cell size, no mapping and no rotation (their fields are hidden).
+    let foam = cell.as_ref().is_some_and(LatticeCellParam::is_stochastic);
     let x = read_expr(v, CELL_SIZE, &mut errs);
-    let cell_size = if read_flag(v, PER_AXIS, &mut errs) {
+    let cell_size = if read_flag(v, PER_AXIS, &mut errs) && !foam {
         CellSizeParam::PerAxis([
             x,
             read_expr(v, CELL_Y, &mut errs),
@@ -701,7 +777,7 @@ fn build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox, Field
         CellSizeParam::Uniform(x)
     };
     // Not rotated: no rotation (hidden fields edited earlier don't apply).
-    let rotation = if read_flag(v, ROTATE, &mut errs) {
+    let rotation = if read_flag(v, ROTATE, &mut errs) && !foam {
         ROT.map(|k| read_expr(v, k, &mut errs))
     } else {
         ROT.map(|_| Expr::Inline(amg_doc::ExprSrc("0 deg".into())))
@@ -734,7 +810,7 @@ fn build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox, Field
         }
     };
     let output = read_output(v, &mut errs);
-    let conformal = read_mapping(v, &mut errs);
+    let conformal = read_mapping(v, &mut errs).filter(|_| !foam);
     match (cell, thickness) {
         (Some(cell), Some(thickness)) if errs.is_empty() => Ok(FeatureBox::new(LatticeFeature {
             body,
@@ -837,8 +913,15 @@ fn guides(
         .and_then(|id| eval.body(id))
         .and_then(|b| body_bounds(&b.geom))
     {
-        let frame = Transform::from_rotation_translation(lattice_rotation(v.rotation), b.center());
-        let half = v.cell * 0.5;
+        // A foam: one foam cell (the seed spacing) and no rotation (IMP-14).
+        let foam = f.cell.is_stochastic();
+        let rotation = if foam { [0.0; 3] } else { v.rotation };
+        let frame = Transform::from_rotation_translation(lattice_rotation(rotation), b.center());
+        let half = if foam {
+            Vec3::splat(0.5 * seed_spacing(v.cell.x))
+        } else {
+            v.cell * 0.5
+        };
         let corner = |i: u32| {
             let s = Vec3::new(
                 if i & 1 == 0 { -1.0 } else { 1.0 },
@@ -856,6 +939,15 @@ fn guides(
         }
         g.points.push(b.center());
         match &conformal {
+            None if foam => {
+                let s = b.size();
+                let w = seed_spacing(v.cell.x);
+                g.notes.push(format!(
+                    "Voronoi foam: mean strut {:.2} mm, cells about {w:.2} mm wide, about {:.0}                      cells in the body's box",
+                    v.cell.x,
+                    (s.x * s.y * s.z / (w * w * w)).max(1.0)
+                ));
+            }
             None => {
                 let s = b.size();
                 let n = [s.x / v.cell.x, s.y / v.cell.y, s.z / v.cell.z];
@@ -997,6 +1089,15 @@ mod tests {
                 "1 mm",
             )
             .with_conformal(ConformalParam::path(vec![EntityRef::Body(b(6))], "8 mm")),
+            LatticeFeature::new(
+                b(7),
+                LatticeCellParam::Stochastic {
+                    seed: 4_000_000_000,
+                },
+                "3 mm",
+                "0.6 mm",
+            )
+            .with_skin("1 mm", Vec::new()),
         ];
         for f in features {
             let v = values(&f, &design);
@@ -1047,6 +1148,47 @@ mod tests {
             );
         }
         assert_eq!(cell_option_ids().len(), 11);
+    }
+
+    #[test]
+    fn a_foam_drops_hidden_mapping_rotation_and_per_axis_values() {
+        let design = Design::new("lattice");
+        let foam = LatticeFeature::new(
+            b(1),
+            LatticeCellParam::Stochastic { seed: 9 },
+            "4 mm",
+            "0.8 mm",
+        );
+        let v = values(&foam, &design);
+        assert_eq!(v.get(FAMILY), Some(&FieldValue::Choice("foam")));
+        assert_eq!(v.get(SEED), Some(&FieldValue::Int(9)));
+        // Values left in the hidden fields don't apply to a foam.
+        let edited = v
+            .clone()
+            .with(MAPPING, FieldValue::Choice("cylindrical"))
+            .with(PER_AXIS, FieldValue::Bool(true))
+            .with(CELL_Y, FieldValue::expr("9 mm"))
+            .with(ROTATE, FieldValue::Bool(true))
+            .with(ROT[0], FieldValue::expr("30 deg"));
+        let back = build(&edited, None).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(back.downcast_ref::<LatticeFeature>(), Some(&foam));
+        // Another family keeps them.
+        let struts = edited.with(FAMILY, FieldValue::Choice("strut"));
+        let back = build(&struts, None).unwrap_or_else(|e| panic!("{e:?}"));
+        let back = back.downcast_ref::<LatticeFeature>().cloned();
+        let back = back.unwrap_or_else(|| panic!("a lattice"));
+        assert!(back.conformal.is_some());
+        assert!(matches!(back.cell_size, CellSizeParam::PerAxis(_)));
+        // A seed out of range is refused on its field.
+        let bad = v.with(SEED, FieldValue::Int(-1));
+        let e = build(&bad, None).err().unwrap_or_default();
+        assert!(e.0.iter().any(|(k, _)| *k == FieldKey(SEED)), "{e:?}");
+        // The seed field is an integer shown for foams only.
+        let f = schema()
+            .field(FieldKey(SEED))
+            .unwrap_or_else(|| panic!("seed"));
+        assert!(matches!(f.kind, FieldKind::Int { min: 0, .. }));
+        assert_eq!(f.visible_if, Some(is(FAMILY, "foam")));
     }
 
     #[test]

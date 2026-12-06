@@ -15,6 +15,9 @@ amg-mesh.workspace = true
 blake3.workspace = true
 bytemuck.workspace = true
 rayon.workspace = true
+# IMP-14: exact orient3d / insphere for the Voronoi-foam Delaunay (MIT / Apache-2.0, ADR-012,
+# THIRD_PARTY.md; same pinned version as amg-mesh).
+robust = "=1.2.0"
 serde.workspace = true
 thiserror.workspace = true
 # IMP-01 differential oracle and benchmark only (S08 design note section 2; MPL-2.0, ADR-012,
@@ -63,6 +66,11 @@ harness = false
 # IMP-10: automated-modeling reference cases, connect + to_mesh < 10 s each.
 [[bench]]
 name = "connect"
+harness = false
+
+# IMP-14: Voronoi foam of a 100 mm part at a 5 mm mean cell < 5 s.
+[[bench]]
+name = "stochastic"
 harness = false
 
 [lints]

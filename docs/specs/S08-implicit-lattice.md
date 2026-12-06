@@ -465,6 +465,29 @@ impl BeamGraph {
 //   byte-identically.
 // - `validate_lattice_node` refuses a map on a strut or beam lattice (field `map`) and sets the
 //   cell of a mapped TPMS to 1 (the map holds the cell sizes).
+// IMP-14 as built (amg_implicit::lattice::stochastic; `BeamGraph::stochastic` as above, signature
+// unchanged; a foam is an ordinary `BeamGraph`, so `LatticeNode::beams`, `AMGI` and IO-18 need
+// nothing new). `mean_cell` is the mean strut length; seeds are spaced
+// `SPACING_PER_MEAN_CELL × mean_cell`. Errors name `mean_cell`, `thickness` (radius) or `bounds`.
+pub const JITTER: f64 = 0.8;                  // seed offset per axis within ±JITTER/2 spacing
+pub const SPACING_PER_MEAN_CELL: f64 = 2.33;  // measured: mean Voronoi edge = 0.429 × spacing
+pub const SEED_MARGIN: f64 = 2.0;             // seed spacings beyond the bounds
+pub const MAX_SEEDS: usize = 4_000_000;
+pub const NO_TET: u32 = u32::MAX;
+pub fn seed_spacing(mean_cell: f64) -> f64;
+/// One seed per grid cell (anchored at the world origin) meeting `bounds`; hash of (seed, cell).
+pub fn jittered_seeds(bounds: &Aabb3, spacing: f64, seed: u64) -> ImplicitResult<Vec<Point3>>;
+#[derive(Clone, Debug)]
+pub struct Delaunay {               // Bowyer–Watson, robust::orient3d / insphere, Morton order
+    pub points: Vec<Point3>,
+    pub tets: Vec<[u32; 4]>,        // robust::orient3d(a, b, c, d) > 0
+    pub neighbors: Vec<[u32; 4]>,   // across the face opposite tets[t][i]; NO_TET at the hull
+}
+impl Delaunay {
+    pub fn new(points: Vec<Point3>, ctx: &JobCtx) -> ImplicitResult<Delaunay>;   // duplicates skipped
+    pub fn circumcenter(&self, t: usize) -> Point3;
+    pub fn voronoi_edges(&self) -> Vec<[u32; 2]>;   // adjacent tet pairs (t < u)
+}
 // amg_features::implicit (IMP-09): `LatticeFeature.conformal: Option<ConformalParam>`
 // (`#[serde(default, skip_serializing_if = "Option::is_none")]`, "implicit.lattice" stays v1):
 #[non_exhaustive] #[serde(rename_all = "snake_case")]
@@ -659,7 +682,12 @@ pub fn mesh_for_export(g: &Arc<SdfGraph>, q: ExportQuality, ctx: &JobCtx) -> Res
 //       pub min_feature: Expr /* "0.4 mm" */, pub body_field: BodyFieldParam /* serde default Auto */, pub output: OutputMode }
 //       // builders: new(body, cell, cell_size, thickness), with_skin, with_solid_region, rotated, with_cell_size, with_thickness
 //   #[non_exhaustive] pub enum LatticeCellParam { Tpms { kind: TpmsKind, mode: TpmsMode }, Strut(StrutCell), Custom(UnitCell) }
-//       // Stochastic { seed } comes with IMP-14
+//       // IMP-14: | Stochastic { seed: u32 }  (Voronoi foam; JSON {"stochastic": {"seed": 3}});
+//       // fn is_stochastic(&self) -> bool. A foam: thickness = strut diameter (noun "strut"),
+//       // one cell size = mean strut length (per-axis sizes that differ: InvalidValue
+//       // `cell_size`), no mapping (InvalidValue `mapping`), rotation ignored; built by
+//       // BeamGraph::stochastic in the recompute job (0.9 → 0.98), graded thickness via
+//       // BeamGraph::graded. Dialog: family "foam" ("Voronoi foam") + `seed` (FieldKind::Int).
 //   pub enum CellSizeParam { Uniform(Expr), PerAxis([Expr; 3]) }
 //   pub struct SkinParams { pub thickness: Expr, pub open_faces: Vec<TopoRef> }
 //   pub struct SolidRegionParams { pub faces: Vec<TopoRef>, pub distance: Expr }
@@ -765,7 +793,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 | IMP-08 | Implicit modeling features: `implicit.from_body`, `implicit.combine` (smooth booleans), `implicit.shell` (variable thickness), `implicit.offset`, `implicit.to_mesh`; their generic dialogs | IMP-11, IMP-12, IMP-13, IMP-16, UI-05 | P1 | Done | Each is a registered feature: undoable, parametric, serialises round-trip, reports health. Smooth union of two r = 10 mm spheres (blend 2 mm) matches a Monte Carlo volume of the analytic field within 0.5 %. A field-driven shell has measured thickness within ±1 cell of the field. `implicit.to_mesh` gives a watertight `BodyGeom::Mesh`. Golden tests for each. Cross-type inputs (QUESTIONS #63, decided): a solid or mesh combined with an implicit body gives an implicit result (the other operand enters as a `MeshSdf`); test: lattice minus a solid cylinder stays `BodyGeom::Implicit`, no mesh is built until `implicit.to_mesh` or export, and the result volume matches a Monte Carlo reference within 1 %. |
 | IMP-15 | Volumetric Lattice feature (`implicit.lattice`) on solid/mesh/implicit bodies: cell library, cell size, rotation, uniform/graded thickness, skin with open faces, solid regions, min-feature warning; Lattice dialog in `amg-ui::implicit` with ray-march preview | IMP-06, IMP-16, IMP-08, IMP-05, BREP-08, UI-05 | P1 | Done | Lattice on a corpus STEP bracket (via BREP-08) and on a corpus mesh: undoable, parametric (cell-size edit recomputes only the lattice and dependents), serialises round-trip. No skin within 1 cell of an open face; solid within `distance` of a solid-region face. A thickness below `min_feature` gives a warning. R3 completes (bake + lattice + mesh) < 45 s, watertight. Golden tests `lattice_*`. |
 | IMP-07 | FEA-driven variation: `FieldParam::StudyResult` (von Mises, displacement, safety factor) via `SampledGrid::from_dense`, out-of-date when the study changes | IMP-16, IMP-15, FEM-06 | P2 | Todo | On the S13 plate-with-hole study, strut radius follows the von Mises ramp: in the top-decile stress region the mean measured radius is ≥ 90 % of the ramp maximum, in the bottom decile ≤ 110 % of the ramp minimum. Re-solving the study marks the lattice out of date, and recompute picks up the new field. |
-| IMP-14 | Stochastic (Voronoi foam) lattice: jittered-grid seeds, own Bowyer–Watson 3D Delaunay (`robust` predicates), Voronoi edges → `BeamGraph::stochastic`, `LatticeCellParam::Stochastic` | IMP-06, IMP-15 | P2 | Todo | Delaunay of 10 k jittered seeds passes the empty-circumsphere check with exact predicates. Same seed gives a bit-identical beam graph. Mean beam length within ±15 % of the target cell size. A 100 mm part at 5 mm mean cell builds its beam graph in < 5 s. Meshed result watertight and manifold. |
+| IMP-14 | Stochastic (Voronoi foam) lattice: jittered-grid seeds, own Bowyer–Watson 3D Delaunay (`robust` predicates), Voronoi edges → `BeamGraph::stochastic`, `LatticeCellParam::Stochastic` | IMP-06, IMP-15 | P2 | Review | Delaunay of 10 k jittered seeds passes the empty-circumsphere check with exact predicates. Same seed gives a bit-identical beam graph. Mean beam length within ±15 % of the target cell size. A 100 mm part at 5 mm mean cell builds its beam graph in < 5 s. Meshed result watertight and manifold. |
 | IMP-09 | Conformal lattices: `UvwMap` (cylindrical, spherical, sweep along a curve), strut instancing in UVW → `BeamGraph`, TPMS through the map | IMP-06, IMP-15 | P2 | Review | A cylindrical strut lattice in a tube (r 20–30 mm, 100 mm long, 24 cells around) closes across the seam (shared nodes within 1e-6 mm, no duplicate beams). Measured cell size within ±10 % of target across the wall. A conformal TPMS in the tube is watertight and within the IMP-06 thickness tolerance. Beam graph exports through IO-18 when present. |
 | IMP-10 | Automated modeling: connect selected faces with generated shapes that avoid obstacle bodies (approach per QUESTIONS #62: implicit tube heuristic first, small topology-optimisation mode later via S14) | IMP-08 | P2 | Review | On 3 reference cases (2–4 connect faces, 1–2 obstacles): the result touches every connect face (gap ≤ 0.01 mm), keeps the clearance to obstacles (≥ set value − 1 cell), is watertight, and finishes in < 10 s. Approach (owner, QUESTIONS #62): the implicit heuristic (smooth-union tubes between connect faces, obstacles subtracted with a clearance offset, smoothed) ships first; a small topology-optimisation mode (S14 GEN, connect faces as preserves, obstacles as keep-outs, minutes per run) is added later as an option, as a new WP once S13/S14 exist. |
 | IMP-17 | Fast decimation for lattice meshes (IMP-06 follow-up): chunked parallel MESH-07 decimation (MESH-10 pattern) or a cheaper first pass inside `to_mesh`, so default options are usable on lattices | IMP-04, IMP-06, MESH-07 | P1 | Done | R2 lattice bracket at 0.2 mm with default `to_mesh` options (decimation on) completes in < 2× the raw mesh time and actually reduces the triangle count by ≥ 30 % within the default tolerance; output stays watertight and manifold; result identical across thread counts. |
@@ -2191,8 +2219,98 @@ None yet (the spec has not reached `Ready`). IMP-05 (2026-12-02) changed `amg-re
   larger inner radius than the body alone would). (6) Body-conformal maps (volumetric
   parameterisation of an arbitrary body) remain a later note, as planned.
 
+### 2026-12-06 - IMP-14 Stochastic (Voronoi foam) lattice (lane C)
+- **Landed.** `crates/amg-implicit/src/lattice/stochastic.rs`: `jittered_seeds` (one seed per
+  grid cell, anchored at the world origin, offsets from a SplitMix64 hash of seed and cell index,
+  so overlapping bounds share seeds), `Delaunay` (own Bowyer–Watson: enclosing tetrahedron,
+  Morton-order insertion, visibility walk with a scan fallback, cavity = the connected
+  tetrahedra whose circumsphere strictly contains the point by `robust::insphere`, slot reuse,
+  edge-keyed adjacency; exact `robust::orient3d` for the walk) and `BeamGraph::stochastic`
+  (seeds `SEED_MARGIN` = 2 spacings beyond the bounds, Voronoi edges = adjacent real
+  tetrahedra whose segment box meets the bounds, vertices joined by edges < `MIN_BEAM_LENGTH`
+  merged, duplicate edges dropped, then the shared `periodic::clip_to_region`). New dependency
+  `robust =1.2.0` in amg-implicit (already used by amg-mesh, MIT / Apache-2.0, ADR-012;
+  THIRD_PARTY row extended). Feature: `LatticeCellParam::Stochastic { seed: u32 }` in
+  `amg-features::implicit::lattice` (built in the recompute job 0.9 → 0.98 with progress and
+  cancel; graded thickness gives per-node radii through `BeamGraph::graded`); the dialog gains a
+  third family **Voronoi foam** (pictogram generated from a real foam in a unit cube) with a
+  **Seed** field (`FieldKind::Int`, 0 … u32::MAX); for a foam the per-axis sizes, Mapping and
+  Rotate lattice hide and are not applied; the live guide draws one foam cell (the seed spacing)
+  and notes "Voronoi foam: mean strut … mm, cells about … mm wide, about N cells". Signatures
+  under "IMP-14 as built" in Interfaces.
+- **Cell size.** The Done-when ties the cell size to the mean beam length, so `mean_cell` is the
+  mean strut length and the seeds are spaced `SPACING_PER_MEAN_CELL` = 2.33 × it: on
+  `JITTER` = 0.8 grids the mean Voronoi edge is 0.429 × the spacing (8 seeds, 100 mm box,
+  0.4247–0.4331; Poisson–Voronoi gives 0.435), measured by the ignored
+  `measure_stochastic_edge_ratio`. A foam cell is therefore about 2.3 × the "cell size" wide; the
+  tooltip and the guide note say so. Owner question QUESTIONS #114 (keep this, or make the cell
+  size the cell width).
+- **Evidence** (`crates/amg-implicit/tests/stochastic.rs`, 10 tests + 1 ignored, optimised test
+  build):
+  - *Done-when 1* (`delaunay_of_10k_jittered_seeds_has_empty_circumspheres`): 10 648 jittered
+    seeds (22³, 1 mm spacing) → 70 106 tetrahedra (6.58 per seed) in 0.09 s; every tetrahedron
+    positively oriented by exact `orient3d`, adjacency symmetric with matching faces, every seed
+    a vertex, no hull face inside the point set; **13 682 094 exact `insphere` tests** (every
+    seed within 1.5 circumradii of each tetrahedron, all seeds for ill-conditioned ones), none
+    strictly inside. Independent check (`delaunay_passes_an_independent_i128_check_on_quantised_seeds`):
+    seeds quantised to 2⁻¹⁶ mm, an i128 determinant written in the test agrees in sign with
+    `robust::insphere` on all 1 775 896 tested pairs and finds every sphere empty. Degenerate
+    input (`delaunay_of_a_degenerate_grid_is_valid`): a perfect 9³ grid (8 cospherical points per
+    cube) gives 3 072 tetrahedra (6 per cube), no flat one, volume exactly the box (1 728 mm³),
+    12 288 cospherical tests ≤ 0; a duplicate point is skipped.
+  - *Done-when 2* (`same_seed_gives_a_bit_identical_beam_graph`): sphere r 15, 3 mm cell: 458
+    nodes, 664 beams; positions and radii equal bit for bit on a rerun and on 1- and 4-thread
+    pools, equal `content_hash`; seed 43 gives another hash; every node inside the region. The
+    feature (`crates/amg-features/tests/implicit_stochastic.rs`) gives the same graph hash in a
+    second document.
+  - *Done-when 3* (`mean_beam_length_matches_the_target_cell`, unclipped struts with the midpoint
+    in the box): 2 mm cell 0.9865 / 0.9885 of target (8 850 / 8 724 beams), 5 mm 0.9856 / 0.9939,
+    8 mm 0.9720 / 0.9731 (limit ±15 %). Clipped to a 100 mm cube the mean over all beams,
+    boundary stubs included, is 4.64 mm at 5 mm (reported).
+  - *Done-when 4* (`budget_100mm_part_at_5mm_mean_cell`, asserted under `AMG_STRICT_TIMING=1`;
+    bench `budget/implicit-stochastic-100mm-5mm` in `benches/stochastic.rs`): a 100 mm cube
+    (rounded 5 mm), 5 mm mean cell, seed spacing 11.65 mm: 5 588 nodes, 9 432 beams in
+    **0.024 s** (optimised test build; budget 5 s). Bench (release, criterion, 20 samples): **24.3 ms** median
+    (23.8–24.8 ms); `implicit/delaunay-10k` 96.3 ms; `implicit/stochastic-100mm-1mm` (552 677 nodes,
+    1 066 870 beams) 1.30 s.
+  - *Done-when 5* (`stochastic_foam_meshes_watertight_and_manifold`): foam (3 mm cell, 0.9 mm
+    struts) in a 24 × 18 × 12 mm box with a 1 mm skin (`InBody`), raw at 0.15 mm: 393 708
+    triangles, closed, manifold, oriented, not inverted, no self-intersections, 1.05 s; the bare
+    foam in a sphere through the default options (decimated) is watertight too. Feature level: a
+    foam in a 30 mm sphere mesh with a 1 mm skin through `implicit.to_mesh` at 0.25 mm is closed,
+    manifold and oriented. Golden `tests/golden/implicit/lattice_stochastic_foam.toml` (12 mm box,
+    3 mm cell, raw 0.25 mm; 16 804 triangles, watertight).
+  - *Feature* (`implicit_stochastic.rs`, 4 tests): seed and cell-size edits change the graph,
+    undo / redo restore exact graph hashes; JSON `"cell":{"stochastic":{"seed":3}}` round-trips
+    byte-identically; graded foam radii equal the ramp at every node (worst error < 1e-12 mm);
+    differing per-axis sizes, a mapping and a 0.001 mm cell (too many seeds) are refused on
+    `cell_size` / `mapping`; **3MF export** through IO-18's path (`scene_from_document` with
+    `ExportPrep::lattice_beams`): the foam is written as beams (no mesh) and a strict read gives
+    the same nodes bit for bit, the same beams and bit-identical radii, sphere caps.
+  - *Dialog* (unit tests in `lattice_dialog.rs` and `pictogram.rs`; kittest
+    `lattice_dialog_builds_a_voronoi_foam`): the foam family shows Seed and hides the galleries,
+    Size per axis, Mapping and Rotate lattice; hidden mapping / per-axis / rotation values are not
+    applied; a seed out of range is refused on its field; the guide note and the 12-edge foam cell
+    show; the preview of a 5 120-triangle sphere settles in 164 ms (slowest frame 1.1 ms; under
+    the busy grace, the foam is built in the preview job like every lattice) and OK commits
+    `Stochastic { seed: 5 }` with health Ok. `hit_targets::every_command` still passes (the foam
+    shows fewer rows than the strut family). The family icon row is a visible change of the
+    IMP-15 dialog, for the owner's look.
+- **Deviations.** (1) `LatticeCellParam::Stochastic { seed: u32 }`, not u64: exact in the
+  dialog's integer field and in JSON readers limited to 2⁵³; `BeamGraph::stochastic` takes u64.
+  (2) `mean_cell` = mean strut length (see Cell size). (3) A foam has one cell size, no mapping,
+  and ignores the rotation (an isotropic foam; the seed grid is anchored at the world origin).
+  (4) The Delaunay uses a far enclosing tetrahedron, not a symbolic infinite vertex, so very
+  flat hull tetrahedra of the seed set can be missing; seeds extend 2 spacings beyond the
+  bounds, so no Voronoi edge inside the bounds is affected.
+- **Leftovers.** (1) Owner question #114 (cell size meaning). (2) Like `from_periodic`, a beam
+  with both ends outside the body is dropped even if it crosses a thin part of the body. (3)
+  Short Voronoi edges are kept (only < 1e-3 mm are merged); an optional collapse of struts
+  shorter than their diameter would make foams more printable. (4) No GPU path (beam graphs are
+  CPU-evaluated, as before).
+
 ## Interface changes
-None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code. IMP-13 (2026-12-02) changed `amg-features::io::export` (recorded in S12) and the `amg-ui` framework (module line, one pictogram; recorded in S11). IMP-16 (2026-12-02) changed no other lane's code (additive `amg-implicit` API only; `ImplicitError` gains a `FieldExpr` variant, which `amg_features::implicit`'s `From<ImplicitFeatureError>` maps to `FeatureError::Kernel` until IMP-08 / IMP-15 map it to an input error). IMP-08 (2026-12-02) maps it to `FeatureError::InvalidValue { field: "expression" }` and changed the `amg-ui` framework additively: five `FEATURE_SET` entries in `crates/amg-ui/src/icons.rs` (`IMPLICIT_COMBINE`, `IMPLICIT_FROM_BODY`, `IMPLICIT_OFFSET`, `IMPLICIT_SHELL`, `IMPLICIT_TO_MESH`) with their SVGs in `assets/icons/cmd/` (recorded in S11); no other lane's code changed. IMP-15 (2026-12-02) changed the `amg-ui` framework additively: one `FEATURE_SET` entry (`IMPLICIT_LATTICE`, `assets/icons/cmd/implicit-lattice.svg`) and `widgets::ChoiceField` button rows of more than `MAX_ROW_BUTTONS` (4) options wrapping into balanced rows (recorded in S11); no other lane's code changed (faces of imported STEP bodies cannot be referenced because `io.import_brep` emits no naming: proposed to S12 in QUESTIONS, not changed). IMP-17 (2026-12-02) changed no other lane's code: additive `amg-mesh` decimation API (lane C; recorded in S07 Interface changes), additive `MeshReport` fields, and the removal of `amg_features::implicit::{has_lattice, MeshPurpose::opts_for}` (lane C, IMP-15 helpers). IMP-10 (2026-12-05) changed the `amg-ui` framework additively: one `FEATURE_SET` entry (`IMPLICIT_CONNECT`, `assets/icons/cmd/implicit-connect.svg`; recorded in S11); no other lane's code changed. IMP-09 (2026-12-06) changed no other lane's code: additive `amg-implicit` lattice API and `amg-features::implicit` / `amg-ui` test changes in lane C modules only; it calls the existing `pub(crate)` `amg_features::solid::pattern::path::resolve_path` (lane B) unchanged.
+None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code. IMP-13 (2026-12-02) changed `amg-features::io::export` (recorded in S12) and the `amg-ui` framework (module line, one pictogram; recorded in S11). IMP-16 (2026-12-02) changed no other lane's code (additive `amg-implicit` API only; `ImplicitError` gains a `FieldExpr` variant, which `amg_features::implicit`'s `From<ImplicitFeatureError>` maps to `FeatureError::Kernel` until IMP-08 / IMP-15 map it to an input error). IMP-08 (2026-12-02) maps it to `FeatureError::InvalidValue { field: "expression" }` and changed the `amg-ui` framework additively: five `FEATURE_SET` entries in `crates/amg-ui/src/icons.rs` (`IMPLICIT_COMBINE`, `IMPLICIT_FROM_BODY`, `IMPLICIT_OFFSET`, `IMPLICIT_SHELL`, `IMPLICIT_TO_MESH`) with their SVGs in `assets/icons/cmd/` (recorded in S11); no other lane's code changed. IMP-15 (2026-12-02) changed the `amg-ui` framework additively: one `FEATURE_SET` entry (`IMPLICIT_LATTICE`, `assets/icons/cmd/implicit-lattice.svg`) and `widgets::ChoiceField` button rows of more than `MAX_ROW_BUTTONS` (4) options wrapping into balanced rows (recorded in S11); no other lane's code changed (faces of imported STEP bodies cannot be referenced because `io.import_brep` emits no naming: proposed to S12 in QUESTIONS, not changed). IMP-17 (2026-12-02) changed no other lane's code: additive `amg-mesh` decimation API (lane C; recorded in S07 Interface changes), additive `MeshReport` fields, and the removal of `amg_features::implicit::{has_lattice, MeshPurpose::opts_for}` (lane C, IMP-15 helpers). IMP-10 (2026-12-05) changed the `amg-ui` framework additively: one `FEATURE_SET` entry (`IMPLICIT_CONNECT`, `assets/icons/cmd/implicit-connect.svg`; recorded in S11); no other lane's code changed. IMP-09 (2026-12-06) changed no other lane's code: additive `amg-implicit` lattice API and `amg-features::implicit` / `amg-ui` test changes in lane C modules only; it calls the existing `pub(crate)` `amg_features::solid::pattern::path::resolve_path` (lane B) unchanged. IMP-14 (2026-12-06) changed no other lane's code: additive `amg-implicit` API (`lattice::stochastic`, `BeamGraph::stochastic`) with the new dependency `robust =1.2.0` (THIRD_PARTY row extended), `LatticeCellParam::Stochastic` and dialog fields in `amg-features::implicit`, and a kittest in `crates/amg-ui/tests/implicit_lattice_dialog.rs` (lane C test); no `amg-ui` framework change (the Seed uses the existing `FieldKind::Int`).
 ### 2026-12-01: IMP-11 (lane C; amg-doc, additive, recorded in S01 Interface changes)
 - `amg_doc::stub::SdfGraph` is `pub use amg_implicit::SdfGraph`; `StubBodyCodec` writes implicit
   bodies as `AMGI` (`SdfGraph::write_binary`) and reads them with `read_binary`; the legacy
@@ -2241,3 +2359,11 @@ None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-1
 - Uses, unchanged: `amg_features::solid::pattern::path::resolve_path` (lane B, `pub(crate)`) to
   chain the path curves; no `amg-ui` framework change (the Mapping fields use the existing UI-05
   `Choice`, `Expr`, `Selection` kinds with `visible_if`).
+
+### 2026-12-06: IMP-14 (lane C; no other lane's code changed)
+- Additive `amg-implicit` API (lane C): `lattice::stochastic` (see "IMP-14 as built"), the
+  dependency `robust =1.2.0` (same pin as amg-mesh; THIRD_PARTY row extended).
+  `amg-features::implicit` (lane C): `LatticeCellParam::Stochastic { seed }` (the enum is
+  `#[non_exhaustive]`; existing JSON is unchanged), `is_stochastic`, the dialog's `foam` family
+  and `seed` field, the foam pictogram. No `amg-ui` framework change; the kittest is in the lane C
+  test file `crates/amg-ui/tests/implicit_lattice_dialog.rs`.

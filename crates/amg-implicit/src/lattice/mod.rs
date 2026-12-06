@@ -22,10 +22,14 @@
 //!
 //! A TPMS can follow a conformal map ([`LatticeNode::with_map`], IMP-09, see [`conformal`]);
 //! conformal strut lattices are instanced as beam graphs ([`BeamGraph::from_conformal`]).
+//!
+//! Stochastic (Voronoi foam) lattices are beam graphs too ([`BeamGraph::stochastic`], IMP-14,
+//! see [`stochastic`]): Voronoi edges of jittered seeds, from an exact Delaunay triangulation.
 
 pub(crate) mod beams;
 pub mod conformal;
 mod periodic;
+pub mod stochastic;
 pub(crate) mod strut;
 pub(crate) mod tpms;
 

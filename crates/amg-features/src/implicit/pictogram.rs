@@ -6,14 +6,17 @@
 //! - TPMS cells: the level set `f = 0` sliced across one cell (marching squares), the same
 //!   formulas `amg_implicit` evaluates;
 //! - TPMS modes: a gyroid slice as a wall (sheet), or the solid side filled (network,
-//!   inverse network).
+//!   inverse network);
+//! - Voronoi foams (IMP-14): the struts `BeamGraph::stochastic` builds in a unit cube, drawn
+//!   like a strut cell.
 //!
 //! 24 × 24 SVG in the style of the command pictograms (`currentColor`, round caps), so the
 //! icon row tints them like every other icon.
 
 use std::fmt::Write as _;
 
-use amg_implicit::{StrutCell, TpmsKind, TpmsMode, UnitCell};
+use amg_core::{Aabb3, Point3};
+use amg_implicit::{BeamGraph, StrutCell, TpmsKind, TpmsMode, UnitCell};
 
 use super::LatticeCellParam;
 
@@ -26,6 +29,40 @@ pub fn cell_pictogram(cell: &LatticeCellParam) -> Vec<u8> {
         LatticeCellParam::Tpms { kind, .. } => tpms_slice(*kind, TpmsMode::Sheet, 1.4),
         LatticeCellParam::Strut(c) => struts(&UnitCell::builtin(*c)),
         LatticeCellParam::Custom(u) => struts(u),
+        LatticeCellParam::Stochastic { seed } => struts(&foam_cell(*seed)),
+    }
+}
+
+/// The unit cube as a field (`≤ 0` inside).
+struct UnitCube;
+
+impl amg_mesh::iso::ScalarField for UnitCube {
+    fn value(&self, p: Point3) -> f64 {
+        (p - Point3::splat(0.5)).abs().max_element() - 0.5
+    }
+}
+
+/// The struts of a foam (mean strut 0.3 of the cube) clipped to the unit cube, as a unit cell
+/// for drawing; empty if the foam cannot be built.
+fn foam_cell(seed: u32) -> UnitCell {
+    let cube = Aabb3::new(Point3::ZERO, Point3::ONE);
+    let g = BeamGraph::stochastic(
+        &UnitCube,
+        cube,
+        0.3,
+        0.01,
+        u64::from(seed),
+        &amg_jobs::JobCtx::detached(),
+    );
+    match g {
+        Ok(g) => UnitCell {
+            nodes: g.nodes,
+            beams: g.beams.iter().map(|b| [b.a, b.b]).collect(),
+        },
+        Err(_) => UnitCell {
+            nodes: Vec::new(),
+            beams: Vec::new(),
+        },
     }
 }
 
@@ -224,6 +261,11 @@ pub(super) fn strut_family_pictogram() -> Vec<u8> {
     struts(&UnitCell::builtin(StrutCell::Octet))
 }
 
+/// The pictogram of the Voronoi foam family (IMP-14; the foam of seed 1).
+pub(super) fn foam_family_pictogram() -> Vec<u8> {
+    struts(&foam_cell(1))
+}
+
 /// The pictogram of the surface (TPMS) family (a gyroid slice).
 pub(super) fn surface_family_pictogram() -> Vec<u8> {
     tpms_slice(TpmsKind::Gyroid, TpmsMode::Sheet, 1.0)
@@ -247,6 +289,8 @@ mod tests {
             })
             .collect();
         cells.extend(StrutCell::ALL.iter().map(|c| LatticeCellParam::Strut(*c)));
+        cells.push(LatticeCellParam::Stochastic { seed: 1 });
+        cells.push(LatticeCellParam::Stochastic { seed: 2 });
         let mut seen = Vec::new();
         for c in &cells {
             let b = cell_pictogram(c);
@@ -269,6 +313,17 @@ mod tests {
         let octet = svg(&cell_pictogram(&LatticeCellParam::Strut(StrutCell::Octet))).to_owned();
         let beams = octet.rsplit("d=\"").next().unwrap_or_default();
         assert_eq!(beams.matches('M').count(), 36, "octet beams");
+        // The foam pictogram is the foam's struts in the cube (a few dozen), the family icon
+        // the seed-1 foam.
+        let foam = svg(&cell_pictogram(&LatticeCellParam::Stochastic { seed: 1 })).to_owned();
+        let n = foam
+            .rsplit("d=\"")
+            .next()
+            .unwrap_or_default()
+            .matches('M')
+            .count();
+        assert!((15..=120).contains(&n), "foam struts: {n}");
+        assert_eq!(foam_family_pictogram(), foam.into_bytes());
     }
 
     #[test]

@@ -19,6 +19,13 @@
 //! graph (`BeamGraph::from_conformal`, clipped to the body; graded struts get per-node radii)
 //! in the recompute job, with progress and cancellation.
 //!
+//! A Voronoi foam (IMP-14, [`LatticeCellParam::Stochastic`]) is an open-cell stochastic
+//! lattice: `BeamGraph::stochastic` (jittered seeds, exact Delaunay, Voronoi edges as struts,
+//! clipped to the body) is built in the recompute job with progress and cancellation; the cell
+//! size is the foam's mean strut length (one value; no mapping; the rotation does not apply to
+//! an isotropic foam), the seed picks the arrangement (same seed, same foam), and a graded
+//! thickness gives per-node radii.
+//!
 //! Mesh and solid bodies enter as distance fields (QUESTIONS #63): solids through the BREP-08
 //! tessellation with one face group per B-rep face, so picked faces become open-face and
 //! solid-region groups. The body field is exact (`MeshSdf`) when faces are picked or the mesh is
@@ -80,6 +87,12 @@ pub enum LatticeCellParam {
     Strut(StrutCell),
     /// A custom strut cell (nodes in `[0, 1]³`, beams as node pairs; scripts).
     Custom(UnitCell),
+    /// IMP-14: a stochastic Voronoi foam (open cells; the thickness is the strut diameter and
+    /// the cell size the mean strut length). The same `seed` gives the same foam.
+    Stochastic {
+        /// Random seed of the jittered foam seeds.
+        seed: u32,
+    },
 }
 
 impl LatticeCellParam {
@@ -103,8 +116,15 @@ impl LatticeCellParam {
                 ..
             } => "wall",
             LatticeCellParam::Tpms { .. } => "offset",
-            LatticeCellParam::Strut(_) | LatticeCellParam::Custom(_) => "strut",
+            LatticeCellParam::Strut(_)
+            | LatticeCellParam::Custom(_)
+            | LatticeCellParam::Stochastic { .. } => "strut",
         }
+    }
+
+    /// Whether this is a Voronoi foam (IMP-14).
+    pub fn is_stochastic(&self) -> bool {
+        matches!(self, LatticeCellParam::Stochastic { .. })
     }
 }
 
@@ -608,6 +628,12 @@ pub fn lattice_values(
             format!("the cell sizes differ by more than 16 : 1 ({lo} mm to {hi} mm)"),
         ));
     }
+    if f.cell.is_stochastic() && hi - lo > 1e-9 * hi {
+        return Err(invalid(
+            "cell_size",
+            "a Voronoi foam has one cell size (its mean strut length), not one per axis",
+        ));
+    }
     let mut rotation = [0.0; 3];
     for (v, e) in rotation.iter_mut().zip(&f.rotation) {
         *v = finite("rotation", angle(e)?)?;
@@ -826,6 +852,7 @@ fn rename(e: ImplicitFeatureError) -> FeatureError {
                 "cell" => "cell_size",
                 "open_groups" => "open_faces",
                 "solid_regions" => "solid_faces",
+                "mean_cell" => "cell_size",
                 "skin" => "skin_thickness",
                 other => other,
             };
@@ -940,6 +967,12 @@ impl LatticeFeature {
             }
             LatticeCellParam::Strut(c) => UnitCell::builtin(*c),
             LatticeCellParam::Custom(u) => u.clone(),
+            LatticeCellParam::Stochastic { .. } => {
+                return Err(invalid(
+                    "mapping",
+                    "a Voronoi foam has no mapping; choose the box grid",
+                ));
+            }
         };
         let diameter = match &thickness {
             Scalar::Const(t) => *t,
@@ -959,6 +992,20 @@ impl LatticeFeature {
                  cell size",
             ));
         }
+        self.grade(ctx, &mut g, &thickness, domain, job)?;
+        Ok(LatticeNode::beams(Arc::new(g)))
+    }
+
+    /// Per-node strut radii of a beam graph for a graded thickness (IMP-16 `BeamGraph::graded`);
+    /// nothing for a uniform one.
+    fn grade(
+        &self,
+        ctx: &RecomputeCtx<'_>,
+        g: &mut BeamGraph,
+        thickness: &Scalar,
+        domain: Aabb3,
+        job: &amg_jobs::JobCtx,
+    ) -> Result<(), FeatureError> {
         if matches!(thickness, Scalar::Field { .. }) {
             let mut fb = GraphBuilder::new();
             if let Scalar::Field { field, ramp } =
@@ -968,6 +1015,48 @@ impl LatticeFeature {
                 g.graded(&fg, &ramp, job).map_err(|e| rename(e.into()))?;
             }
         }
+        Ok(())
+    }
+
+    /// The lattice node of a Voronoi foam (IMP-14): `BeamGraph::stochastic` of the body with
+    /// mean strut length `mean_cell`, clipped to the body, in the recompute job (progress,
+    /// cancel); a graded thickness gives per-node radii.
+    #[allow(clippy::too_many_arguments, reason = "the evaluated parts of compute")]
+    fn stochastic_node(
+        &self,
+        ctx: &RecomputeCtx<'_>,
+        seed: u32,
+        mean_cell: f64,
+        thickness: Scalar,
+        body: &Arc<SdfGraph>,
+        bounds: Aabb3,
+        domain: Aabb3,
+    ) -> Result<LatticeNode, FeatureError> {
+        let diameter = match &thickness {
+            Scalar::Const(t) => *t,
+            // Graded: per-node radii below; any positive placeholder while building.
+            Scalar::Field { ramp, .. } => ramp.output_range().hi,
+        };
+        ctx.progress(0.9, "build Voronoi foam");
+        let detached = amg_jobs::JobCtx::detached();
+        let sub = ctx.job().map(|j| j.sub(0.9, 0.98));
+        let job = sub.as_ref().unwrap_or(&detached);
+        let mut g = BeamGraph::stochastic(
+            &**body,
+            bounds,
+            mean_cell,
+            0.5 * diameter,
+            u64::from(seed),
+            job,
+        )
+        .map_err(|e| rename(e.into()))?;
+        if g.is_empty() {
+            return Err(invalid(
+                "cell_size",
+                "no strut of the foam lies in the body; use a smaller cell size",
+            ));
+        }
+        self.grade(ctx, &mut g, &thickness, domain, job)?;
         Ok(LatticeNode::beams(Arc::new(g)))
     }
 }
@@ -1121,21 +1210,26 @@ impl Feature for LatticeFeature {
         }
         let frame =
             Transform::from_rotation_translation(lattice_rotation(v.rotation), bounds.center());
-        let node = match conformal {
-            None => match &self.cell {
-                LatticeCellParam::Tpms { kind, mode } => {
-                    LatticeNode::tpms(*kind, *mode, 1.0, thickness)
-                }
-                LatticeCellParam::Strut(c) => {
-                    LatticeNode::strut(Arc::new(UnitCell::builtin(*c)), 1.0, thickness)
-                }
-                LatticeCellParam::Custom(u) => {
-                    LatticeNode::strut(Arc::new(u.clone()), 1.0, thickness)
-                }
+        let node = match (conformal, &self.cell) {
+            (None, LatticeCellParam::Stochastic { seed }) => {
+                self.stochastic_node(ctx, *seed, v.cell.x, thickness, &body_graph, bounds, domain)?
             }
-            .with_cell(v.cell)
-            .with_frame(frame),
-            Some(cv) => {
+            (None, LatticeCellParam::Tpms { kind, mode }) => {
+                LatticeNode::tpms(*kind, *mode, 1.0, thickness)
+                    .with_cell(v.cell)
+                    .with_frame(frame)
+            }
+            (None, LatticeCellParam::Strut(c)) => {
+                LatticeNode::strut(Arc::new(UnitCell::builtin(*c)), 1.0, thickness)
+                    .with_cell(v.cell)
+                    .with_frame(frame)
+            }
+            (None, LatticeCellParam::Custom(u)) => {
+                LatticeNode::strut(Arc::new(u.clone()), 1.0, thickness)
+                    .with_cell(v.cell)
+                    .with_frame(frame)
+            }
+            (Some(cv), _) => {
                 let (map, frame) = self.conformal_map(ctx, &cv, &v, frame, bounds)?;
                 self.conformal_node(ctx, map, frame, thickness, &body_graph, bounds, domain)?
             }

@@ -8,6 +8,9 @@
 //! inner radius; path curves and path radius, which hide the orientation), the rotation fields
 //! hide behind "Rotate lattice" (the dialog still fits 720 pt, `hit_targets.rs`), the guide note
 //! gives the cell size around, and OK commits a cylindrical lattice.
+//! IMP-14: the "Voronoi foam" family shows the Seed and hides the galleries, the per-axis
+//! sizes, the mapping and the rotation; the guide describes the foam; the preview (the foam is
+//! built in the preview job) settles without blocking frames and OK commits the seeded foam.
 
 #![allow(
     clippy::expect_used,
@@ -225,6 +228,7 @@ fn the_lattice_command_and_every_cell_pictogram_are_registered() {
     for (field, option) in [
         ("family", "surface"),
         ("family", "strut"),
+        ("family", "foam"),
         ("tpms_mode", "sheet"),
         ("tpms_mode", "network"),
         ("tpms_mode", "inverse"),
@@ -561,4 +565,72 @@ fn lattice_dialog_maps_the_cells_conformally() {
         "{:?}",
         f.conformal
     );
+}
+
+/// IMP-14: the Voronoi foam family: Seed shown, galleries, per-axis sizes, mapping and rotation
+/// hidden, the foam guide note, the preview built in the job, OK commits the seeded foam.
+#[test]
+fn lattice_dialog_builds_a_voronoi_foam() {
+    let mut doc = Document::new("imp14");
+    let m = add(&mut doc, sphere_mesh(15.0));
+    let mut h = harness(doc, &[body(m)]);
+    start(&mut h);
+    assert!(shown(&mut h, "Voronoi foam"), "the family option");
+    assert!(!shown(&mut h, "Seed"), "no seed for surfaces");
+    set(&mut h, "family", FieldValue::Choice("foam"));
+    set(&mut h, "seed", FieldValue::Int(5));
+    set(&mut h, "cell_size", FieldValue::expr("4 mm"));
+    steps(&mut h, 4);
+    for label in ["Seed", "Cell size", "Thickness", "Skin"] {
+        assert!(shown(&mut h, label), "{label} shown for a foam");
+    }
+    for label in [
+        "Surface cell",
+        "Surface mode",
+        "Strut cell",
+        "Size per axis",
+        "Mapping",
+        "Rotate lattice",
+    ] {
+        assert!(!shown(&mut h, label), "{label} hidden for a foam");
+    }
+    steps(&mut h, 3);
+    let g = tool(&mut h).guides().cloned().expect("guides");
+    assert!(
+        g.notes
+            .iter()
+            .any(|n| n.contains("Voronoi foam: mean strut 4.00 mm")),
+        "{:?}",
+        g.notes
+    );
+    assert_eq!(g.lines.len(), 12, "one foam cell");
+    let (t, slowest, busy) = settle(&mut h);
+    println!(
+        "IMP-14 UI: foam preview of a 5 120-triangle sphere settled in {t:?}, slowest frame          {slowest:?}, busy shown {busy}"
+    );
+    assert!(slowest < Duration::from_millis(250), "{slowest:?}");
+    let before = nodes(&h);
+    h.kittest().get_by_label("OK").click();
+    settle_jobs(&mut h);
+    assert_eq!(nodes(&h), before + 1, "one feature");
+    let last = h.document().design().timeline().nodes().last().unwrap().id;
+    assert_eq!(
+        h.document().evaluated().node(last).unwrap().health,
+        Health::Ok
+    );
+    let f = h
+        .document()
+        .design()
+        .timeline()
+        .node(last)
+        .unwrap()
+        .1
+        .feature
+        .get()
+        .as_any()
+        .downcast_ref::<LatticeFeature>()
+        .cloned()
+        .unwrap();
+    assert_eq!(f.cell, LatticeCellParam::Stochastic { seed: 5 });
+    assert!(f.conformal.is_none());
 }
