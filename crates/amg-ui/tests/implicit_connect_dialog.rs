@@ -290,6 +290,11 @@ fn connect_dialog_previews_and_commits() {
         if !h.app().input_busy()
             && t1.elapsed() > Duration::from_millis(50)
             && h.app().jobs().jobs().is_empty()
+            // A finished recompute job is installed by the next frame, not when it ends.
+            && matches!(
+                h.document().recompute_status(),
+                amg_doc::RecomputeStatus::Idle
+            )
             && h.app().scene().pending() == 0
         {
             break;
