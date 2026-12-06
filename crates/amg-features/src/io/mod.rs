@@ -36,8 +36,8 @@ pub use brep::{
     IMPORT_BREP_OUTPUT_REVISION, ImportBrepFeature, brep_scene_from_document, import_brep_commands,
 };
 pub use export::{
-    BodyDeviation, DeviationReport, ExportPrep, ExportRefinement, ExportSelection,
-    scene_from_document, scene_from_document_with_report,
+    BodyDeviation, DeviationReport, ExportPrep, ExportRefinement, ExportSelection, beam_lattice_of,
+    is_beam_lattice, scene_from_document, scene_from_document_with_report,
 };
 pub use feature::{
     IMPORT_MESH_KIND, ImportMeshFeature, ImportSource, ImportedBodySpec, SLOT_PROPERTY_GROUP,

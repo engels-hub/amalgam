@@ -28,8 +28,8 @@ use amg_doc::{
     BodyGeom, BodyId, Command as DocCommand, Design, Evaluated, FeatureBox, FeatureId, Revision,
 };
 use amg_features::io::{
-    ExportPrep, ExportRefinement, ExportSelection, brep_scene_from_document, kernel_available,
-    scene_from_document,
+    ExportPrep, ExportRefinement, ExportSelection, brep_scene_from_document, is_beam_lattice,
+    kernel_available, scene_from_document,
 };
 use amg_features::mesh::MeshRepairFeature;
 use amg_io::{
@@ -92,6 +92,8 @@ pub struct ExportDialog {
     mtl: bool,
     refinement: ExportRefinement,
     step_schema: StepSchemaPref,
+    /// 3MF: strut lattices as beams (IO-18).
+    lattice_beams: bool,
     path: Option<PathBuf>,
     /// Repaired once already (a second block shows the report without "Repair first").
     repaired: bool,
@@ -108,6 +110,7 @@ impl std::fmt::Debug for ExportDialog {
             .field("flavor", &self.flavor)
             .field("refinement", &self.refinement)
             .field("step_schema", &self.step_schema)
+            .field("lattice_beams", &self.lattice_beams)
             .field("path", &self.path)
             .finish_non_exhaustive()
     }
@@ -208,6 +211,7 @@ impl ExportDialog {
             mtl: true,
             refinement: ExportRefinement::Medium,
             step_schema: StepSchemaPref::Ap242,
+            lattice_beams: false,
             path: None,
             repaired: false,
             prepares: 0,
@@ -228,6 +232,7 @@ impl ExportDialog {
         self.mtl = p.mtl;
         self.refinement = p.refinement;
         self.step_schema = p.step_schema;
+        self.lattice_beams = p.lattice_beams;
     }
 
     fn remember(&self) {
@@ -240,6 +245,7 @@ impl ExportDialog {
             mtl: self.mtl,
             refinement: self.refinement,
             step_schema: self.step_schema,
+            lattice_beams: self.lattice_beams,
         };
         let format = self.format;
         let dir = self
@@ -254,6 +260,16 @@ impl ExportDialog {
                 p.last_dir = dir;
             }
         });
+    }
+
+    /// 3MF: strut lattices written as beams (IO-18).
+    pub fn lattice_beams(&self) -> bool {
+        self.lattice_beams
+    }
+
+    /// Sets [`ExportDialog::lattice_beams`].
+    pub fn set_lattice_beams(&mut self, on: bool) {
+        self.lattice_beams = on;
     }
 
     /// The chosen format.
@@ -390,6 +406,7 @@ impl ExportDialog {
             opts: self.options(validity),
             refinement: self.refinement,
             step_schema: self.step_schema,
+            lattice_beams: self.lattice_beams && self.format == Format::ThreeMf,
             format: self.format,
             path: path.clone(),
         };
@@ -658,6 +675,20 @@ impl ExportDialog {
                     );
                     ui.add_enabled(false, egui::Button::new("PrusaSlicer (not available yet)"));
                 });
+                // IO-18: only offered when there is a strut lattice to write (slicers do not
+                // read beams, so meshes stay the default).
+                let has_lattice =
+                    cx.doc_tab().document.evaluated().bodies().any(
+                        |(_, b)| matches!(&b.geom, BodyGeom::Implicit(g) if is_beam_lattice(g)),
+                    );
+                if has_lattice {
+                    ui.checkbox(&mut self.lattice_beams, "Strut lattices as beams")
+                        .on_hover_text(
+                            "Writes strut lattices as 3MF beams (Beam Lattice extension) instead \
+                             of meshes: small files with exact radii. Most slicers do not read \
+                             beams.",
+                        );
+                }
             }
             Format::Stl => {
                 ui.checkbox(&mut self.ascii, "ASCII (default: binary)");
@@ -937,6 +968,8 @@ struct Input {
     opts: ExportOptions,
     refinement: ExportRefinement,
     step_schema: StepSchemaPref,
+    /// IO-18: implicit strut lattices as beams (3MF only).
+    lattice_beams: bool,
     format: Format,
     path: PathBuf,
 }
@@ -961,6 +994,7 @@ fn run(job: Input, ctx: &JobCtx) -> Result<Outcome, IoJobError> {
         opts,
         refinement,
         step_schema,
+        lattice_beams,
         format,
         path,
     } = job;
@@ -982,6 +1016,7 @@ fn run(job: Input, ctx: &JobCtx) -> Result<Outcome, IoJobError> {
             ctx.progress_msg(0.0, "Preparing the design");
             let prep = ExportPrep {
                 refinement: Some(refinement),
+                lattice_beams,
                 ..ExportPrep::default()
             };
             // Solid bodies are tessellated here, which can take most of the export.

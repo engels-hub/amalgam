@@ -545,14 +545,14 @@ fn hostile_and_degenerate_inputs() {
         err(&package(&m, &[]), &opts()),
         IoError::Malformed { .. }
     ));
-    // Unsupported required extension.
+    // Unsupported required extension (Slice; Beam Lattice is supported since IO-18).
     let m = model(
-        r#"xmlns:b="http://schemas.microsoft.com/3dmanufacturing/beamlattice/2017/02" requiredextensions="b""#,
+        r#"xmlns:s="http://schemas.microsoft.com/3dmanufacturing/slice/2015/07" requiredextensions="s""#,
         "",
         "",
     );
     assert!(
-        matches!(err(&package(&m, &[]), &opts()), IoError::UnsupportedRequiredExtension { namespace } if namespace.contains("beamlattice"))
+        matches!(err(&package(&m, &[]), &opts()), IoError::UnsupportedRequiredExtension { namespace } if namespace.contains("slice"))
     );
     // A DTD.
     let m = one_cube_model().replacen("<model", "<!DOCTYPE model [<!ENTITY a \"b\">]><model", 1);

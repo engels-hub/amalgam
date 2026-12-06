@@ -294,7 +294,12 @@ pub fn read_with(
         });
     }
 
-    if scene.roots.is_empty() || scene.objects.iter().all(|o| o.mesh.face_count() == 0) {
+    if scene.roots.is_empty()
+        || scene
+            .objects
+            .iter()
+            .all(|o| o.mesh.face_count() == 0 && !o.has_beams())
+    {
         return Err(IoError::Empty);
     }
     ctx.progress(0.92);
@@ -305,7 +310,9 @@ pub fn read_with(
         for i in used {
             ctx.checkpoint()?;
             let ob = &scene.objects[i as usize];
-            if !matches!(ob.kind, ObjectKind::Model | ObjectKind::SolidSupport) {
+            if !matches!(ob.kind, ObjectKind::Model | ObjectKind::SolidSupport)
+                || ob.beams.is_some()
+            {
                 continue;
             }
             let (boundary, nonman) = edge_counts(&ob.mesh, ctx)?;
@@ -321,6 +328,17 @@ pub fn read_with(
                 });
             }
         }
+    }
+
+    // IO-18: beam lattices become capsule triangles unless the caller keeps them.
+    if o.beams_as_mesh
+        && let Some(w) = scene.mesh_beams(
+            crate::lattice::BEAM_MESH_SEGMENTS,
+            limits.max_triangles,
+            &ctx.sub(0.95, 0.99),
+        )?
+    {
+        warnings.push(w);
     }
 
     let mut report = ImportReport {

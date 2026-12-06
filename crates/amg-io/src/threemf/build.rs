@@ -12,9 +12,10 @@ use amg_mesh::{IndexedMesh, MeshAttrs, Rgba8};
 use rayon::prelude::*;
 
 use super::config::{OrcaConfig, PrusaConfig, PrusaObject};
-use super::model::{Content, MeshData, ModelPart, Object, PropGroup};
+use super::model::{Content, MeshData, ModelPart, Object, PropGroup, RawLattice};
 use super::scan::{NONE, TriProp};
 use crate::error::{IoError, IoWarning};
+use crate::lattice::{BeamLattice, LatticeBall, LatticeBeam};
 use crate::paint;
 use crate::scene::{
     MaterialSlot, NO_SLOT, NodeContent, ObjectKind, Plate, Scene, SceneNode, SceneObject, SlotIndex,
@@ -57,6 +58,10 @@ pub(crate) struct Counts {
     pub gradient: u64,
     pub other_items: u64,
     pub missing_default: u64,
+    /// IO-18: lattices with a clipping mesh (not applied).
+    pub clipped_lattices: u64,
+    /// IO-18: beams dropped in normal mode (one vertex twice, radius not positive).
+    pub dropped_beams: u64,
 }
 
 pub(crate) struct Builder<'a> {
@@ -750,6 +755,11 @@ impl<'a> Builder<'a> {
         };
         mesh.validate()?;
         let mut so = SceneObject::new(Arc::new(mesh));
+        if tri_range.is_none()
+            && let Some(l) = &m.lattice
+        {
+            so.beams = self.lattice(p, l, &m.positions).map(Arc::new);
+        }
         so.name = obj.name.clone();
         so.kind = obj.kind;
         so.filament = obj.filament;
@@ -761,6 +771,75 @@ impl<'a> Builder<'a> {
             (None, false) => format!("{}#{}", p.key, obj.id),
         });
         Ok(so)
+    }
+
+    /// IO-18: a raw lattice → [`BeamLattice`] in the root unit. Its nodes are the vertices the
+    /// beams and balls use, in vertex order. `None` without beams.
+    fn lattice(
+        &mut self,
+        p: &ModelPart,
+        l: &RawLattice,
+        positions: &[amg_core::Point3],
+    ) -> Option<BeamLattice> {
+        self.counts.dropped_beams += l.dropped;
+        if l.beams.is_empty() {
+            return None;
+        }
+        if l.clipping.is_some() {
+            self.counts.clipped_lattices += 1;
+        }
+        let scale = self.scale_of(p);
+        let f = |v: f64| match scale {
+            Some((from, to)) => convert_length(v, from, to),
+            None => v,
+        };
+        let mut used = vec![false; positions.len()];
+        for b in &l.beams {
+            used[b.v[0] as usize] = true;
+            used[b.v[1] as usize] = true;
+        }
+        for b in &l.balls {
+            used[b.vindex as usize] = true;
+        }
+        let mut remap = vec![u32::MAX; positions.len()];
+        let mut nodes = Vec::new();
+        for (i, u) in used.iter().enumerate() {
+            if *u {
+                remap[i] = nodes.len() as u32;
+                let q = positions[i];
+                nodes.push(amg_core::Point3::new(f(q.x), f(q.y), f(q.z)));
+            }
+        }
+        let beams = l
+            .beams
+            .iter()
+            .map(|b| LatticeBeam {
+                a: remap[b.v[0] as usize],
+                b: remap[b.v[1] as usize],
+                r_a: f(b.r[0]),
+                r_b: f(b.r[1]),
+                cap_a: b.cap[0],
+                cap_b: b.cap[1],
+            })
+            .collect();
+        let balls = l
+            .balls
+            .iter()
+            .map(|b| LatticeBall {
+                node: remap[b.vindex as usize],
+                radius: f(b.r),
+            })
+            .collect();
+        // A zero minimum length (allowed by the schema) still ignores zero-length beams.
+        let min_length = f(l.min_length).max(f64::MIN_POSITIVE);
+        Some(BeamLattice {
+            nodes,
+            beams,
+            ball_mode: l.ball_mode,
+            ball_radius: l.ball_radius.map(f),
+            balls,
+            min_length,
+        })
     }
 
     /// Warnings for everything that was approximated or dropped.
@@ -802,6 +881,14 @@ impl<'a> Builder<'a> {
             c.missing_default,
         );
         ignored("invalid paint strings (left unpainted)", c.paint_invalid);
+        ignored(
+            "beam lattice clipping meshes (the beams are not clipped)",
+            c.clipped_lattices,
+        );
+        ignored(
+            "invalid beams (one vertex twice, or a radius that is not positive)",
+            c.dropped_beams,
+        );
         ignored(
             "paint states above the slicer range (left unpainted)",
             c.paint_clamped,
@@ -848,6 +935,11 @@ pub(crate) fn strict_scene_checks(scene: &Scene, ctx: &JobCtx) -> Result<(), IoE
         ctx.checkpoint()?;
         let o = &scene.objects[i as usize];
         if !matches!(o.kind, ObjectKind::Model | ObjectKind::SolidSupport) {
+            continue;
+        }
+        // IO-18: the Beam Lattice extension relaxes the core mesh rules for lattice objects
+        // (no or few triangles; the beams and triangles are filled separately).
+        if o.beams.is_some() {
             continue;
         }
         let id = o.source_id.as_deref().unwrap_or("?");

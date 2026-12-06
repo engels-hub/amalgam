@@ -95,6 +95,9 @@ pub struct ExportPref {
     /// STEP application protocol (IO-21).
     #[serde(default)]
     pub step_schema: StepSchemaPref,
+    /// 3MF: strut lattices as beams (Beam Lattice extension, IO-18) instead of meshes.
+    #[serde(default)]
+    pub lattice_beams: bool,
 }
 
 impl Default for ExportPref {
@@ -108,6 +111,7 @@ impl Default for ExportPref {
             mtl: true,
             refinement: ExportRefinement::Medium,
             step_schema: StepSchemaPref::Ap242,
+            lattice_beams: false,
         }
     }
 }
@@ -274,6 +278,21 @@ mod tests {
         v.as_object_mut().unwrap().remove("refinement");
         let before: ExportPref = serde_json::from_value(v).unwrap();
         assert_eq!(before.refinement, ExportRefinement::Medium);
+    }
+
+    #[test]
+    fn lattice_beams_default_off_and_older_entries_load() {
+        assert!(!ExportPref::default().lattice_beams);
+        let mut v = serde_json::to_value(ExportPref::default()).unwrap();
+        v.as_object_mut().unwrap().remove("lattice_beams");
+        let before: ExportPref = serde_json::from_value(v).unwrap();
+        assert!(!before.lattice_beams);
+        let p = ExportPref {
+            lattice_beams: true,
+            ..ExportPref::default()
+        };
+        let back: ExportPref = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert!(back.lattice_beams);
     }
 
     #[test]

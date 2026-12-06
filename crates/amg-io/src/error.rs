@@ -113,6 +113,16 @@ pub enum IoWarning {
         /// The healing error and the `BRepCheck` problems.
         problems: Vec<String>,
     },
+    /// IO-18: 3MF beam lattices became triangles (one closed shell per beam and per ball or
+    /// sphere cap node, overlapping, not unioned; clipping meshes are not applied).
+    BeamsMeshed {
+        /// Objects with a lattice.
+        objects: u64,
+        /// Beams.
+        beams: u64,
+        /// Balls.
+        balls: u64,
+    },
 }
 
 impl IoWarning {
@@ -182,6 +192,13 @@ impl IoWarning {
                 } else {
                     problems.join(", ")
                 }
+            ),
+            IoWarning::BeamsMeshed {
+                objects,
+                beams,
+                balls,
+            } => format!(
+                "The beam lattice of {objects} object(s) ({beams} beam(s), {balls} ball(s)) was                  converted to overlapping capsule triangles, which are not merged into one                  surface."
             ),
         }
     }
@@ -606,6 +623,11 @@ mod tests {
             IoWarning::ShapeInvalid {
                 object: "a".into(),
                 problems: vec!["NotClosed".into()],
+            },
+            IoWarning::BeamsMeshed {
+                objects: 1,
+                beams: 2,
+                balls: 0,
             },
         ];
         for w in &ws {

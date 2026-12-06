@@ -702,6 +702,166 @@ fn export_refinement_preset_is_shown_for_solids_and_remembered() {
     );
 }
 
+/// An implicit body that is an explicit strut lattice (a beam graph, as the IMP-09 conformal
+/// struts make): a 3 × 3 grid of 12 beams.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct LatticeStub;
+
+impl Feature for LatticeStub {
+    fn inputs(&self) -> Vec<Dependency> {
+        Vec::new()
+    }
+
+    fn compute(&self, ctx: &mut RecomputeCtx<'_>) -> Result<FeatureOutput, FeatureError> {
+        use amg_implicit::{
+            Beam, BeamGraph, GraphBuilder, LatticeNode, Node, Primitive, Similarity,
+        };
+        let mut nodes = Vec::new();
+        for j in 0..3 {
+            for i in 0..3 {
+                nodes.push(amg_core::Point3::new(
+                    10.0 * f64::from(i),
+                    10.0 * f64::from(j),
+                    0.0,
+                ));
+            }
+        }
+        let mut beams = Vec::new();
+        for j in 0..3u32 {
+            for i in 0..3u32 {
+                let k = 3 * j + i;
+                if i < 2 {
+                    beams.push(Beam {
+                        a: k,
+                        b: k + 1,
+                        r_a: 1.0,
+                        r_b: 0.75,
+                    });
+                }
+                if j < 2 {
+                    beams.push(Beam {
+                        a: k,
+                        b: k + 3,
+                        r_a: 1.0,
+                        r_b: 1.0,
+                    });
+                }
+            }
+        }
+        let g = Arc::new(BeamGraph {
+            nodes,
+            beams,
+            ball_radius: None,
+        });
+        // Inside a body (a bare lattice is unbounded), as the conformal feature builds it.
+        let mut b = GraphBuilder::new();
+        let lattice = b.add(Node::Lattice(LatticeNode::beams(g))).unwrap();
+        let sphere = b.add(Node::Prim(Primitive::Sphere { r: 40.0 })).unwrap();
+        let body = b
+            .add(Node::Xform {
+                child: sphere,
+                xf: Similarity {
+                    rigid: Transform::from_translation(amg_core::Vec3::new(10.0, 10.0, 0.0)),
+                    scale: 1.0,
+                },
+            })
+            .unwrap();
+        let root = b
+            .add(Node::InBody {
+                lattice,
+                body,
+                skin: None,
+                solid_regions: Vec::new(),
+            })
+            .unwrap();
+        let graph = b.finish(root).unwrap();
+        Ok(FeatureOutput {
+            bodies: vec![BodyChange {
+                id: ctx.new_body_id(0),
+                change: BodyChangeKind::Created {
+                    geom: BodyGeom::Implicit(Arc::new(graph)),
+                    naming: None,
+                },
+            }],
+            ..FeatureOutput::default()
+        })
+    }
+}
+
+amg_doc::register_feature!(LatticeStub, "uitest.io18_lattice", version = 1);
+
+/// IO-18: "Strut lattices as beams" shows for 3MF only and only with a strut lattice body; when
+/// ticked the body is written as a beam lattice (and the choice is remembered).
+#[test]
+fn export_offers_strut_lattices_as_beams_for_3mf() {
+    let e = env("beams");
+    let src = e.dir.join("ok.stl");
+    write_scene(&scene_of(vec![sphere()]), Format::Stl, &src);
+    let (mut h, fake) = harness();
+    insert_by_drop(&mut h, &src);
+    let label = "Strut lattices as beams";
+    let open = |h: &mut AppHarness, format: Format| {
+        h.app_mut().request_command(EXPORT_CMD);
+        h.kittest().step();
+        h.app_mut()
+            .dialog_mut::<ExportDialog>()
+            .unwrap()
+            .set_format(format);
+        h.kittest().step();
+        h.kittest().step();
+    };
+    open(&mut h, Format::ThreeMf);
+    assert!(
+        h.kittest().query_by_label(label).is_none(),
+        "no lattice body, no option"
+    );
+    click(&mut h, "Cancel");
+
+    let root = h.document().design().root();
+    h.app_mut().submit(Batch {
+        label: "Lattice".into(),
+        commands: vec![DocCommand::AddFeature {
+            at: None,
+            feature: BoxedFeature::new(LatticeStub),
+            context: root,
+            name: None,
+        }],
+    });
+    h.drive_until_idle();
+    open(&mut h, Format::Stl);
+    assert!(h.kittest().query_by_label(label).is_none(), "3MF only");
+    click(&mut h, "Cancel");
+    open(&mut h, Format::ThreeMf);
+    assert!(h.kittest().query_by_label(label).is_some());
+    assert!(
+        !h.app().dialog::<ExportDialog>().unwrap().lattice_beams(),
+        "off by default"
+    );
+    click(&mut h, label);
+    assert!(h.app().dialog::<ExportDialog>().unwrap().lattice_beams());
+    let out = e.dir.join("beams.3mf");
+    fake.answer(Some(out.clone()));
+    click(&mut h, "OK");
+    wait(&mut h, 120, "exported", export_gone);
+    assert!(out.exists());
+    let mut o = ImportOptions::default();
+    o.threemf.beams_as_mesh = false;
+    let back = amg_io::import(Source::Path(&out), None, &o, &amg_jobs::JobCtx::detached()).unwrap();
+    let lattices: Vec<_> = back
+        .scene
+        .objects
+        .iter()
+        .filter_map(|o| o.beams.as_ref())
+        .collect();
+    assert_eq!(lattices.len(), 1);
+    assert_eq!(lattices[0].nodes.len(), 9);
+    assert_eq!(lattices[0].beams.len(), 12);
+    assert!(lattices[0].beams.iter().any(|b| b.r_b == 0.75));
+    assert!(prefs::load().export_for(Format::ThreeMf).lattice_beams);
+    open(&mut h, Format::ThreeMf);
+    assert!(h.app().dialog::<ExportDialog>().unwrap().lattice_beams());
+}
+
 #[test]
 fn export_anyway_writes_the_invalid_mesh() {
     let e = env("anyway");

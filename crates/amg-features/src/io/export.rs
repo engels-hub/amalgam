@@ -6,7 +6,11 @@ use std::sync::Arc;
 use amg_brep::{KernelError, TessQuality};
 use amg_core::Transform;
 use amg_doc::{BodyGeom, BodyId, ComponentId, Design, EvalBody, Evaluated};
-use amg_io::{MaterialSlot, NO_SLOT, Scene, SceneNode, SceneObject, SlotIndex};
+use amg_implicit::{LatticeKind, Node, SdfGraph};
+use amg_io::{
+    BallMode, BeamLattice, LatticeBeam, MaterialSlot, NO_SLOT, Scene, SceneNode, SceneObject,
+    SlotIndex,
+};
 use amg_jobs::JobCtx;
 use amg_mesh::{IndexedMesh, Rgba8};
 
@@ -140,6 +144,76 @@ pub struct ExportPrep {
     pub body_filament: BTreeMap<BodyId, u8>,
     /// Tessellation cache; `None` uses the process-wide [`TessCache::shared`].
     pub cache: Option<Arc<TessCache>>,
+    /// IO-18: implicit bodies that are explicit strut lattices (a beam graph, such as a
+    /// conformal strut lattice, see [`beam_lattice_of`]) are exported as beam lattices instead
+    /// of meshes. Only 3MF writes them as beams; other formats mesh them as capsules.
+    pub lattice_beams: bool,
+}
+
+/// IO-18: the beam lattice of an implicit body that is an explicit strut lattice: the graph's
+/// root is a [`LatticeKind::Beams`] lattice, alone or inside a body without skin or solid
+/// regions (the IMP-09 conformal strut lattice). Nodes are in body space (the lattice frame
+/// applied); the radii are the graph's, with sphere caps; a graph `ball_radius` becomes
+/// ball mode `all`. `None` for every other graph (TPMS, periodic struts, skins, booleans).
+///
+/// The 3MF sphere cap is the frustum ∪ end spheres, the graph's beam the round cone (their
+/// convex hull): identical for equal radii, slightly thinner at strongly tapered joints. The
+/// body clip of `InBody` is not written (the graph's beams already end at the body surface;
+/// their caps reach at most one radius beyond it).
+#[must_use]
+pub fn beam_lattice_of(g: &SdfGraph) -> Option<BeamLattice> {
+    let lattice = beam_lattice_node(g)?;
+    let LatticeKind::Beams(graph) = &lattice.kind else {
+        return None;
+    };
+    let frame = lattice.frame;
+    let mut out = BeamLattice::new(
+        graph
+            .nodes
+            .iter()
+            .map(|p| frame.transform_point3(*p))
+            .collect(),
+        graph
+            .beams
+            .iter()
+            .map(|b| LatticeBeam::new(b.a, b.b, b.r_a, b.r_b))
+            .collect(),
+    );
+    if let Some(r) = graph.ball_radius {
+        out.ball_mode = BallMode::All;
+        out.ball_radius = Some(r);
+    }
+    out.validate().ok()?;
+    Some(out)
+}
+
+/// Whether [`beam_lattice_of`] finds a lattice in `g` (cheap: nothing is copied).
+#[must_use]
+pub fn is_beam_lattice(g: &SdfGraph) -> bool {
+    beam_lattice_node(g).is_some()
+}
+
+/// The non-empty [`LatticeKind::Beams`] lattice node that is `g` (see [`beam_lattice_of`]).
+fn beam_lattice_node(g: &SdfGraph) -> Option<&amg_implicit::LatticeNode> {
+    let nodes = g.nodes();
+    let node = |id: amg_implicit::NodeId| nodes.get(id.0 as usize);
+    let lattice = match node(g.root())? {
+        Node::Lattice(l) => l,
+        Node::InBody {
+            lattice,
+            skin: None,
+            solid_regions,
+            ..
+        } if solid_regions.is_empty() => match node(*lattice)? {
+            Node::Lattice(l) => l,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    match &lattice.kind {
+        LatticeKind::Beams(graph) if !graph.beams.is_empty() => Some(lattice),
+        _ => None,
+    }
 }
 
 /// A selected body with its placements and, once meshed, its export mesh.
@@ -148,6 +222,8 @@ struct Selected {
     body: Arc<EvalBody>,
     worlds: Vec<Transform>,
     mesh: Option<Arc<IndexedMesh>>,
+    /// IO-18: exported as this beam lattice (with an empty `mesh`).
+    beams: Option<Arc<BeamLattice>>,
 }
 
 /// Tessellates the solid bodies of `list` (filling their `mesh`) and reports their deviation.
@@ -367,11 +443,16 @@ pub fn scene_from_document_with_report(
     for id in selected(design, eval, sel) {
         ctx.checkpoint().map_err(amg_io::IoError::from)?;
         let Some(body) = eval.body(id) else { continue };
+        let beams = match &body.geom {
+            BodyGeom::Implicit(g) if prep.lattice_beams => beam_lattice_of(g).map(Arc::new),
+            _ => None,
+        };
         let mesh = match &body.geom {
             BodyGeom::Mesh(m) => Some(Arc::clone(m)),
             BodyGeom::Solid(_) => None,
             // IMP-13: implicit bodies export their cached dual-contouring mesh, at the
             // quality matching the body's refinement (Medium when none is set).
+            BodyGeom::Implicit(_) if beams.is_some() => Some(Arc::new(IndexedMesh::default())),
             BodyGeom::Implicit(g) => {
                 let refinement = prep
                     .per_body_refinement
@@ -399,6 +480,7 @@ pub fn scene_from_document_with_report(
             body: Arc::clone(body),
             worlds,
             mesh,
+            beams,
         });
     }
     let report = tessellate_solids(design, &mut list, prep, ctx)?;
@@ -408,7 +490,11 @@ pub fn scene_from_document_with_report(
         slots.list.clone_from(f);
     }
     for Selected {
-        id, worlds, mesh, ..
+        id,
+        worlds,
+        mesh,
+        beams,
+        ..
     } in list
     {
         ctx.checkpoint().map_err(amg_io::IoError::from)?;
@@ -419,6 +505,7 @@ pub fn scene_from_document_with_report(
         };
         let props = design.body_props(id);
         let mut o = SceneObject::new(Arc::clone(&object_mesh));
+        o.beams = beams;
         o.name.clone_from(&props.name);
         o.source_id = Some(format!("{}:{}", id.origin.0, id.slot));
         if prep.filaments.is_some() {
