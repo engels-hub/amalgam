@@ -4,6 +4,10 @@
 //! the body; the live guides draw one lattice cell; a wall thinner than the minimum feature
 //! shows the warning under the fields and in the preview banner; the preview (body prepared in
 //! the preview job, busy spinner after the grace) settles and OK commits one undo step.
+//! IMP-09: the Mapping choice shows the fields of the chosen conformal mapping (cells around and
+//! inner radius; path curves and path radius, which hide the orientation), the rotation fields
+//! hide behind "Rotate lattice" (the dialog still fits 720 pt, `hit_targets.rs`), the guide note
+//! gives the cell size around, and OK commits a cylindrical lattice.
 
 #![allow(
     clippy::expect_used,
@@ -21,7 +25,9 @@ use amg_doc::{
     Feature, FeatureBox, FeatureError, FeatureId, FeatureOutput, Health, RecomputeCtx,
 };
 use amg_features::dialog::{FieldKey, FieldValue};
-use amg_features::implicit::{LATTICE_KIND, LatticeCellParam, LatticeFeature, cell_option_ids};
+use amg_features::implicit::{
+    ConformalParam, LATTICE_KIND, LatticeCellParam, LatticeFeature, cell_option_ids,
+};
 use amg_implicit::{StrutCell, TpmsMode};
 use amg_mesh::IndexedMesh;
 use amg_ui::feature_dialog::{GenericFeatureTool, command_id, option_icon};
@@ -461,5 +467,98 @@ fn lattice_dialog_prepares_a_large_mesh_in_the_preview_job() {
     assert_eq!(
         h.document().evaluated().node(last).unwrap().health,
         Health::Ok
+    );
+}
+
+/// IMP-09: the Mapping choice and its conditional fields; a cylindrical gyroid previews and
+/// commits.
+#[test]
+fn lattice_dialog_maps_the_cells_conformally() {
+    let mut doc = Document::new("imp09");
+    let m = add(&mut doc, sphere_mesh(15.0));
+    let mut h = harness(doc, &[body(m)]);
+    start(&mut h);
+    assert!(shown(&mut h, "Mapping"));
+    assert_eq!(
+        tool(&mut h).values().get("mapping"),
+        Some(&FieldValue::Choice("box")),
+        "a box grid by default"
+    );
+    for label in ["Cells around", "Inner radius", "Path curves", "Path radius"] {
+        assert!(!shown(&mut h, label), "{label} hidden for a box grid");
+    }
+    // The rotation fields hide behind "Rotate lattice" while the lattice is not rotated.
+    assert!(shown(&mut h, "Rotate lattice"));
+    assert!(!shown(&mut h, "Rotation X"));
+    set(&mut h, "rotate", FieldValue::Bool(true));
+    steps(&mut h, 3);
+    assert!(shown(&mut h, "Rotation X"));
+
+    set(&mut h, "mapping", FieldValue::Choice("cylindrical"));
+    set(&mut h, "cells_around", FieldValue::expr("12"));
+    set(&mut h, "inner_radius", FieldValue::expr("5 mm"));
+    steps(&mut h, 4);
+    for label in ["Cells around", "Inner radius", "Rotation X"] {
+        assert!(
+            shown(&mut h, label),
+            "{label} shown for a cylindrical mapping"
+        );
+    }
+    for label in ["Path curves", "Path radius"] {
+        assert!(
+            !shown(&mut h, label),
+            "{label} hidden for a cylindrical mapping"
+        );
+    }
+    steps(&mut h, 3);
+    let g = tool(&mut h).guides().cloned().expect("guides");
+    assert!(
+        g.notes.iter().any(|n| n.contains("12 cells around")),
+        "{:?}",
+        g.notes
+    );
+    let (t, slowest, _) = settle(&mut h);
+    println!("IMP-09 UI: cylindrical gyroid preview settled in {t:?}, slowest frame {slowest:?}");
+    assert!(slowest < Duration::from_millis(250), "{slowest:?}");
+
+    // Along a path: the path fields show, the orientation hides.
+    set(&mut h, "mapping", FieldValue::Choice("path"));
+    steps(&mut h, 4);
+    for label in ["Path curves", "Path radius"] {
+        assert!(shown(&mut h, label), "{label} shown for a path");
+    }
+    for label in ["Cells around", "Rotate lattice", "Rotation X"] {
+        assert!(!shown(&mut h, label), "{label} hidden for a path");
+    }
+
+    set(&mut h, "mapping", FieldValue::Choice("cylindrical"));
+    steps(&mut h, 2);
+    settle(&mut h);
+    let before = nodes(&h);
+    h.kittest().get_by_label("OK").click();
+    settle_jobs(&mut h);
+    assert_eq!(nodes(&h), before + 1, "one feature");
+    let last = h.document().design().timeline().nodes().last().unwrap().id;
+    assert_eq!(
+        h.document().evaluated().node(last).unwrap().health,
+        Health::Ok
+    );
+    let f = h
+        .document()
+        .design()
+        .timeline()
+        .node(last)
+        .unwrap()
+        .1
+        .feature
+        .get()
+        .as_any()
+        .downcast_ref::<LatticeFeature>()
+        .cloned()
+        .unwrap();
+    assert!(
+        matches!(f.conformal, Some(ConformalParam::Cylindrical { .. })),
+        "{:?}",
+        f.conformal
     );
 }

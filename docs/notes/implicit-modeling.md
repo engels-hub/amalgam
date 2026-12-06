@@ -248,7 +248,10 @@ With `s` the body SDF (negative inside), `L` the lattice and `t` the skin thickn
   cylindrical, spherical and sweep-along-a-curve. The map's Jacobian scales the Lipschitz bound.
   Struts are instantiated in UVW space and mapped back as a `BeamGraph`, so 3MF export still
   works. Body-conformal maps (volumetric parameterisation of an arbitrary body) are left for a
-  later note.
+  later note. As built (2026-12-06, S08 refinement log): the graph holds a closed
+  `ConformalMap` enum (codec), a mapped TPMS takes the IMP-06 Newton-foot distance in world
+  space, the lattice is empty outside each map's domain (radii, pole caps, path radius) and
+  struts are clipped to it.
 - **Automated modeling (IMP-10).** Fusion generates connecting shapes between chosen faces while
   avoiding obstacle bodies. An implicit heuristic: smooth-union capsules or swept tubes between
   the connect faces, subtract obstacles with a clearance offset, then smooth. The topology

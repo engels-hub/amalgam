@@ -1,0 +1,28 @@
+# Golden metrics for implicit/conformal_struts_octet_tube. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 14413.365014227964
+area = 53221.46570473949
+vertices = 786160
+triangles = 1592768
+boundary_edges = 0
+non_manifold_edges = 0
+euler = -10224
+
+[metrics.bbox]
+min = [
+    -30.00000000000001,
+    -30.00000000000001,
+    -0.000000000000003552713678800501,
+]
+max = [
+    29.999999999999986,
+    29.999999999999986,
+    29.999999999999993,
+]

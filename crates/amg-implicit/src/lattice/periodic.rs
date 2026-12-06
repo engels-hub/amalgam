@@ -134,99 +134,112 @@ impl BeamGraph {
         }
         drop(beam_set);
         drop(node_ids);
+        clip_to_region(&positions, &beams, radius, region, ctx)
+    }
+}
 
-        // ── classify the nodes ──
-        let mut d = vec![0.0; positions.len()];
-        region.values(&positions, &mut d);
-        ctx.checkpoint()?;
-        ctx.progress(0.5);
-        let inside = |v: f64| v <= 0.0;
+/// Keeps, cuts or drops the `beams` (node pairs into `positions`) against `region` (`d ≤ 0`
+/// inside) and assembles the graph with strut radius `radius`, dropping short beams and unused
+/// nodes; progress 0.3 → 1.0 (shared by [`BeamGraph::from_periodic`] and
+/// [`BeamGraph::from_conformal`]).
+pub(crate) fn clip_to_region(
+    positions: &[Point3],
+    beams: &[(u32, u32)],
+    radius: f64,
+    region: &dyn ScalarField,
+    ctx: &JobCtx,
+) -> ImplicitResult<BeamGraph> {
+    // ── classify the nodes ──
+    let mut d = vec![0.0; positions.len()];
+    region.values(positions, &mut d);
+    ctx.checkpoint()?;
+    ctx.progress(0.5);
+    let inside = |v: f64| v <= 0.0;
 
-        // ── keep, clip (parallel, in beam order) or drop ──
-        enum Out {
-            Keep(u32, u32),
-            Cut(u32, Point3),
-            Drop,
-        }
-        let outs: Vec<Out> = beams
-            .par_iter()
-            .map(|&(a, b)| {
-                let (ia, ib) = (inside(d[a as usize]), inside(d[b as usize]));
-                match (ia, ib) {
-                    (true, true) => Out::Keep(a, b),
-                    (false, false) => Out::Drop,
-                    _ => {
-                        let (pin, pout, keep) = if ia {
-                            (positions[a as usize], positions[b as usize], a)
+    // ── keep, clip (parallel, in beam order) or drop ──
+    enum Out {
+        Keep(u32, u32),
+        Cut(u32, Point3),
+        Drop,
+    }
+    let outs: Vec<Out> = beams
+        .par_iter()
+        .map(|&(a, b)| {
+            let (ia, ib) = (inside(d[a as usize]), inside(d[b as usize]));
+            match (ia, ib) {
+                (true, true) => Out::Keep(a, b),
+                (false, false) => Out::Drop,
+                _ => {
+                    let (pin, pout, keep) = if ia {
+                        (positions[a as usize], positions[b as usize], a)
+                    } else {
+                        (positions[b as usize], positions[a as usize], b)
+                    };
+                    let (mut t_in, mut t_out) = (0.0f64, 1.0f64);
+                    let len = (pout - pin).length();
+                    while (t_out - t_in) * len > CLIP_TOLERANCE {
+                        let t = 0.5 * (t_in + t_out);
+                        if inside(region.value(pin + (pout - pin) * t)) {
+                            t_in = t;
                         } else {
-                            (positions[b as usize], positions[a as usize], b)
-                        };
-                        let (mut t_in, mut t_out) = (0.0f64, 1.0f64);
-                        let len = (pout - pin).length();
-                        while (t_out - t_in) * len > CLIP_TOLERANCE {
-                            let t = 0.5 * (t_in + t_out);
-                            if inside(region.value(pin + (pout - pin) * t)) {
-                                t_in = t;
-                            } else {
-                                t_out = t;
-                            }
+                            t_out = t;
                         }
-                        Out::Cut(keep, pin + (pout - pin) * t_in)
                     }
+                    Out::Cut(keep, pin + (pout - pin) * t_in)
                 }
-            })
-            .collect();
-        ctx.checkpoint()?;
-        ctx.progress(0.9);
-
-        // ── assemble, dropping short beams and unused nodes ──
-        let mut remap = vec![u32::MAX; positions.len()];
-        let mut nodes: Vec<Point3> = Vec::new();
-        let mut map = |i: u32, nodes: &mut Vec<Point3>| -> u32 {
-            let r = &mut remap[i as usize];
-            if *r == u32::MAX {
-                nodes.push(positions[i as usize]);
-                *r = nodes.len() as u32 - 1;
             }
-            *r
-        };
-        let mut out = Vec::with_capacity(outs.len());
-        for o in outs {
-            let (a, pb) = match o {
-                Out::Drop => continue,
-                Out::Keep(a, b) => {
-                    if (positions[a as usize] - positions[b as usize]).length() < MIN_BEAM_LENGTH {
-                        continue;
-                    }
-                    let a = map(a, &mut nodes);
-                    let b = map(b, &mut nodes);
-                    out.push(Beam {
-                        a,
-                        b,
-                        r_a: radius,
-                        r_b: radius,
-                    });
+        })
+        .collect();
+    ctx.checkpoint()?;
+    ctx.progress(0.9);
+
+    // ── assemble, dropping short beams and unused nodes ──
+    let mut remap = vec![u32::MAX; positions.len()];
+    let mut nodes: Vec<Point3> = Vec::new();
+    let mut map = |i: u32, nodes: &mut Vec<Point3>| -> u32 {
+        let r = &mut remap[i as usize];
+        if *r == u32::MAX {
+            nodes.push(positions[i as usize]);
+            *r = nodes.len() as u32 - 1;
+        }
+        *r
+    };
+    let mut out = Vec::with_capacity(outs.len());
+    for o in outs {
+        let (a, pb) = match o {
+            Out::Drop => continue,
+            Out::Keep(a, b) => {
+                if (positions[a as usize] - positions[b as usize]).length() < MIN_BEAM_LENGTH {
                     continue;
                 }
-                Out::Cut(a, p) => (a, p),
-            };
-            if (positions[a as usize] - pb).length() < MIN_BEAM_LENGTH {
+                let a = map(a, &mut nodes);
+                let b = map(b, &mut nodes);
+                out.push(Beam {
+                    a,
+                    b,
+                    r_a: radius,
+                    r_b: radius,
+                });
                 continue;
             }
-            let a = map(a, &mut nodes);
-            nodes.push(pb);
-            out.push(Beam {
-                a,
-                b: nodes.len() as u32 - 1,
-                r_a: radius,
-                r_b: radius,
-            });
+            Out::Cut(a, p) => (a, p),
+        };
+        if (positions[a as usize] - pb).length() < MIN_BEAM_LENGTH {
+            continue;
         }
-        ctx.progress(1.0);
-        Ok(BeamGraph {
-            nodes,
-            beams: out,
-            ball_radius: None,
-        })
+        let a = map(a, &mut nodes);
+        nodes.push(pb);
+        out.push(Beam {
+            a,
+            b: nodes.len() as u32 - 1,
+            r_a: radius,
+            r_b: radius,
+        });
     }
+    ctx.progress(1.0);
+    Ok(BeamGraph {
+        nodes,
+        beams: out,
+        ball_radius: None,
+    })
 }

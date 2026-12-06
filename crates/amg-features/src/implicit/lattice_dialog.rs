@@ -5,7 +5,11 @@
 //! - **Cell**: the family (surface = TPMS, or struts) as an icon row, then the cell gallery of
 //!   that family with pictograms generated from the cell geometry ([`super::cell_pictogram`]),
 //!   and for surfaces the mode (sheet, network, inverse network) with its own pictograms.
-//! - **Cell size** (one value, or one per axis) and the **Orientation** of the lattice frame.
+//! - **Cell size** (one value, or one per axis) and the **Orientation** of the lattice frame
+//!   (the rotation fields show with **Rotate lattice**, on when the feature is rotated).
+//! - **Mapping** (IMP-09): a box grid, or cells bent around the lattice Z axis (cylindrical:
+//!   cells around and inner radius), around the body's centre (spherical) or along path curves
+//!   (path curves and reach); the orientation fields hide for a path.
 //! - **Thickness**: uniform, or graded by a field (a formula in x, y, z, the distance to a body
 //!   or to picked faces) through a ramp.
 //! - **Skin** with its thickness and the open faces, **Solid regions** (faces and distance),
@@ -21,15 +25,18 @@
 use std::sync::OnceLock;
 
 use amg_core::{Aabb3, Dimension, Point3, Transform, Vec3};
-use amg_doc::{BodyGeom, ComponentId, Design, Evaluated, Expr, Feature, FeatureBox, FeatureError};
+use amg_doc::{
+    BodyGeom, ComponentId, Design, EntityRef, Evaluated, Expr, Feature, FeatureBox, FeatureError,
+};
 use amg_implicit::{StrutCell, TpmsKind, TpmsMode};
 
 use super::DEFAULT_MIN_FEATURE;
 #[cfg(test)]
 use super::ThicknessParam;
 use super::lattice::{
-    BodyFieldParam, CellSizeParam, LatticeCellParam, LatticeFeature, SkinParams, SolidRegionParams,
-    lattice_rotation, lattice_values, min_feature_warnings,
+    BodyFieldParam, CellSizeParam, ConformalParam, ConformalValues, LatticeCellParam,
+    LatticeFeature, SkinParams, SolidRegionParams, conformal_values, lattice_rotation,
+    lattice_values, min_feature_warnings,
 };
 use super::modeling_dialog::{
     BODY, GradedDefaults, OUTPUT, bodies, body_refs, choice, expr, faces_value, graded_fields,
@@ -57,6 +64,9 @@ const PER_AXIS: &str = "per_axis";
 const CELL_Y: &str = "cell_y";
 const CELL_Z: &str = "cell_z";
 const ROT: [&str; 3] = ["rotation_x", "rotation_y", "rotation_z"];
+/// Shows the rotation fields (IMP-09: one row instead of three while the lattice is not
+/// rotated, so the dialog with the Mapping row still fits a 720 pt screen, UI-25).
+const ROTATE: &str = "rotate";
 const SKIN: &str = "skin";
 const SKIN_THICKNESS: &str = "skin_thickness";
 const OPEN_FACES: &str = "open_faces";
@@ -65,6 +75,21 @@ const SOLID_DISTANCE: &str = "solid_distance";
 const MIN_FEATURE: &str = "min_feature";
 const BODY_FIELD: &str = "body_field";
 const BODY_CELL: &str = "body_cell";
+const MAPPING: &str = "mapping";
+const CELLS_AROUND: &str = "cells_around";
+const INNER_RADIUS: &str = "inner_radius";
+const PATH: &str = "path";
+const PATH_RADIUS: &str = "path_radius";
+
+const MAPPINGS: [(&str, &str); 4] = [
+    ("box", "Box grid"),
+    ("cylindrical", "Cylindrical"),
+    ("spherical", "Spherical"),
+    ("path", "Along path"),
+];
+const DEFAULT_CELLS_AROUND: &str = "24";
+const DEFAULT_INNER_RADIUS: &str = "0 mm";
+const DEFAULT_PATH_RADIUS: &str = "10 mm";
 
 const FAMILIES: [(&str, &str); 2] = [("surface", "Surface (TPMS)"), ("strut", "Struts")];
 const TPMS_CELLS: [(&str, &str, TpmsKind); 5] = [
@@ -226,6 +251,19 @@ fn schema() -> &'static DialogSchema {
         let mut cz = expr(CELL_Z, "Cell size Z", "8 mm", DragRange::positive());
         cz.visible_if = Some(per);
         let mut fields = vec![body, family, tpms, mode, strut, size, per_axis, cy, cz];
+        fields.extend(mapping_fields());
+        let not_path = Condition::Not(Box::new(is(MAPPING, "path")));
+        let mut rotate = FieldSpec::new(ROTATE, "Rotate lattice", FieldKind::Bool);
+        rotate.tooltip = Some(
+            "Turn the lattice frame (and a cylindrical or spherical mapping) about world X, Y              and Z."
+                .into(),
+        );
+        rotate.visible_if = Some(not_path.clone());
+        let rotated = Condition::All(vec![
+            not_path,
+            Condition::Is(FieldKey(ROTATE), FieldValue::Bool(true)),
+        ]);
+        fields.push(rotate);
         for (k, l) in ROT.iter().zip(["Rotation X", "Rotation Y", "Rotation Z"]) {
             let mut f = FieldSpec::new(
                 k,
@@ -237,9 +275,10 @@ fn schema() -> &'static DialogSchema {
             );
             f.tooltip = Some(
                 "Rotation of the lattice about world X, then Y, then Z (the lattice is centred \
-                 on the body)."
+                 on the body; a cylindrical or spherical mapping turns with it)."
                     .into(),
             );
+            f.visible_if = Some(rotated.clone());
             fields.push(f);
         }
         fields.extend(graded_fields(THICKNESS));
@@ -330,6 +369,134 @@ fn schema() -> &'static DialogSchema {
     })
 }
 
+/// The mapping fields (IMP-09): the choice, then the fields of the chosen mapping.
+fn mapping_fields() -> Vec<FieldSpec> {
+    let mut mapping = choice(MAPPING, "Mapping", &MAPPINGS);
+    mapping.tooltip = Some(
+        "How the cells are laid out. Box grid: straight rows in the lattice frame. \
+         Cylindrical: around the lattice Z axis through the body's centre (cell size X \
+         radially, Z along the axis). Spherical: around the body's centre. Along path: \
+         following path curves (X and Y across, Z along the path)."
+            .into(),
+    );
+    let round = Condition::Any(vec![is(MAPPING, "cylindrical"), is(MAPPING, "spherical")]);
+    let mut around = FieldSpec::new(
+        CELLS_AROUND,
+        "Cells around",
+        FieldKind::Expr {
+            dim: Dimension::NONE,
+            default: DEFAULT_CELLS_AROUND,
+        },
+    );
+    around.drag_range = Some(DragRange::count(3.0));
+    around.visible_if = Some(round.clone());
+    around.tooltip = Some(
+        "Whole cells around the axis (the lattice closes on itself); the cells widen with the \
+         radius."
+            .into(),
+    );
+    let mut inner = expr(
+        INNER_RADIUS,
+        "Inner radius",
+        DEFAULT_INNER_RADIUS,
+        DragRange::between(0.0, f64::INFINITY),
+    );
+    inner.visible_if = Some(round);
+    inner.tooltip = Some(
+        "Where the radial cells start; the lattice is empty nearer the centre (0: from where \
+         a cell around is half a radial cell)."
+            .into(),
+    );
+    let along = is(MAPPING, "path");
+    let mut path = FieldSpec::new(
+        PATH,
+        "Path curves",
+        FieldKind::Selection {
+            filter: EntityFilter::EDGE | EntityFilter::SKETCH_CURVE,
+            min: 1,
+            max: None,
+        },
+    );
+    path.visible_if = Some(along.clone());
+    path.tooltip = Some("Edges or sketch curves, connected end to end.".into());
+    let mut reach = expr(
+        PATH_RADIUS,
+        "Path radius",
+        DEFAULT_PATH_RADIUS,
+        DragRange::positive(),
+    );
+    reach.visible_if = Some(along);
+    reach.tooltip = Some(
+        "How far from the path the lattice reaches (below the path's smallest bend radius).".into(),
+    );
+    vec![mapping, around, inner, path, reach]
+}
+
+fn mapping_values(v: FieldValues, c: Option<&ConformalParam>, design: &Design) -> FieldValues {
+    let v = v
+        .with(CELLS_AROUND, FieldValue::expr(DEFAULT_CELLS_AROUND))
+        .with(INNER_RADIUS, FieldValue::expr(DEFAULT_INNER_RADIUS))
+        .with(PATH, FieldValue::Selection(Vec::new()))
+        .with(PATH_RADIUS, FieldValue::expr(DEFAULT_PATH_RADIUS));
+    match c {
+        None => v.with(MAPPING, FieldValue::Choice("box")),
+        Some(ConformalParam::Cylindrical {
+            cells_around,
+            inner_radius,
+        }) => v
+            .with(MAPPING, FieldValue::Choice("cylindrical"))
+            .with(CELLS_AROUND, FieldValue::from_expr(cells_around, design))
+            .with(INNER_RADIUS, FieldValue::from_expr(inner_radius, design)),
+        Some(ConformalParam::Spherical {
+            cells_around,
+            inner_radius,
+        }) => v
+            .with(MAPPING, FieldValue::Choice("spherical"))
+            .with(CELLS_AROUND, FieldValue::from_expr(cells_around, design))
+            .with(INNER_RADIUS, FieldValue::from_expr(inner_radius, design)),
+        Some(ConformalParam::Path { path, radius }) => v
+            .with(MAPPING, FieldValue::Choice("path"))
+            .with(PATH, FieldValue::Selection(path.clone()))
+            .with(PATH_RADIUS, FieldValue::from_expr(radius, design)),
+    }
+}
+
+fn read_mapping(v: &FieldValues, errs: &mut FieldErrors) -> Option<ConformalParam> {
+    match v.choice(MAPPING, "box") {
+        Ok("box") => None,
+        Ok("cylindrical") => Some(ConformalParam::Cylindrical {
+            cells_around: read_expr(v, CELLS_AROUND, errs),
+            inner_radius: read_expr(v, INNER_RADIUS, errs),
+        }),
+        Ok("spherical") => Some(ConformalParam::Spherical {
+            cells_around: read_expr(v, CELLS_AROUND, errs),
+            inner_radius: read_expr(v, INNER_RADIUS, errs),
+        }),
+        Ok("path") => {
+            let path: Vec<EntityRef> = match v.selection(PATH) {
+                Ok(sel) => sel.to_vec(),
+                Err(e) => {
+                    errs.0.push(e);
+                    Vec::new()
+                }
+            };
+            Some(ConformalParam::Path {
+                path,
+                radius: read_expr(v, PATH_RADIUS, errs),
+            })
+        }
+        Ok(other) => {
+            errs.0
+                .push((FieldKey(MAPPING), format!("unknown option `{other}`")));
+            None
+        }
+        Err(e) => {
+            errs.0.push(e);
+            None
+        }
+    }
+}
+
 fn cell_choices(c: &LatticeCellParam) -> (&'static str, &'static str, &'static str, &'static str) {
     // (family, tpms cell, tpms mode, strut cell)
     match c {
@@ -358,6 +525,21 @@ fn cell_choices(c: &LatticeCellParam) -> (&'static str, &'static str, &'static s
     }
 }
 
+/// An inline angle that is literally zero (`0`, `0 deg`, `0 rad`, …); a parameter or another
+/// expression counts as rotated, so the dialog shows it.
+fn is_zero_angle(e: &Expr) -> bool {
+    match e {
+        Expr::Inline(src) => {
+            let t = src.as_str().trim();
+            let num = t
+                .trim_end_matches(|c: char| c.is_alphabetic() || c == '°')
+                .trim();
+            num.parse::<f64>().is_ok_and(|x| x == 0.0)
+        }
+        Expr::Param(_) => false,
+    }
+}
+
 fn values(f: &LatticeFeature, design: &Design) -> FieldValues {
     let (family, tc, tm, sc) = cell_choices(&f.cell);
     let mut v = graded_values(&f.thickness, THICKNESS, design)
@@ -381,6 +563,10 @@ fn values(f: &LatticeFeature, design: &Design) -> FieldValues {
     for (k, e) in ROT.iter().zip(&f.rotation) {
         v = v.with(k, FieldValue::from_expr(e, design));
     }
+    v = v.with(
+        ROTATE,
+        FieldValue::Bool(f.rotation.iter().any(|e| !is_zero_angle(e))),
+    );
     v = match &f.skin {
         Some(s) => v
             .with(SKIN, FieldValue::Bool(true))
@@ -412,6 +598,7 @@ fn values(f: &LatticeFeature, design: &Design) -> FieldValues {
             .with(BODY_FIELD, FieldValue::Choice("sampled"))
             .with(BODY_CELL, FieldValue::from_expr(e, design)),
     };
+    v = mapping_values(v, f.conformal.as_ref(), design);
     v.with(OUTPUT, FieldValue::Choice(output_id(f.output)))
 }
 
@@ -513,7 +700,12 @@ fn build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox, Field
     } else {
         CellSizeParam::Uniform(x)
     };
-    let rotation = ROT.map(|k| read_expr(v, k, &mut errs));
+    // Not rotated: no rotation (hidden fields edited earlier don't apply).
+    let rotation = if read_flag(v, ROTATE, &mut errs) {
+        ROT.map(|k| read_expr(v, k, &mut errs))
+    } else {
+        ROT.map(|_| Expr::Inline(amg_doc::ExprSrc("0 deg".into())))
+    };
     let thickness = read_graded(v, &mut errs);
     let skin = read_flag(v, SKIN, &mut errs).then(|| SkinParams {
         thickness: read_expr(v, SKIN_THICKNESS, &mut errs),
@@ -542,6 +734,7 @@ fn build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox, Field
         }
     };
     let output = read_output(v, &mut errs);
+    let conformal = read_mapping(v, &mut errs);
     match (cell, thickness) {
         (Some(cell), Some(thickness)) if errs.is_empty() => Ok(FeatureBox::new(LatticeFeature {
             body,
@@ -554,6 +747,7 @@ fn build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox, Field
             min_feature,
             body_field,
             output,
+            conformal,
         })),
         _ => Err(errs),
     }
@@ -625,6 +819,18 @@ fn guides(
             };
         }
     };
+    let count = |e: &Expr| -> Result<f64, FeatureError> {
+        Ok(design.params().resolve(e, Dimension::NONE, prefs)?.value)
+    };
+    let conformal = match conformal_values(f, &length, &count) {
+        Ok(c) => c,
+        Err(e) => {
+            return DialogGuides {
+                notes: vec![e.to_string()],
+                ..DialogGuides::default()
+            };
+        }
+    };
     let mut g = DialogGuides::default();
     if let Some(b) = f
         .body
@@ -649,19 +855,78 @@ fn guides(
             }
         }
         g.points.push(b.center());
-        let s = b.size();
-        let n = [s.x / v.cell.x, s.y / v.cell.y, s.z / v.cell.z];
-        g.notes.push(format!(
-            "About {:.0} × {:.0} × {:.0} cells across the body's box",
-            n[0].max(1.0),
-            n[1].max(1.0),
-            n[2].max(1.0)
-        ));
+        match &conformal {
+            None => {
+                let s = b.size();
+                let n = [s.x / v.cell.x, s.y / v.cell.y, s.z / v.cell.z];
+                g.notes.push(format!(
+                    "About {:.0} × {:.0} × {:.0} cells across the body's box",
+                    n[0].max(1.0),
+                    n[1].max(1.0),
+                    n[2].max(1.0)
+                ));
+            }
+            Some(c) => g.notes.push(mapping_note(c, &v.cell, b, &frame)),
+        }
     }
     for w in min_feature_warnings(&f.cell, &v) {
         g.notes.push(format!("Warning: {w}"));
     }
     g
+}
+
+/// The guide note of a conformal mapping: the cell size around across the body.
+fn mapping_note(c: &ConformalValues, cell: &Vec3, b: Aabb3, frame: &Transform) -> String {
+    let inv = frame.inverse();
+    let corners: Vec<Point3> = (0..8)
+        .map(|i| {
+            inv.transform_point3(Point3::new(
+                if i & 1 == 0 { b.min.x } else { b.max.x },
+                if i & 2 == 0 { b.min.y } else { b.max.y },
+                if i & 4 == 0 { b.min.z } else { b.max.z },
+            ))
+        })
+        .collect();
+    let tau = std::f64::consts::TAU;
+    match c {
+        ConformalValues::Cylindrical {
+            cells_around,
+            inner_radius,
+        }
+        | ConformalValues::Spherical {
+            cells_around,
+            inner_radius,
+        } => {
+            let spherical = matches!(c, ConformalValues::Spherical { .. });
+            let rmax = corners
+                .iter()
+                .map(|p| {
+                    if spherical {
+                        p.length()
+                    } else {
+                        p.x.hypot(p.y)
+                    }
+                })
+                .fold(0.0, f64::max);
+            let r = super::lattice::conformal_radii(*cells_around, cell.x, *inner_radius, rmax);
+            let n = f64::from(*cells_around);
+            format!(
+                "{} cells around (cell around {:.2}–{:.2} mm from radius {:.2} to {:.2} mm), \
+                 about {:.0} radial cells",
+                cells_around,
+                tau * r[0] / n,
+                tau * r[1] / n,
+                r[0],
+                r[1],
+                ((r[1] - r[0]) / cell.x).max(1.0)
+            )
+        }
+        ConformalValues::Path { radius } => format!(
+            "Cells along the path within {radius:.2} mm (about {:.0} × {:.0} across)",
+            (2.0 * radius / cell.x).max(1.0),
+            (2.0 * radius / cell.y).max(1.0)
+        ),
+    }
 }
 
 inventory::submit! {
@@ -708,6 +973,30 @@ mod tests {
             .with_cell_size(["5 mm", "6 mm", "7 mm"])
             .rotated(["10 deg", "0 deg", "45 deg"])
             .with_skin("1.5 mm", Vec::new()),
+            LatticeFeature::new(
+                b(3),
+                LatticeCellParam::Tpms {
+                    kind: TpmsKind::Gyroid,
+                    mode: TpmsMode::Sheet,
+                },
+                "10 mm",
+                "1 mm",
+            )
+            .with_conformal(ConformalParam::cylindrical("24", "20 mm")),
+            LatticeFeature::new(
+                b(4),
+                LatticeCellParam::Strut(StrutCell::Cubic),
+                "5 mm",
+                "1 mm",
+            )
+            .with_conformal(ConformalParam::spherical("16", "0 mm")),
+            LatticeFeature::new(
+                b(5),
+                LatticeCellParam::Strut(StrutCell::Octet),
+                "4 mm",
+                "1 mm",
+            )
+            .with_conformal(ConformalParam::path(vec![EntityRef::Body(b(6))], "8 mm")),
         ];
         for f in features {
             let v = values(&f, &design);
@@ -716,6 +1005,28 @@ mod tests {
             assert_eq!(back.as_ref(), Some(&f));
             assert!(thickness_of(&v).is_some());
         }
+    }
+
+    #[test]
+    fn rotate_lattice_shows_for_rotations_and_off_means_none() {
+        let design = Design::new("lattice");
+        let plain = LatticeFeature::new(
+            b(1),
+            LatticeCellParam::Strut(StrutCell::Cubic),
+            "5 mm",
+            "1 mm",
+        );
+        let v = values(&plain, &design);
+        assert_eq!(v.get(ROTATE), Some(&FieldValue::Bool(false)));
+        let turned = plain.clone().rotated(["0 deg", "15 deg", "0"]);
+        assert_eq!(
+            values(&turned, &design).get(ROTATE),
+            Some(&FieldValue::Bool(true))
+        );
+        // Rotation values left in hidden fields don't apply.
+        let v = values(&turned, &design).with(ROTATE, FieldValue::Bool(false));
+        let back = build(&v, None).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(back.downcast_ref::<LatticeFeature>(), Some(&plain));
     }
 
     #[test]

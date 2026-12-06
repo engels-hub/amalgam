@@ -19,12 +19,17 @@
 //!
 //! All kinds are evaluated in the lattice frame (`frame`: rigid, lattice → world). Lattice
 //! nodes run on the CPU only; `Backend::Auto` falls back to it.
+//!
+//! A TPMS can follow a conformal map ([`LatticeNode::with_map`], IMP-09, see [`conformal`]);
+//! conformal strut lattices are instanced as beam graphs ([`BeamGraph::from_conformal`]).
 
 pub(crate) mod beams;
+pub mod conformal;
 mod periodic;
 pub(crate) mod strut;
 pub(crate) mod tpms;
 
+pub use conformal::{ConformalMap, CylindricalMap, SphericalMap, SweepMap, UvwMap};
 pub use periodic::{CLIP_TOLERANCE, MAX_BEAMS, MIN_BEAM_LENGTH};
 
 use std::sync::Arc;
@@ -107,7 +112,8 @@ pub enum LatticeKind {
 }
 
 /// An unbounded lattice. Build it with [`LatticeNode::tpms`], [`LatticeNode::strut`] or
-/// [`LatticeNode::beams`] (`#[non_exhaustive]`: IMP-09 adds a conformal map).
+/// [`LatticeNode::beams`], then [`LatticeNode::with_cell`], [`LatticeNode::with_frame`] and
+/// (TPMS only) [`LatticeNode::with_map`].
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct LatticeNode {
@@ -120,6 +126,11 @@ pub struct LatticeNode {
     /// Wall thickness (TPMS sheet), strut diameter (struts), level offset `c` (TPMS network),
     /// mm; ignored for beams.
     pub thickness: Scalar,
+    /// IMP-09: a conformal map (lattice frame → lattice coordinates in cells); `None` =
+    /// periodic in `frame` with `cell`. TPMS only (`cell` is then ignored: the map holds the
+    /// cell sizes); a conformal strut lattice is a beam graph
+    /// ([`BeamGraph::from_conformal`]).
+    pub map: Option<Arc<ConformalMap>>,
 }
 
 impl LatticeNode {
@@ -130,6 +141,7 @@ impl LatticeNode {
             cell: Vec3::splat(cell),
             frame: Transform::IDENTITY,
             thickness,
+            map: None,
         }
     }
 
@@ -140,6 +152,7 @@ impl LatticeNode {
             cell: Vec3::splat(cell),
             frame: Transform::IDENTITY,
             thickness,
+            map: None,
         }
     }
 
@@ -150,6 +163,7 @@ impl LatticeNode {
             cell: Vec3::ONE,
             frame: Transform::IDENTITY,
             thickness: Scalar::Const(0.0),
+            map: None,
         }
     }
 
@@ -162,6 +176,12 @@ impl LatticeNode {
     /// With a rigid lattice frame (lattice → world).
     pub fn with_frame(mut self, frame: Transform) -> LatticeNode {
         self.frame = frame;
+        self
+    }
+
+    /// With a conformal map (IMP-09; TPMS only, the map is applied in the lattice frame).
+    pub fn with_map(mut self, map: impl Into<ConformalMap>) -> LatticeNode {
+        self.map = Some(Arc::new(map.into()));
         self
     }
 }
