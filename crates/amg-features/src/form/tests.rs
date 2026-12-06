@@ -405,7 +405,8 @@ fn convert_new_body_keeps_the_form_and_bad_inputs_fail() {
     let mut conv = FormConvertFeature::mesh(body(f), 0.1);
     conv.output = OutputMode::NewBody;
     let c = fx.add(conv);
-    // A second convert of the (now converted? no: NewBody keeps it) form to B-rep: not yet.
+    // NewBody keeps the form, so it can also be converted to a B-rep (FRM-06): a solid with
+    // an OCCT backend, a kernel error without one.
     let brep = fx.add(FormConvertFeature {
         body: body(f),
         target: ConvertTarget::Brep(amg_subd::convert::BrepOpts::default()),
@@ -419,9 +420,15 @@ fn convert_new_body_keeps_the_form_and_bad_inputs_fail() {
         "form kept"
     );
     assert!(fx.mesh(body(c)).face_count() > 0);
-    match fx.health(brep) {
-        Health::Error(d) => assert!(d.message.contains("FRM-06"), "{}", d.message),
-        other => panic!("{other:?}"),
+    if amg_brep::kernel_version().starts_with("occt-none") {
+        assert!(
+            matches!(fx.health(brep), Health::Error(_)),
+            "{:?}",
+            fx.health(brep)
+        );
+    } else {
+        assert_eq!(fx.health(brep), Health::Ok);
+        assert!(matches!(fx.geom(body(brep)), Some(BodyGeom::Solid(_))));
     }
     // Converting the mesh body (not a form) fails with NotAForm.
     let again = fx.add(FormConvertFeature::mesh(body(c), 0.1));
@@ -435,6 +442,14 @@ fn convert_new_body_keeps_the_form_and_bad_inputs_fail() {
     assert!(amg_doc::Feature::validate(&bad).is_err());
     let nan = FormConvertFeature::mesh(body(f), f64::NAN);
     assert!(amg_doc::Feature::validate(&nan).is_err());
+    let bad_sew = FormConvertFeature::brep(
+        body(f),
+        amg_subd::convert::BrepOpts {
+            sew_tol: 0.0,
+            ..Default::default()
+        },
+    );
+    assert!(amg_doc::Feature::validate(&bad_sew).is_err());
 }
 
 #[test]
@@ -538,4 +553,198 @@ fn mesh_for_export_is_cancellable_and_stores_nothing_when_cancelled() {
             .unwrap()
             .content_hash()
     );
+}
+
+// ----------------------------------------------------------------- B-rep naming (FRM-06)
+
+/// S09 FRM-06 Done-when 5: a fillet on a converted edge keeps its reference after a form edit
+/// elsewhere (the B-rep faces are named from the cage faces, `FormFace#<face tag>`).
+#[cfg(feature = "occt")]
+mod brep_naming {
+    use amg_brep::{BrepKernel, SubKind};
+    use amg_doc::naming::{GeomSource, KernelGeom, default_kernel, topo_ref_at};
+    use amg_doc::{EntityRef, MatchQuality, TopoKind, TopoRef};
+
+    use super::*;
+    use crate::solid::fillet::Fillet;
+    use amg_subd::convert::BrepOpts;
+
+    /// A 30 mm box form, 3 × 3 quads per side, all 12 cube edges infinitely sharp.
+    fn creased_box() -> SubdCage {
+        let n = 3;
+        let (lat, faces) = lattice_box(n);
+        let mut b = CageBuilder::new(SubdOptions::default());
+        for c in &lat {
+            b.vertex(Point3::new(
+                10.0 * f64::from(c[0]),
+                10.0 * f64::from(c[1]),
+                10.0 * f64::from(c[2]),
+            ));
+        }
+        for f in &faces {
+            let ids: Vec<VertId> = f.iter().map(|&i| VertId(i)).collect();
+            b.face(&ids).unwrap();
+        }
+        // An edge is on a cube edge when both ends lie on the same two box sides.
+        let on_cube_edge = |a: [u32; 3], c: [u32; 3]| {
+            (0..3)
+                .filter(|&k| a[k] == c[k] && (a[k] == 0 || a[k] == n))
+                .count()
+                >= 2
+        };
+        let mut done = std::collections::HashSet::new();
+        for f in &faces {
+            for i in 0..4 {
+                let (p, q) = (f[i], f[(i + 1) % 4]);
+                if on_cube_edge(lat[p as usize], lat[q as usize])
+                    && done.insert((p.min(q), p.max(q)))
+                {
+                    b.crease(VertId(p), VertId(q), SHARPNESS_INFINITE).unwrap();
+                }
+            }
+        }
+        b.finish(&Tolerance::DEFAULT).unwrap()
+    }
+
+    /// The edge of `body` whose centroid is nearest `near`, as a picked reference.
+    fn pick_edge(fx: &Fixture, body: BodyId, near: [f64; 3]) -> TopoRef {
+        let ev: &amg_doc::Evaluated = fx.doc.evaluated();
+        let geom = KernelGeom::new(ev, default_kernel());
+        let near = Point3::from_array(near);
+        let mut found: Vec<(f64, u32)> = GeomSource::all(&geom, body, TopoKind::Edge)
+            .into_iter()
+            .map(|(i, fp)| ((fp.centroid - near).length(), i))
+            .collect();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(found[1].0 - found[0].0 > 1e-6, "tied pick near {near:?}");
+        let mut r = topo_ref_at(ev, default_kernel(), body, TopoKind::Edge, found[0].1).unwrap();
+        r.key = 1;
+        r
+    }
+
+    fn shape(fx: &Fixture, b: BodyId) -> amg_brep::Shape {
+        match fx.geom(b) {
+            Some(BodyGeom::Solid(s)) => s.brep().expect("a B-rep").clone(),
+            other => panic!("not a solid: {other:?}"),
+        }
+    }
+
+    /// The fillet's first reference: match quality and the current reference.
+    fn resolution(fx: &Fixture, f: FeatureId) -> (MatchQuality, TopoRef) {
+        let node = fx.doc.evaluated().node(f).unwrap();
+        let rec = &node.resolutions[0];
+        let q = rec.result.as_ref().expect("resolved")[0].quality;
+        let Some(EntityRef::Topo(t)) = rec.current.first() else {
+            panic!("{rec:?}");
+        };
+        (q, t.clone())
+    }
+
+    #[test]
+    fn subd_to_brep_fillet_keeps_its_edge_after_a_form_edit() {
+        let mut fx = Fixture::new();
+        crate::solid::link();
+        let cage = creased_box();
+        let f = fx.add(FormFeature::new(cage.clone()));
+        let conv = fx.add(FormConvertFeature::brep(body(f), BrepOpts::default()));
+        fx.recompute();
+        assert_eq!(fx.health(conv), Health::Ok);
+        let converted = shape(&fx, body(f));
+        assert_eq!(converted.count(SubKind::Face), 54);
+        // The middle piece of the top front cube edge (y = 0, z = 30).
+        let e = pick_edge(&fx, body(f), [15.0, 0.0, 30.0]);
+        assert!(
+            format!("{:?}", e.name).contains(FORM_FACE_ROLE),
+            "{:?}",
+            e.name
+        );
+        let fil = fx.add(Fillet::constant(vec![e.clone()], "2 mm"));
+        fx.recompute();
+        assert_eq!(fx.health(fil), Health::Ok);
+        let before = shape(&fx, body(f));
+        let (q, _) = resolution(&fx, fil);
+        assert_eq!(q, MatchQuality::Exact);
+
+        // Edit the form far from that edge: pull the bottom face's inner vertices down.
+        let moved: Vec<_> = cage
+            .vertices()
+            .filter(|&v| {
+                let p = cage.position(v);
+                p.z.abs() < 1e-9 && p.x > 1.0 && p.x < 29.0 && p.y > 1.0 && p.y < 29.0
+            })
+            .map(|v| (v, cage.position(v) - Vec3::new(0.0, 0.0, 6.0)))
+            .collect();
+        assert_eq!(moved.len(), 4);
+        fx.edit(f, FormFeature::new(cage.with_positions(&moved).unwrap()));
+        fx.recompute();
+        assert_eq!(fx.health(conv), Health::Ok);
+        assert_eq!(
+            fx.health(fil),
+            Health::Ok,
+            "the fillet still finds its edge"
+        );
+        let (q, now) = resolution(&fx, fil);
+        assert_eq!(q, MatchQuality::Exact, "resolved by name, not by geometry");
+        assert_eq!(now.name, e.name, "the same name");
+        let after = shape(&fx, body(f));
+        let k = default_kernel();
+        let (v0, v1) = (
+            k.mass_props(&before).unwrap().volume,
+            k.mass_props(&after).unwrap().volume,
+        );
+        eprintln!("fillet volume before {v0}, after the edit {v1}");
+        assert!(v1 > v0, "the bottom moved down: more volume");
+        assert_eq!(
+            before.count(SubKind::Face),
+            after.count(SubKind::Face),
+            "the same fillet topology"
+        );
+        golden("subd_to_brep_fillet_after_edit", &after);
+    }
+
+    /// Topology and volume of `s` against `tests/golden/subd/<case>.toml` (`AMG_BLESS=1`
+    /// writes it).
+    fn golden(case: &str, s: &amg_brep::Shape) {
+        #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        struct Golden {
+            faces: u32,
+            edges: u32,
+            vertices: u32,
+            volume: f64,
+            area: f64,
+        }
+        let mp = default_kernel().mass_props(s).unwrap();
+        let got = Golden {
+            faces: s.count(SubKind::Face),
+            edges: s.count(SubKind::Edge),
+            vertices: s.count(SubKind::Vertex),
+            volume: mp.volume,
+            area: mp.area,
+        };
+        let path = amg_testkit::golden_dir()
+            .join("subd")
+            .join(format!("{case}.toml"));
+        if std::env::var("AMG_BLESS").is_ok_and(|v| v == "1") {
+            assert!(std::env::var_os("CI").is_none_or(|v| v.is_empty()));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text = format!(
+                "# Fillet on a converted Form edge after a form edit (S09 FRM-06). Written by \
+                 `AMG_BLESS=1`.\n\n{}",
+                toml::to_string(&got).unwrap()
+            );
+            std::fs::write(&path, text).unwrap();
+            return;
+        }
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("{}: {e}; bless it with AMG_BLESS=1", path.display()));
+        let want: Golden = toml::from_str(&text).unwrap();
+        assert_eq!(
+            (got.faces, got.edges, got.vertices),
+            (want.faces, want.edges, want.vertices),
+            "{case}: topology"
+        );
+        for (g, w) in [(got.volume, want.volume), (got.area, want.area)] {
+            assert!((g - w).abs() <= 1e-6 * w.abs(), "{case}: {g} vs {w}");
+        }
+    }
 }

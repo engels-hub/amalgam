@@ -1019,6 +1019,41 @@ impl PatchTable {
         self.roots[start as usize + usize::from(sub)]
     }
 
+    /// Number of sub-domains of root face `face` (1 for a quad, `n` for an n-gon; 0 if the
+    /// face is not in the cage).
+    pub(crate) fn sub_count(&self, face: FaceId) -> u8 {
+        let fi = face.0 as usize;
+        if self.root_start.get(fi).copied().unwrap_or(NONE) == NONE {
+            0
+        } else {
+            self.root_count[fi]
+        }
+    }
+
+    /// Every leaf of `(face, sub)` as an axis-aligned square of its `uv` domain: `(min corner,
+    /// side length, is an end cap)`, in quadtree order (FRM-06 conversion).
+    pub(crate) fn leaf_squares(&self, face: FaceId, sub: u8) -> Vec<([f64; 2], f64, bool)> {
+        let mut out = Vec::new();
+        let mut stack = vec![self.root(face, sub)];
+        while let Some(n) = stack.pop() {
+            match self.nodes[n as usize] {
+                Node::Inner(ch) => stack.extend(ch.iter().rev()),
+                Node::Leaf(p) => {
+                    let pa = &self.patches[p as usize];
+                    let fr = pa.frame;
+                    let cs = [0, 1, 2, 3].map(|k| fr.corner(k));
+                    let lo = [
+                        cs.iter().map(|c| c[0]).fold(f64::INFINITY, f64::min),
+                        cs.iter().map(|c| c[1]).fold(f64::INFINITY, f64::min),
+                    ];
+                    let size = fr.u[0].abs() + fr.u[1].abs();
+                    out.push((lo, size, matches!(pa.kind, Kind::EndCap(_))));
+                }
+            }
+        }
+        out
+    }
+
     /// Leaf patch containing `uv` of `(face, sub)` and the parameter in it.
     pub(crate) fn locate(&self, face: FaceId, sub: u8, uv: [f64; 2]) -> (usize, [f64; 2]) {
         let mut st = [uv[0].clamp(0.0, 1.0), uv[1].clamp(0.0, 1.0)];

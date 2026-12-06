@@ -1,0 +1,18 @@
+# SubD → B-rep conversion of subd_to_brep_quadball (S09 FRM-06). Written by `AMG_BLESS=1`.
+
+[patches]
+patches = 96
+ev_patches = 24
+extraordinary_vertices = 8
+max_g1_angle_ev = 0.0032653802585920644
+max_deviation_ev = 0.0019916858424827684
+
+[brep]
+solids = 1
+faces = 96
+edges = 192
+vertices = 98
+volume = 29048.60404966264
+area = 4575.929773674694
+bbox_min = [-18.653789755394204, -18.653789755394204, -18.653789755394204]
+bbox_max = [18.653789755394204, 18.653789755394204, 18.653789755394204]

@@ -185,3 +185,185 @@ pub fn extraordinary_count(c: &SubdCage) -> usize {
         })
         .count()
 }
+
+// ----- primitive cages (FRM-06 tests; FRM-02 primitives do not exist yet) -----------------
+
+/// A cage from positions and CCW faces (default options, no creases).
+pub fn from_polygons(pos: &[Point3], faces: &[Vec<u32>]) -> SubdCage {
+    SubdCage::from_polygons(pos, faces, SubdOptions::default(), &Tolerance::DEFAULT)
+        .expect("primitive cage")
+}
+
+/// Box form: `n × n` quads per side of a `size` cube (Fusion box, no creases).
+pub fn prim_box(n: u32, size: f64) -> SubdCage {
+    let (lat, faces) = lattice_box(n);
+    let s = size / f64::from(n);
+    let pos: Vec<Point3> = lat
+        .iter()
+        .map(|c| {
+            Point3::new(
+                f64::from(c[0]) * s,
+                f64::from(c[1]) * s,
+                f64::from(c[2]) * s,
+            )
+        })
+        .collect();
+    from_polygons(&pos, &faces)
+}
+
+/// Quadball: an `n × n`-per-side box projected onto a sphere of radius `r`.
+pub fn prim_quadball(n: u32, r: f64) -> SubdCage {
+    let (lat, faces) = lattice_box(n);
+    let pos: Vec<Point3> = lat
+        .iter()
+        .map(|c| {
+            Vec3::new(
+                f64::from(c[0]) / f64::from(n) - 0.5,
+                f64::from(c[1]) / f64::from(n) - 0.5,
+                f64::from(c[2]) / f64::from(n) - 0.5,
+            )
+            .normalize()
+                * r
+        })
+        .collect();
+    from_polygons(&pos, &faces)
+}
+
+/// Ring of `around` points of radius `r` at height `z`.
+fn ring(around: u32, r: f64, z: f64) -> Vec<Point3> {
+    (0..around)
+        .map(|i| {
+            let a = std::f64::consts::TAU * f64::from(i) / f64::from(around);
+            Point3::new(r * a.cos(), r * a.sin(), z)
+        })
+        .collect()
+}
+
+/// Quad strips between consecutive rings (`rings` rings of `around` points, CCW from outside
+/// for rings stacked along +z).
+fn tube_faces(around: u32, rings: u32, closed: bool) -> Vec<Vec<u32>> {
+    let mut faces = Vec::new();
+    let strips = if closed { rings } else { rings - 1 };
+    for k in 0..strips {
+        let k2 = (k + 1) % rings;
+        for i in 0..around {
+            let j = (i + 1) % around;
+            faces.push(vec![
+                k * around + i,
+                k * around + j,
+                k2 * around + j,
+                k2 * around + i,
+            ]);
+        }
+    }
+    faces
+}
+
+/// Cylinder form: `around` faces around, `height_faces` along the axis, radius `r`, height
+/// `h`, closed by two n-gon caps (or open).
+pub fn prim_cylinder(around: u32, height_faces: u32, r: f64, h: f64, caps: bool) -> SubdCage {
+    let mut pos = Vec::new();
+    for k in 0..=height_faces {
+        pos.extend(ring(around, r, h * f64::from(k) / f64::from(height_faces)));
+    }
+    let mut faces = tube_faces(around, height_faces + 1, false);
+    if caps {
+        faces.push((0..around).rev().collect());
+        faces.push((0..around).map(|i| height_faces * around + i).collect());
+    }
+    from_polygons(&pos, &faces)
+}
+
+/// Sphere form: `lon` faces around, `lat` faces pole to pole (triangle fans at the poles).
+pub fn prim_sphere(lon: u32, lat: u32, r: f64) -> SubdCage {
+    let mut pos = vec![Point3::new(0.0, 0.0, -r)];
+    for k in 1..lat {
+        let phi =
+            std::f64::consts::PI * f64::from(k) / f64::from(lat) - std::f64::consts::FRAC_PI_2;
+        pos.extend(ring(lon, r * phi.cos(), r * phi.sin()));
+    }
+    let top = pos.len() as u32;
+    pos.push(Point3::new(0.0, 0.0, r));
+    let at = |k: u32, i: u32| 1 + k * lon + i % lon;
+    let mut faces = Vec::new();
+    for i in 0..lon {
+        faces.push(vec![0, at(0, i + 1), at(0, i)]);
+        faces.push(vec![top, at(lat - 2, i), at(lat - 2, i + 1)]);
+    }
+    for k in 0..lat - 2 {
+        for i in 0..lon {
+            faces.push(vec![at(k, i), at(k, i + 1), at(k + 1, i + 1), at(k + 1, i)]);
+        }
+    }
+    from_polygons(&pos, &faces)
+}
+
+/// Torus form: `around` × `tube` quads, all regular.
+pub fn prim_torus(around: u32, tube: u32, major: f64, minor: f64) -> SubdCage {
+    let mut pos = Vec::new();
+    for i in 0..around {
+        let a = std::f64::consts::TAU * f64::from(i) / f64::from(around);
+        for j in 0..tube {
+            let b = std::f64::consts::TAU * f64::from(j) / f64::from(tube);
+            let rr = major + minor * b.cos();
+            pos.push(Point3::new(rr * a.cos(), rr * a.sin(), minor * b.sin()));
+        }
+    }
+    let at = |i: u32, j: u32| (i % around) * tube + j % tube;
+    let mut faces = Vec::new();
+    for i in 0..around {
+        for j in 0..tube {
+            faces.push(vec![at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]);
+        }
+    }
+    from_polygons(&pos, &faces)
+}
+
+/// Plane form: open `nx × ny` grid of `size` × `size` mm.
+pub fn prim_plane(nx: u32, ny: u32, size: f64) -> SubdCage {
+    let mut pos = Vec::new();
+    for j in 0..=ny {
+        for i in 0..=nx {
+            pos.push(Point3::new(
+                size * f64::from(i) / f64::from(nx),
+                size * f64::from(j) / f64::from(ny),
+                2.0 * ((f64::from(i) * 0.7).sin() + (f64::from(j) * 0.5).cos()),
+            ));
+        }
+    }
+    let at = |i: u32, j: u32| j * (nx + 1) + i;
+    let mut faces = Vec::new();
+    for j in 0..ny {
+        for i in 0..nx {
+            faces.push(vec![at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]);
+        }
+    }
+    from_polygons(&pos, &faces)
+}
+
+/// Face form: one quad.
+pub fn prim_face() -> SubdCage {
+    let pos = [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(20.0, 0.0, 1.0),
+        Point3::new(22.0, 18.0, 0.0),
+        Point3::new(-1.0, 20.0, 2.0),
+    ];
+    from_polygons(&pos, &[vec![0, 1, 2, 3]])
+}
+
+/// Pipe form: an open tube of `around` faces along a bent path of `segments` steps.
+pub fn prim_pipe(around: u32, segments: u32, r: f64) -> SubdCage {
+    let mut pos = Vec::new();
+    for k in 0..=segments {
+        let t = f64::from(k) / f64::from(segments);
+        let bend = 0.8 * t;
+        let centre = Point3::new(30.0 * bend.sin(), 0.0, 30.0 * t);
+        for p in ring(around, r, 0.0) {
+            // Rotate the ring about y by `bend`, then move it to the centre.
+            let (s, c) = bend.sin_cos();
+            pos.push(centre + Vec3::new(p.x * c, p.y, -p.x * s));
+        }
+    }
+    from_polygons(&pos, &tube_faces(around, segments + 1, false))
+}
