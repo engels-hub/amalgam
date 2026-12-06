@@ -1,5 +1,6 @@
-//! Refinement and evaluation (S09 FRM-01 uniform refinement and limit masks; FRM-15 adds the
-//! patch table and stencils).
+//! Refinement and evaluation (S09 FRM-01 uniform refinement and limit masks; FRM-15 exact
+//! evaluation with the feature-adaptive [`PatchTable`] and display stencils
+//! [`StencilTable`]).
 //!
 //! The rules are OpenSubdiv's (`Sdc` Catmark scheme, v3.6.0): smooth, dart, crease and corner
 //! vertex rules, semi-sharp creases with Uniform or Chaikin decay, both boundary modes, both
@@ -8,12 +9,20 @@
 //! 1e-12 × the cage's bounding-box diagonal.
 
 mod level;
+mod local;
+mod patch;
+mod query;
+mod stencil;
 
 use amg_core::{Dir3, Point3, Vec3};
 use rayon::prelude::*;
 
 use crate::cage::{FaceId, SubdCage};
 pub(crate) use level::Level;
+pub use patch::{
+    ClosestPoint, DEFAULT_ISOLATION_LEVEL, MAX_ISOLATION_LEVEL, PatchTable, SurfaceEval,
+};
+pub use stencil::StencilTable;
 
 /// Highest uniform refinement level.
 pub const MAX_LEVEL: u8 = 6;

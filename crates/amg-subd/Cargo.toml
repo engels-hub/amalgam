@@ -44,5 +44,13 @@ required-features = ["osd-oracle"]
 name = "refine"
 harness = false
 
+[[bench]]
+name = "stencils"
+harness = false
+
+[[bench]]
+name = "patch_table"
+harness = false
+
 [lints]
 workspace = true

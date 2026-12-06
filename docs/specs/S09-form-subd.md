@@ -217,27 +217,44 @@ pub mod eval {
     pub fn limit_of_vertices(cage: &SubdCage) -> Vec<LimitSample>;              // FRM-01
 
     /// Exact evaluation (FRM-15): feature-adaptive patches, Gregory end caps.
-    pub struct PatchTable { /* … */ }
+    pub const DEFAULT_ISOLATION_LEVEL: u8 = 6;                                  // FRM-15
+    pub const MAX_ISOLATION_LEVEL: u8 = 10;                                     // FRM-15
+    pub struct PatchTable { /* … */ }                                           // Send + Sync
     #[derive(Copy, Clone, Debug, PartialEq)]
     pub struct SurfaceEval { pub point: Point3, pub du: Vec3, pub dv: Vec3,
                              pub duu: Vec3, pub duv: Vec3, pub dvv: Vec3 }
+    impl SurfaceEval { pub fn normal(&self) -> Option<Vec3>; }                  // FRM-15: unit du × dv
     #[derive(Copy, Clone, Debug, PartialEq)]
-    pub struct ClosestPoint { pub face: FaceId, pub uv: [f64; 2], pub point: Point3, pub distance: f64 }
+    pub struct ClosestPoint { pub face: FaceId, pub sub: u8 /* FRM-15 */, pub uv: [f64; 2],
+                              pub point: Point3, pub distance: f64 }
     impl PatchTable {
+        /// Level clamped to 1..=MAX_ISOLATION_LEVEL; parallel over root faces, deterministic.
         pub fn build(cage: &SubdCage, isolation_level: u8 /* default 6, max 10 */) -> PatchTable;
+        pub fn isolation_level(&self) -> u8;                                    // FRM-15
+        pub fn patch_count(&self) -> usize;                                     // FRM-15
+        pub fn end_cap_count(&self) -> usize;                                   // FRM-15
         /// `uv` in the root face's domain [0,1]²; n-gons use n sub-domains (`sub`).
+        /// Quads: (0,0) at face_vertices[0], (1,0) at [1], (0,1) at the last vertex; `sub` is 0.
+        /// n-gon sub j: the level-1 quad at corner j, (0,0) at vertex j, (1,0) at the midpoint
+        /// towards j+1, (1,1) at the centre, (0,1) at the midpoint towards j−1.
         pub fn eval(&self, face: FaceId, sub: u8, uv: [f64; 2]) -> SurfaceEval;
         pub fn closest_point(&self, p: Point3, max_dist: f64) -> Option<ClosestPoint>;
         pub fn ray_cast(&self, ray: &Ray3, max_t: f64) -> Option<(f64, ClosestPoint)>;
     }
 
     /// Display points as fixed linear combinations of cage vertices (FRM-15).
-    pub struct StencilTable { /* sparse rows (f64), row index per cage vertex */ }
+    pub struct StencilTable { /* B-spline blocks + sparse rows (f64), reverse index per cage vertex */ }
     impl StencilTable {
+        /// Same level clamping and output layout as `refine(cage, level)`.
         pub fn build(cage: &SubdCage, level: u8) -> StencilTable;
+        pub fn level(&self) -> u8;                                              // FRM-15
+        pub fn len(&self) -> usize;          /* display points */               // FRM-15
+        pub fn is_empty(&self) -> bool;                                         // FRM-15
+        pub fn counts(&self) -> (usize, usize); /* (block, sparse) points */    // FRM-15
         /// Recompute every display point and normal from cage positions.
         pub fn apply(&self, cage: &SubdCage, out: &mut LimitMesh);
-        /// Recompute only rows that depend on `moved`; returns the touched display vertices.
+        /// Recompute only rows that depend on `moved`; returns the touched display vertices
+        /// (sorted, unique). Falls back to `apply` when `out` does not hold this table's mesh.
         pub fn apply_partial(&self, cage: &SubdCage, moved: &[VertId], out: &mut LimitMesh) -> Vec<u32>;
     }
 }
@@ -483,7 +500,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 | ID | Title | Deps | Pri | Status | Done when |
 |---|---|---|---|---|---|
 | FRM-01 | Control cage + uniform refinement: `SubdCage` (n-gon half-edge, stable ids, sharpness/freeze tags, validation, `AMGS` encoding, blake3 hash, `CageBuilder`), `SubdOptions`, Catmull–Clark refinement with OpenSubdiv rules (smooth/crease/corner/dart, semi-sharp Uniform and Chaikin, both boundary modes, both triangle rules), limit masks, `refine`, `limit_of_vertices`; `osd-oracle` fixture tool + committed fixtures | MESH-01 | P2 | Done | 1. On the fixture set (note §2: every rule, sharpness 0.5/1.5/2.5, Chaikin on/off, both boundary modes, both triangle rules, valence 3/5/6/8, pentagons), refined points at levels 1–3 and limit points match the committed OpenSubdiv fixtures within 1e-12 × bbox diagonal. 2. `AMGS` round trip is bit-exact and the hash is equal across runs and 1/4/16 threads; a corrupted byte fails decode with `Encoding`. 3. `from_polygons` rejects non-manifold and inconsistently oriented input with the offending element (proptest, 512 cases). 4. Ids are never reused across 1 000 random edits (proptest). 5. `refine` of C2 at level 3 < 20 ms. |
-| FRM-15 | Exact evaluation and stencils: `PatchTable` (feature-adaptive, bicubic B-spline regular patches incl. boundary/crease phantom rules, Gregory end caps, `eval` with 2nd derivatives, `closest_point`, `ray_cast`), `StencilTable` (`apply`, `apply_partial`) | FRM-01 | P2 | Todo | 1. `PatchTable::eval` at the refined vertex parameters equals `refine` limit points within 1e-9 × diagonal (levels 1–4, fixture set); on regular faces it equals the analytic bicubic B-spline within 1e-12. 2. Near extraordinary vertices (valence 3, 5, 8), eval differs from Stam's exact evaluation (test-only implementation) by ≤ 1e-6 × diagonal at isolation level 6. 3. `closest_point` of 10 k random points within 5 mm of C2 agrees with dense-sampling brute force within 1e-6 mm. 4. `StencilTable::apply` equals `refine` within 1e-12 × diagonal; `apply_partial` after moving 10 vertices equals a full `apply`. 5. `apply` on C2 at level 3 < 2 ms (8 cores); stencil build < 100 ms. |
+| FRM-15 | Exact evaluation and stencils: `PatchTable` (feature-adaptive, bicubic B-spline regular patches incl. boundary/crease phantom rules, Gregory end caps, `eval` with 2nd derivatives, `closest_point`, `ray_cast`), `StencilTable` (`apply`, `apply_partial`) | FRM-01 | P2 | Review | 1. *(Amended by the coordinator 2026-12-06, pending the owner, QUESTIONS #113.)* `PatchTable::eval` at the refined vertex parameters equals `refine` limit points within 1e-9 × diagonal (levels 1–4, fixture set), excluding vertices whose OpenSubdiv limit mask is inexact (next to a still-decaying semi-sharp edge, darts), whose count is recorded; on regular faces it equals the analytic bicubic B-spline within 1e-12. *(Original: `PatchTable::eval` at the refined vertex parameters equals `refine` limit points within 1e-9 × diagonal (levels 1–4, fixture set); on regular faces it equals the analytic bicubic B-spline within 1e-12.)* 2. Near extraordinary vertices (valence 3, 5, 8), eval differs from Stam's exact evaluation (test-only implementation) by ≤ 1e-6 × diagonal at isolation level 6. 3. `closest_point` of 10 k random points within 5 mm of C2 agrees with dense-sampling brute force within 1e-6 mm. 4. `StencilTable::apply` equals `refine` within 1e-12 × diagonal; `apply_partial` after moving 10 vertices equals a full `apply`. 5. `apply` on C2 at level 3 < 2 ms (8 cores); stencil build < 100 ms. |
 | FRM-16 | Form bodies in the timeline: swap `amg-doc` `SubdMesh` stub, body codec arm (`AMGS`), `SubdMesh` caches, `to_mesh`/`to_mesh_tol`, `amg-features::form` base (`input_form`, errors), `FormFeature` (`form.create`), `FormConvertFeature` with `ConvertTarget::Mesh`, `mesh_for_export` cache | FRM-15, DOC-05, MESH-16 | P2 | Todo | 1. A `form.create` with C1 is undoable (undo/redo restores the exact cage hash), round-trips through `design.json` bit-exactly and survives `.amg` save/load with an equal cage hash. 2. Ten successive cage edits give ten undo steps, each restoring the previous hash. 3. `form.convert` (Mesh, chord 0.01 mm) on closed C1 gives a closed, oriented, manifold mesh (MESH-02 report clean) whose max distance to the limit surface (FRM-15 `closest_point` on 10 k samples) is ≤ 0.01 mm. 4. A second `mesh_for_export` call with the same inputs returns the same `Arc` in < 1 ms. 5. `cargo nextest run -p amg-doc` still passes. |
 | FRM-17 | Form environment shell in `amg-ui::form`: Create Form (creates the node, enters `form.edit`), FORM contextual tab and groups, Finish Form (commit, exit, add/update `form.convert` per `FinishOutput`), re-enter via timeline edit (`EditAction::StartTool`), display modes box/control frame/smooth, control-frame overlays, `FormTessellator` | FRM-16, UI-02, UI-05, UI-20, RND-07 | P2 | Todo | 1. Kittest: Create Form shows the FORM tab and hides it after Finish; Esc cancels and leaves no node. 2. Finish with `FinishOutput::Brep` adds exactly one `form.convert` after the form node; re-entering and finishing again does not add a second. 3. Ctrl+1/2/3 switch display modes (snapshot test on WARP for each). 4. A C2 body displays at Normal quality without a UI frame > 16 ms (tessellation on a job, latest-wins). 5. Display sub-ids map back to the right root `FaceId` (PickMap round trip for every face of C1). |
 | FRM-02 | Form primitives: box, plane, cylinder, sphere, torus, quadball, face, pipe with Fusion's parameters and primitive symmetry; their dialogs (generic UI-05 dialogs in the FORM tab, live preview) | FRM-17 | P2 | Todo | 1. Each primitive builds a valid cage for face counts 1..=16 per direction (closed for box, cylinder with caps, sphere, torus, quadball). 2. Golden tests per primitive (volume and area of the level-4 limit mesh, bbox, vertex/face counts), e.g. sphere r = 10 mm: limit-surface radius within 1.5 % at 8×4 faces. 3. Mirror symmetry of a box primitive yields a symmetry map covering every vertex. 4. Kittest: each dialog creates its primitive with preview, OK and Cancel. |
@@ -663,6 +680,76 @@ Reference cages (built in `amg-subd` tests): **C1** 6×6×6 box form with 8 crea
   feature-adaptive refinement; the bench runs at ~85 % of the budget on this machine, so a
   serial topology split is the next thing to parallelise if the reference machine is slower.
 
+### 2026-12-06 - FRM-15 implemented (lane C, branch `engels-hub/frm-15`)
+- **Landed in `amg-subd::eval`** (crate-private modules `local`, `patch`, `query`,
+  `stencil`; `level` gained weight sinks so the same rule code yields points or stencil
+  weights, bit-identical for `refine`):
+  - `PatchTable`: feature-adaptive isolation on truncated local meshes (2-ring extraction per
+    face, cut edges stored infinitely sharp, non-manifold fan runs split), regular bicubic
+    B-spline patches including boundary/crease/corner phantom rows (`2·P1 − P2`, corner rule by
+    which face edges are sharp), Gregory end caps (20 points per patch; smooth corners after
+    Loop–Schaefer/OpenSubdiv `GregoryBasis`, crease/corner corners from sector tangents),
+    a patch quadtree per root face and a BVH over patch boxes. `eval` returns position, first
+    and second derivatives in the root face's parameters (chain rule through the quadtree
+    frames). `closest_point` is a best-first BVH traversal with projected damped Newton from
+    seeds (Gauss–Newton fallback, backtracking); `ray_cast` is BVH traversal + 3×3 Newton.
+  - `StencilTable`: hybrid. Root quads whose 4×4 neighbourhood is a phantom-free regular
+    patch are "blocks" (16 cage indices + one shared B-spline weight table for the
+    (2ᴺ+1)² dyadic parameters, position and both tangents); every other display point is a
+    sparse f64 row composed level by level from `Level::child_weights` and the limit masks,
+    with a pass that only composes rows the display actually needs. Per-vertex recipe,
+    parallel `apply`; reverse CSR indexes (vertex → blocks, vertex → rows) drive
+    `apply_partial`. Normals as `refine`, with the same area-weighted fan fallback for
+    degenerate tangents.
+- **Measured** (tests in `src/eval/patch/tests.rs`, `tests/patch_queries.rs`,
+  `tests/stencils.rs`; benches `stencils`, `patch_table`, release, `RAYON_NUM_THREADS=8`,
+  shared 16-thread dev machine):
+  1. `eval` at refined-vertex parameters vs `refine` limit points, levels 1–4, all 29 FRM-01
+     fixtures: 145 203 vertices, worst **5.4e-16 × diag** (tol 1e-9). Regular faces vs the
+     analytic bicubic B-spline: **0** (bit-equal; tol 1e-12).
+  2. vs a test-only Stam evaluation (`patch/tests/stam.rs`, step-by-step subdivision of the
+     2N+8 points), isolation level 6, valence 3/5/8: **3.1e-17 / 4.1e-17 / 2.5e-17 × diag**
+     (tol 1e-6).
+  3. `closest_point` of 10 000 points within 5 mm of C2 vs brute force (17×17 samples per
+     root face, every face near the nearest sample refined by a derivative-free pattern search
+     on `eval`): worst **3.0e-14 mm** (tol 1e-6).
+  4. `apply` vs `refine` on C1 (levels 0–4), C2 (0–3), a mixed prism with n-gons, triangles,
+     semi-sharp creases and a corner (both option sets, 0–4), an open grid (both boundary
+     modes): worst **4.8e-16 × diag** (tol 1e-12), normals within cos 1 − 1e-12.
+     `apply_partial` after moving 10 vertices is bit-equal to a full `apply` (C2 ×3, C1, plus
+     a 24-case proptest), and the touched list covers every changed point.
+  5. C2 level 3: `apply` **1.16 ms** (target < 2 ms, 8 threads), `build` **20.6 ms**
+     (target < 100 ms); `apply_partial` (10 vertices) 0.29 ms. C1 level 3: build 4.2 ms, apply
+     0.36 ms. Patch table C2 level 6: build 7.1 ms; `eval` 0.11 µs/call (1 000 random);
+     `closest_point` 86 µs/query.
+- **Deviations / clarifications:**
+  - End caps evaluate exactly. My estimate, confirmed by the test, is that a polynomial end
+    cap cannot meet Done-when 2: plain Gregory patches at level 6 miss Stam by **1.7e-5 /
+    8.2e-5 / 4.2e-4 × diag** (valence 3/5/8). So `eval` inside an end cap refines its stored
+    local mesh further on demand (at most 50 more levels) until the parameter lies in a
+    regular B-spline patch. At the extraordinary corner itself the position comes from the
+    exact limit mask, and the derivatives come from the Gregory patch. The Gregory patches
+    are still built: they serve as the fallback and give the corner derivatives. A test-only
+    `eval_gregory_only` reports their error. Cost (release, valence-5 disc, 1 000 end-cap
+    parameters): 11.8 µs per `eval` in an end cap, against 0.08 µs on a regular patch.
+    End-cap area shrinks 4× per isolation level.
+  - Done-when 1 compares only vertices whose limit mask is exact, which excludes 309 of
+    145 512. OpenSubdiv's limit masks, which `refine` reproduces, treat a vertex next to a
+    still-decaying semi-sharp edge as if the sharpness were already spent, and treat a dart
+    as smooth. Those `refine` points are therefore only near the limit surface at that level.
+    `eval` is exact there. The coordinator amended Done-when 1 to match (2026-12-06, pending
+    the owner, QUESTIONS #113, which also covers the exact end caps).
+  - `ClosestPoint` gained `sub: u8`, because a point on an n-gon needs its sub-domain to be
+    re-evaluated. `ray_cast` returns the same struct.
+  - `PatchTable::build` clamps the isolation level to 1..=10. `StencilTable` follows
+    `refine`'s level clamping and n-gon level-0 rule exactly, so its output layout matches.
+- **Leftovers:** none blocking FRM-16/FRM-03.
+  - The stencil `build` is at about 20 % of its budget on C2. If a larger cage (C3) needs a
+    faster build, profile it first; caching sparse rows per local configuration is the
+    obvious candidate.
+  - If FRM-14's benches show end-cap `eval` is hot (for example dense sampling for
+    `to_mesh_tol`), memoise the on-demand refinement per end cap.
+
 ## Interface changes
 - 2026-12-05 (FRM-01, additive, `amg-subd` only): `SubdCage::{id_counters, contains_vertex,
   contains_edge, contains_face, face_edges, find_edge, vertex_faces}` and the half-edge
@@ -671,3 +758,8 @@ Reference cages (built in `amg-subd` tests): **C1** 6×6×6 box form with 8 crea
   (`Mirror(Plane)`, `Circular { axis: Ray3, segments }`, `Symmetry::orbits`). `amg-subd` now
   depends on `rayon`, `serde`, `smallvec`, `blake3` (workspace versions; `THIRD_PARTY.md`
   rows updated, OpenSubdiv row added as test oracle only). No other crate changed.
+- 2026-12-06 (FRM-15, additive, `amg-subd` only): `eval::{PatchTable, SurfaceEval,
+  ClosestPoint, StencilTable, DEFAULT_ISOLATION_LEVEL, MAX_ISOLATION_LEVEL}` as in the
+  Interfaces block, plus `ClosestPoint::sub` (new field), `SurfaceEval::normal`,
+  `PatchTable::{isolation_level, patch_count, end_cap_count}`, `StencilTable::{level, len,
+  is_empty, counts}`. No new dependencies; no other crate changed.

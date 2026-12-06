@@ -56,18 +56,18 @@ impl Level {
         self.edge_verts.len()
     }
 
-    fn face(&self, f: usize) -> std::ops::Range<usize> {
+    pub(crate) fn face(&self, f: usize) -> std::ops::Range<usize> {
         self.face_off[f] as usize..self.face_off[f + 1] as usize
     }
 
     /// Fan of `v`: (edge slots, face count).
-    fn ring(&self, v: usize) -> (std::ops::Range<usize>, usize) {
+    pub(crate) fn ring(&self, v: usize) -> (std::ops::Range<usize>, usize) {
         let r = self.ring_off[v] as usize..self.ring_off[v + 1] as usize;
         let nf = r.len() - usize::from(self.vert_boundary[v]);
         (r, nf)
     }
 
-    fn other(&self, e: u32, v: usize) -> usize {
+    pub(crate) fn other(&self, e: u32, v: usize) -> usize {
         let [a, b] = self.edge_verts[e as usize];
         if a as usize == v {
             b as usize
@@ -76,7 +76,7 @@ impl Level {
         }
     }
 
-    fn compute_rules(&mut self) {
+    pub(crate) fn compute_rules(&mut self) {
         self.vert_rule = (0..self.nv)
             .map(|v| {
                 let (r, _) = self.ring(v);
@@ -430,7 +430,9 @@ impl Level {
             .with_min_len(PAR_CHUNK)
             .enumerate()
             .for_each(|(e, o)| {
-                *o = self.edge_point(child, e, p, fpts, smooth_tri);
+                let mut s = PtSink::new(p, fpts);
+                self.edge_point(child, e, smooth_tri, &mut s);
+                *o = s.acc;
             });
 
         // Vertex points.
@@ -439,24 +441,48 @@ impl Level {
             .with_min_len(PAR_CHUNK)
             .enumerate()
             .for_each_init(Scratch::default, |sc, (v, o)| {
-                *o = self.vertex_point(child, v, p, fpts, uniform, sc);
+                let mut s = PtSink::new(p, fpts);
+                self.vertex_point(child, v, uniform, sc, &mut s);
+                *o = s.acc;
             });
         out
     }
 
-    fn edge_point(
+    /// Weights of child vertex `c` of `child` (= `self.subdivide(opts)`) over this level:
+    /// `sink.vert(v, w)` for parent vertices, `sink.face(f, w)` for parent face points. The
+    /// same rule code as [`Level::interpolate`] (FRM-15 stencils, adaptive refinement).
+    pub fn child_weights(
         &self,
         child: &Level,
-        e: usize,
-        p: &[Point3],
-        fpts: &[Point3],
-        smooth_tri: bool,
-    ) -> Point3 {
+        opts: &SubdOptions,
+        c: usize,
+        sc: &mut Scratch,
+        sink: &mut impl Sink,
+    ) {
+        let nf = self.num_faces();
+        let ne = self.num_edges();
+        if c < nf {
+            let r = self.face(c);
+            let w = 1.0 / r.len() as f64;
+            for &v in &self.face_verts[r] {
+                sink.vert(v, w);
+            }
+        } else if c < nf + ne {
+            self.edge_point(child, c - nf, opts.triangles == TriangleRule::Smooth, sink);
+        } else {
+            let uniform = opts.crease == CreaseMethod::Uniform;
+            self.vertex_point(child, c - nf - ne, uniform, sc, sink);
+        }
+    }
+
+    fn edge_point(&self, child: &Level, e: usize, smooth_tri: bool, sink: &mut impl Sink) {
         let nf = self.num_faces();
         let [a, b] = self.edge_verts[e];
         let s = self.edge_sharp[e];
         if is_sharp(s) && child.vert_rule[nf + e] == Rule::Crease {
-            return p[a as usize] * 0.5 + p[b as usize] * 0.5;
+            sink.vert(a, 0.5);
+            sink.vert(b, 0.5);
+            return;
         }
         // Smooth mask (only interior edges are smooth: boundary edges are infinitely sharp).
         let [f0, f1] = self.edge_faces[e];
@@ -484,23 +510,22 @@ impl Level {
             fw0 *= cw;
             fw1 *= cw;
         }
-        let mut acc = p[a as usize] * va + p[b as usize] * vb;
-        acc += fpts[f0 as usize] * fw0;
+        sink.vert(a, va);
+        sink.vert(b, vb);
+        sink.face(f0, fw0);
         if f1 != NONE {
-            acc += fpts[f1 as usize] * fw1;
+            sink.face(f1, fw1);
         }
-        acc
     }
 
     fn vertex_point(
         &self,
         child: &Level,
         v: usize,
-        p: &[Point3],
-        fpts: &[Point3],
         uniform: bool,
         sc: &mut Scratch,
-    ) -> Point3 {
+        sink: &mut impl Sink,
+    ) {
         let ci = self.num_faces() + self.num_edges() + v;
         let (r, nfr) = self.ring(v);
         let m = r.len();
@@ -509,14 +534,14 @@ impl Level {
             let k = nfr as f64;
             let vw = (k - 2.0) / k;
             let w = 1.0 / (k * k);
-            let mut acc = Vec3::ZERO;
             for i in r.clone() {
-                acc += fpts[self.ring_faces[i] as usize] * w;
+                sink.face(self.ring_faces[i], w);
             }
             for i in r {
-                acc += p[self.other(self.ring_edges[i], v)] * w;
+                sink.vert(self.other(self.ring_edges[i], v) as u32, w);
             }
-            return acc + p[v] * vw;
+            sink.vert(v as u32, vw);
+            return;
         }
         let Scratch {
             pe,
@@ -588,26 +613,80 @@ impl Level {
                 *w = pw * *w + cw * c;
             }
         }
-        let mut acc = Vec3::ZERO;
         for (i, &w) in fw.iter().enumerate() {
             if w != 0.0 {
-                acc += fpts[self.ring_faces[r.start + i] as usize] * w;
+                sink.face(self.ring_faces[r.start + i], w);
             }
         }
         for (i, &w) in ew.iter().enumerate() {
             if w != 0.0 {
-                acc += p[self.other(self.ring_edges[r.start + i], v)] * w;
+                sink.vert(self.other(self.ring_edges[r.start + i], v) as u32, w);
             }
         }
-        acc + p[v] * vw
+        sink.vert(v as u32, vw);
     }
 
     /// Vertex opposite `v` in face slot `s` of its fan (OpenSubdiv's limit-mask "face point").
     fn opposite(&self, s: usize, p: &[Point3]) -> Point3 {
+        p[self.opposite_index(s) as usize]
+    }
+
+    /// Index of the vertex opposite the fan vertex in face slot `s` (two corners on).
+    pub(crate) fn opposite_index(&self, s: usize) -> u32 {
         let f = self.ring_faces[s] as usize;
         let fr = self.face(f);
         let n = fr.len();
-        p[self.face_verts[fr.start + (self.ring_local[s] as usize + 2) % n] as usize]
+        self.face_verts[fr.start + (self.ring_local[s] as usize + 2) % n]
+    }
+
+    /// Limit position and tangents of one vertex (see [`Level::limit`]).
+    pub fn limit_one(&self, v: usize, p: &[Point3]) -> [Vec3; 3] {
+        self.limit_at(v, p, &mut LimitScratch::default())
+    }
+
+    /// The limit masks of `v` as weights: `emit(k, src, w)` with `k` = 0 (position), 1, 2
+    /// (tangents), the same masks as [`Level::limit`] (FRM-15 stencils).
+    pub fn limit_weights(
+        &self,
+        v: usize,
+        sc: &mut LimitScratch,
+        mut emit: impl FnMut(usize, u32, f64),
+    ) {
+        let (r, nfr) = self.ring(v);
+        let rule = self.vert_rule[v];
+        let smooth = matches!(rule, Rule::Smooth | Rule::Dart) && nfr != 2;
+        if smooth && nfr == 4 {
+            let s = r.start;
+            for i in 0..4 {
+                let f = self.opposite_index(s + i);
+                let e = self.other(self.ring_edges[s + i], v) as u32;
+                emit(0, f, 1.0 / 36.0);
+                emit(0, e, 1.0 / 9.0);
+                // t1 = f0 - f1 - f2 + f3 + 4 (e0 - e2); t2 = f0 + f1 - f2 - f3 + 4 (e1 - e3).
+                emit(1, f, [1.0, -1.0, -1.0, 1.0][i]);
+                emit(2, f, [1.0, 1.0, -1.0, -1.0][i]);
+                emit(1, e, [4.0, 0.0, -4.0, 0.0][i]);
+                emit(2, e, [0.0, 4.0, 0.0, -4.0][i]);
+            }
+            emit(0, v as u32, 4.0 / 9.0);
+            return;
+        }
+        let vw = self.limit_mask(v, sc);
+        for (k, &vk) in vw.iter().enumerate() {
+            for (i, &w) in sc.fw[k].iter().enumerate() {
+                if w != 0.0 {
+                    emit(k, self.opposite_index(r.start + i), w);
+                }
+            }
+            for (i, &w) in sc.ew[k].iter().enumerate() {
+                if w != 0.0 {
+                    emit(k, self.other(self.ring_edges[r.start + i], v) as u32, w);
+                }
+            }
+            if vk != 0.0 {
+                emit(k, v as u32, vk);
+            }
+        }
     }
 
     /// Limit position and tangents of every vertex (OpenSubdiv `PrimvarRefiner::Limit`).
@@ -624,7 +703,6 @@ impl Level {
 
     fn limit_at(&self, v: usize, p: &[Point3], sc: &mut LimitScratch) -> [Vec3; 3] {
         let (r, nfr) = self.ring(v);
-        let m = r.len();
         let rule = self.vert_rule[v];
         let smooth = matches!(rule, Rule::Smooth | Rule::Dart) && nfr != 2;
         if smooth && nfr == 4 {
@@ -641,6 +719,32 @@ impl Level {
             let t2 = f0 + f1 - f2 - f3 + (e1 - e3) * 4.0;
             return [pos, t1, t2];
         }
+        let vw = self.limit_mask(v, sc);
+        let LimitScratch { ew, fw, .. } = sc;
+        let mut acc = [Vec3::ZERO; 3];
+        for (k, a) in acc.iter_mut().enumerate() {
+            for (i, &w) in fw[k].iter().enumerate() {
+                if w != 0.0 {
+                    *a += self.opposite(r.start + i, p) * w;
+                }
+            }
+            for (i, &w) in ew[k].iter().enumerate() {
+                if w != 0.0 {
+                    *a += p[self.other(self.ring_edges[r.start + i], v)] * w;
+                }
+            }
+            *a += p[v] * vw[k];
+        }
+        acc
+    }
+
+    /// The general (non-regular) limit masks of `v` into `sc.ew` / `sc.fw`; returns the vertex
+    /// weights.
+    fn limit_mask(&self, v: usize, sc: &mut LimitScratch) -> [f64; 3] {
+        let (r, nfr) = self.ring(v);
+        let m = r.len();
+        let rule = self.vert_rule[v];
+        let smooth = matches!(rule, Rule::Smooth | Rule::Dart) && nfr != 2;
         let LimitScratch { sharp, ew, fw } = sc;
         for k in 0..3 {
             ew[k].clear();
@@ -727,29 +831,50 @@ impl Level {
             ew[1][0] = 1.0;
             ew[2][1] = 1.0;
         }
-        let mut acc = [Vec3::ZERO; 3];
-        for (k, a) in acc.iter_mut().enumerate() {
-            for (i, &w) in fw[k].iter().enumerate() {
-                if w != 0.0 {
-                    *a += self.opposite(r.start + i, p) * w;
-                }
-            }
-            for (i, &w) in ew[k].iter().enumerate() {
-                if w != 0.0 {
-                    *a += p[self.other(self.ring_edges[r.start + i], v)] * w;
-                }
-            }
-            *a += p[v] * vw[k];
-        }
-        acc
+        vw
     }
 }
 
 /// Parallel loops split into chunks of at least this many elements.
 const PAR_CHUNK: usize = 4096;
 
+/// Receives the weights of one refinement or limit rule (see [`Level::child_weights`]).
+pub(crate) trait Sink {
+    /// Weight `w` on the face point (centroid) of parent face `f`.
+    fn face(&mut self, f: u32, w: f64);
+    /// Weight `w` on parent vertex `v`.
+    fn vert(&mut self, v: u32, w: f64);
+}
+
+/// Accumulates points in the rule's own operation order (bit-identical to the FRM-01 code).
+struct PtSink<'a> {
+    p: &'a [Point3],
+    fpts: &'a [Point3],
+    acc: Vec3,
+}
+
+impl<'a> PtSink<'a> {
+    fn new(p: &'a [Point3], fpts: &'a [Point3]) -> Self {
+        PtSink {
+            p,
+            fpts,
+            acc: Vec3::ZERO,
+        }
+    }
+}
+
+impl Sink for PtSink<'_> {
+    fn face(&mut self, f: u32, w: f64) {
+        self.acc += self.fpts[f as usize] * w;
+    }
+    fn vert(&mut self, v: u32, w: f64) {
+        self.acc += self.p[v as usize] * w;
+    }
+}
+
+/// Scratch buffers of the vertex rules.
 #[derive(Default)]
-struct Scratch {
+pub(crate) struct Scratch {
     pe: Vec<f32>,
     ce: Vec<f32>,
     ew: Vec<f64>,
@@ -758,8 +883,9 @@ struct Scratch {
     cfw: Vec<f64>,
 }
 
+/// Scratch buffers of the limit masks.
 #[derive(Default)]
-struct LimitScratch {
+pub(crate) struct LimitScratch {
     sharp: Vec<f32>,
     ew: [Vec<f64>; 3],
     fw: [Vec<f64>; 3],
