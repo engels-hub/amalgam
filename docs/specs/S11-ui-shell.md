@@ -4308,3 +4308,14 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
   hover pick (`CmdEnv::hovered`) on the release frame, the appearance colours use the INS-10
   `LayerOut::body_tints` hook (set only when no earlier layer set it), and the context-menu entry
   is a `ContextMenuProvider`.
+
+### 2026-12-05: from IMP-10 (lane C; `amg-ui` framework, one line, additive)
+- One UI-24 pictogram in `icons::cmd::FEATURE_SET`: `IMPLICIT_CONNECT`
+  (`assets/icons/cmd/implicit-connect.svg`: two face pads joined by a curved tube around a dashed
+  obstacle circle; 24 px mono, `currentColor`, filled parts at 0.35) for Automated Modeling
+  (`implicit.connect`, UI-05 generic dialog, Design > Solid > Create). No other framework
+  change: the dialog uses the existing preview driver, busy gate and selection fields.
+- Request (not changed, lane D to decide): in the generic dialog, a viewport click on a mesh
+  triangle becomes a provisional `ui.mesh.triangle` `TopoRef` (`select::naming`), which the
+  implicit face features cannot resolve to a face group; under a `MESH_FACE_GROUP` filter it
+  should become the group's name from `BodyNaming::groups` (S08 IMP-10 leftover 2).

@@ -607,6 +607,44 @@ pub fn mesh_for_export(g: &Arc<SdfGraph>, q: ExportQuality, ctx: &JobCtx) -> Res
 //   (`has_lattice` and `MeshPurpose::opts_for`, the IMP-15 "mesh lattices raw" rule, were removed by IMP-17.)
 //   pub fn cell_pictogram(&LatticeCellParam) -> Vec<u8>; pub fn mode_pictogram(TpmsMode) -> Vec<u8>;   // 24 px SVG
 //   pub const LATTICE_KIND: &str; pub fn cell_option_ids() -> Vec<(&str, &str, LatticeCellParam)>;
+// IMP-10 as built (amg_implicit::connect; re-exported at the crate root: ConnectInput,
+// ConnectParams, Connection, Port, connect):
+//   pub const MAX_CONNECT_FACES: usize = 32;  pub const ROUTE_CELLS: f64 = 96.0;  // auto route cell = longest box side / 96
+//   pub const MAX_ROUTE_NODES: usize = 4_000_000;  pub const SMOOTHING_ROUNDS: usize = 2;  // Chaikin rounds after string pulling
+//   #[derive(Clone, Copy, Debug, PartialEq)]
+//   pub struct ConnectParams { pub radius: f64, pub clearance: f64, pub blend: f64,
+//       pub pad: Option<f64> /* face pad thickness, None = tube alone */, pub route_cell: Option<f64> /* None = auto */ }
+//   impl ConnectParams { pub fn new(radius, clearance, blend) -> Self /* pad = Some(radius) */;
+//       pub fn route_radius(&self) -> f64 /* radius + blend / 4 */; pub fn standoff(&self) -> f64;
+//       pub fn min_mesh_band(&self, route_cell: f64) -> f64 /* band a MeshSdf input needs */ }
+//   pub struct ConnectInput<'a> { pub faces: &'a [Arc<IndexedMesh>] /* one open mesh per connect face */,
+//       pub bodies: &'a [Arc<SdfGraph>] /* the bodies that own the faces: kept out, cut sharp */,
+//       pub obstacles: &'a [Arc<SdfGraph>], pub params: ConnectParams }
+//   pub struct Port { pub anchor: Point3, pub normal: Vec3, pub standoff: Point3, pub area: f64 }
+//   pub struct Connection { pub graph: SdfGraph, pub ports: Vec<Port>, pub chains: Vec<Vec<Point3>>,
+//       pub route_cell: f64, pub route_dims: [usize; 3], pub free_fraction: f64, pub notes: Vec<String> }
+//   impl Connection { pub fn tube_length(&self) -> f64 }
+//   pub fn port(face: &Arc<IndexedMesh>, index: usize, params: &ConnectParams, ctx: &JobCtx) -> ImplicitResult<Port>;
+//   pub fn connect(input: &ConnectInput<'_>, ctx: &JobCtx) -> ImplicitResult<Connection>;
+//       // progress: ports 0-2 %, free map 2-50 %, Steiner tree 50-80 %, smoothing 80-90 %, graph 90-100 %; cancellable;
+//       // errors InvalidValue { field: "faces" | "radius" | "clearance" | "blend" | "pad" | "route_cell", .. }
+//   pub fn connect::pad_mesh(face: &IndexedMesh, thickness: f64) -> ImplicitResult<IndexedMesh>;  // closed prism on a face
+//   result graph: ((pads) ∪_blend (each chain: ∪ capsules)) −_blend (obstacle_i ⊕ clearance) − body_j (sharp)
+// IMP-10 as built (amg_features::implicit; "implicit.connect" version 1, UI-05 dialog "Automated Modeling"
+// in Design > Solid > Create, order 92):
+//   pub const CONNECT_KIND: &str = "implicit.connect";
+//   pub const DEFAULT_CLEARANCE: &str = "2 mm"; DEFAULT_TUBE_DIAMETER = "6 mm"; DEFAULT_SMOOTHNESS = "3 mm";
+//   #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+//   pub struct ImplicitConnectFeature { pub faces: Vec<TopoRef> /* B-rep faces of solids, face groups of meshes */,
+//       #[serde(default)] pub obstacles: Vec<BodyId> /* any body: implicit, mesh, solid */, pub clearance: Expr,
+//       pub tube_diameter: Expr, pub smoothness: Expr, #[serde(default = true)] pub cover_faces: bool }
+//   impl ImplicitConnectFeature { pub fn new(faces, obstacles) -> Self /* defaults */;
+//       pub fn with_sizes(self, clearance: &str, tube_diameter: &str, smoothness: &str) -> Self }
+//   pub struct ConnectValues { pub clearance: f64, pub tube_diameter: f64, pub smoothness: f64 }
+//   pub fn connect_values(&ImplicitConnectFeature, length: &dyn Fn(&Expr) -> Result<f64, FeatureError>)
+//       -> Result<ConnectValues, FeatureError>;
+//   Output: one new implicit body (slot 0); errors name the dialog fields (faces, obstacles, clearance,
+//   tube_diameter, smoothness); validate refuses > 32 faces, duplicate obstacles and a face body as obstacle.
 #[derive(Debug, thiserror::Error)]
 pub enum ImplicitFeatureError {
     #[error(transparent)] Implicit(#[from] amg_implicit::ImplicitError),
@@ -658,8 +696,9 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 | IMP-07 | FEA-driven variation: `FieldParam::StudyResult` (von Mises, displacement, safety factor) via `SampledGrid::from_dense`, out-of-date when the study changes | IMP-16, IMP-15, FEM-06 | P2 | Todo | On the S13 plate-with-hole study, strut radius follows the von Mises ramp: in the top-decile stress region the mean measured radius is ≥ 90 % of the ramp maximum, in the bottom decile ≤ 110 % of the ramp minimum. Re-solving the study marks the lattice out of date, and recompute picks up the new field. |
 | IMP-14 | Stochastic (Voronoi foam) lattice: jittered-grid seeds, own Bowyer–Watson 3D Delaunay (`robust` predicates), Voronoi edges → `BeamGraph::stochastic`, `LatticeCellParam::Stochastic` | IMP-06, IMP-15 | P2 | Todo | Delaunay of 10 k jittered seeds passes the empty-circumsphere check with exact predicates. Same seed gives a bit-identical beam graph. Mean beam length within ±15 % of the target cell size. A 100 mm part at 5 mm mean cell builds its beam graph in < 5 s. Meshed result watertight and manifold. |
 | IMP-09 | Conformal lattices: `UvwMap` (cylindrical, spherical, sweep along a curve), strut instancing in UVW → `BeamGraph`, TPMS through the map | IMP-06, IMP-15 | P2 | Todo | A cylindrical strut lattice in a tube (r 20–30 mm, 100 mm long, 24 cells around) closes across the seam (shared nodes within 1e-6 mm, no duplicate beams). Measured cell size within ±10 % of target across the wall. A conformal TPMS in the tube is watertight and within the IMP-06 thickness tolerance. Beam graph exports through IO-18 when present. |
-| IMP-10 | Automated modeling: connect selected faces with generated shapes that avoid obstacle bodies (approach per QUESTIONS #62: implicit tube heuristic first, small topology-optimisation mode later via S14) | IMP-08 | P2 | Todo | On 3 reference cases (2–4 connect faces, 1–2 obstacles): the result touches every connect face (gap ≤ 0.01 mm), keeps the clearance to obstacles (≥ set value − 1 cell), is watertight, and finishes in < 10 s. Approach (owner, QUESTIONS #62): the implicit heuristic (smooth-union tubes between connect faces, obstacles subtracted with a clearance offset, smoothed) ships first; a small topology-optimisation mode (S14 GEN, connect faces as preserves, obstacles as keep-outs, minutes per run) is added later as an option, as a new WP once S13/S14 exist. |
+| IMP-10 | Automated modeling: connect selected faces with generated shapes that avoid obstacle bodies (approach per QUESTIONS #62: implicit tube heuristic first, small topology-optimisation mode later via S14) | IMP-08 | P2 | Review | On 3 reference cases (2–4 connect faces, 1–2 obstacles): the result touches every connect face (gap ≤ 0.01 mm), keeps the clearance to obstacles (≥ set value − 1 cell), is watertight, and finishes in < 10 s. Approach (owner, QUESTIONS #62): the implicit heuristic (smooth-union tubes between connect faces, obstacles subtracted with a clearance offset, smoothed) ships first; a small topology-optimisation mode (S14 GEN, connect faces as preserves, obstacles as keep-outs, minutes per run) is added later as an option, as a new WP once S13/S14 exist. |
 | IMP-17 | Fast decimation for lattice meshes (IMP-06 follow-up): chunked parallel MESH-07 decimation (MESH-10 pattern) or a cheaper first pass inside `to_mesh`, so default options are usable on lattices | IMP-04, IMP-06, MESH-07 | P1 | Done | R2 lattice bracket at 0.2 mm with default `to_mesh` options (decimation on) completes in < 2× the raw mesh time and actually reduces the triangle count by ≥ 30 % within the default tolerance; output stays watertight and manifold; result identical across thread counts. |
+| IMP-18 | Automated modeling, topology-optimisation mode (IMP-10 follow-up, QUESTIONS #62): an option of `implicit.connect` that runs a small S14 study instead of the tube heuristic: design space = the routing box of IMP-10, connect faces (their pads) as preserves, obstacles grown by the clearance as keep-outs, a default load case (each face held / loaded in turn) or a user one, coarse voxels for minutes per run; result through GEN-07 `outcome_sdf` as an implicit body, with the same face / clearance checks as IMP-10 | IMP-10, GEN-07, GEN-18 | P3 | Todo | On the 3 IMP-10 reference cases: the topology-optimisation result touches every connect face (gap ≤ 0.01 mm), keeps the clearance (≥ set value − 1 cell), is watertight, finishes in < 5 min per case on the reference machine, runs as a cancellable job with progress, and has a lower compliance than the IMP-10 tube result of equal volume under the default load case. |
 
 ## Testing
 - **Analytic:** primitive SDFs, booleans, smooth booleans, TPMS formulas and their volume fractions
@@ -1919,8 +1958,89 @@ None yet (the spec has not reached `Ready`). IMP-05 (2026-12-02) changed `amg-re
   ~13 evaluations per collapse). (4) `decimate_chunked` carries no attributes or face groups.
   (5) Raw intersecting pairs are kept (64 on R2; IMP-04 leftover 2).
 
+### 2026-12-05 - IMP-10 Automated modeling (lane C)
+- **Landed.** `crates/amg-implicit/src/connect/` (`mod.rs`: `ConnectParams`, `ConnectInput`,
+  `Port`, `Connection`, `port`, `connect`; `route.rs`: keep-out field, free-space grid,
+  Steiner tree, chains, string pulling, Chaikin smoothing; `pad.rs`: `pad_mesh`), re-exported
+  at the crate root. `crates/amg-features/src/implicit/connect.rs` (`ImplicitConnectFeature`,
+  `implicit.connect` version 1) and `connect_dialog.rs` (UI-05 dialog "Automated Modeling",
+  Design > Solid > Create, order 92). In `amg-ui`: the pictogram `cmd/implicit-connect.svg`
+  (`FEATURE_SET` entry, see Interface changes) and a module doc note in `amg_ui::implicit`.
+  Signatures under "IMP-10 as built" in Interfaces. Tests: `crates/amg-implicit/tests/connect.rs`
+  (8), unit tests in `connect/` (11), `crates/amg-features/tests/implicit_connect.rs` (7), the
+  dialog unit test (1), `crates/amg-ui/tests/implicit_connect_dialog.rs` (3 kittests); the
+  reference cases live in `crates/amg-implicit/tests/common/connect_cases.rs` (shared by path
+  with the feature, kittest and bench); goldens
+  `tests/golden/implicit/imp10_connect_{bridge,tripod,bracket}.toml`; bench
+  `crates/amg-implicit/benches/connect.rs`.
+- **Design as built (QUESTIONS #62: implicit heuristic).** Each connect face gets a port: the
+  point of the face nearest its area centroid, the normal of that triangle, and a standoff point
+  `pad + radius + blend` in front of it. Keep-out = union of the obstacles (minus the clearance)
+  and the face bodies; free space is decided per routing-grid node (threshold
+  `route_radius + L·h·√3/2` on the keep-out value), per 8³ block by interval evaluation (rayon,
+  deterministic); the grid covers the ports' box (anchors and standoffs) grown by the part of
+  the keep-out within reach (box diagonal + 4 route radii) and padded by
+  `2 · route_radius + radius`; cell = longest side / 96 unless given, coarser if needed to stay
+  under `MAX_ROUTE_NODES`. The tree is a
+  Takahashi–Matsuyama Steiner tree over the 26-neighbourhood (multi-source Dijkstra, ties by
+  node index, so the result is the same for any thread count); it is split into chains at
+  junctions, each chain shortened by string pulling (each shortcut checked by sphere tracing
+  the keep-out field) and smoothed by two Chaikin rounds (each corner cut checked the same
+  way). Result graph: the face pads (closed prisms on each face, `tube_diameter / 2` thick;
+  open-mesh `MeshSdf` intervals never prune, so pads are closed) smooth-unioned (blend =
+  smoothness) with the tube chains (each a sharp union of capsules), minus each obstacle offset
+  by the clearance (smooth difference: it only removes material, so the clearance holds), minus
+  each face body (sharp, so the result meets the faces exactly and stays outside the bodies).
+  The feature resolves the faces (B-rep faces of solids, face groups of meshes, through the
+  IMP-15 `resolve_faces` / `prepare` / `sub_mesh`), reads face bodies as `MeshSdf` with a band
+  ≥ `min_mesh_band` and obstacles through the IMP-08 operand path (any body), and runs
+  `connect` in the recompute / preview job with progress (prepare 0–40 %, connect 40–100 %)
+  and cancellation; the result is one implicit body (ray-marched while edited, meshed for
+  display; `implicit.to_mesh` or export make a mesh). Errors name the dialog fields; a face
+  that cannot be reached names it ("face N cannot be reached without passing closer than the
+  clearance…"); where the clamped keep-out band would limit the routing a note says so.
+- **Evidence** (this machine). All three reference cases (A bridge: 2 faces, 1 cylinder; B
+  tripod: 3 post tops, 1 sphere; C bracket: 4 boss faces, 1 cylinder + 1 box; tube 6 mm,
+  clearance 2 mm, smoothness 3 mm), meshed by `to_mesh` at 0.5 mm:
+  - touches every connect face: largest gap over the faces 0 / 3.5e-7 / 0 mm (A / B / C;
+    ≤ 0.01 mm required), with ≥ 3 mesh vertices on each face (4, 12, 3–13);
+  - clearance to the obstacles (exact mesh distance, set 2 mm, ≥ 1.5 mm required): A 3.25,
+    B 3.26 (3.25 with the sphere as an implicit primitive through the feature), C 3.25 and
+    11.5 mm; a cube placed next to a pad (pad cut by the clearance): 2.25 mm;
+  - watertight: closed, manifold, consistently oriented, positive volume, one shell, 0
+    self-intersections, no meshing fallback (412 / 882 / 1390 triangles); no vertex inside a
+    face body beyond one cell;
+  - < 10 s: release bench `budget/implicit-connect-{bridge,tripod,bracket}` (connect +
+    to_mesh 0.5 mm) 0.47 / 0.53 / 0.77 s; `connect/<case>` alone 0.048 / 0.23 / 0.20 s.
+    Through the feature (dev build, prepare + connect + to_mesh) 0.6 / 0.5 / 1.0 s, asserted
+    < 10 s with `AMG_STRICT_TIMING=1`.
+  - Feature: a clearance edit recomputes exactly [connect, to_mesh] and keeps the new 3 mm;
+    undo / redo restore the mesh hashes; save / load reopens to the same mesh; JSON is
+    byte-identical after a round trip and files without `obstacles` / `cover_faces` read with
+    the defaults. Cancellation stops `connect`; the graph hash is identical for 1, 4 and 16 threads.
+  - UI (kittest): the preview of case A settles in 0.36 s with the dialog spinner shown, the
+    slowest frame 2.3 ms; OK + recompute + display 1.0 s, slowest frame 2.3 ms; one undo step.
+- **Deviations.** (1) The dialog's tube size is a diameter ("Tube diameter") and the faces
+  are covered by pads by default ("Cover faces"); without pads the tube alone meets the face
+  (tested). (2) Clearance is checked against "set value − 1 cell" of the final mesh as the
+  Done-when says; the router keeps `route_radius + clearance` from the obstacles, so the
+  measured clearance is about 1.25 mm above the set value on the reference cases. (3) Face
+  bodies are kept out with zero clearance (a tube may run along its own body).
+- **Leftovers.** (1) Topology-optimisation mode (S14): new WP IMP-18. (2) In the app, a
+  viewport click on a mesh triangle becomes a provisional `ui.mesh.triangle` reference
+  (`amg_ui::select::naming`), not the body's face-group name (`BodyNaming::groups`), so mesh
+  face groups cannot yet be picked as connect faces by clicking (the same holds for the other
+  face fields of IMP-08 / IMP-15 on meshes); B-rep faces of solids use the body naming and are
+  unaffected. The kittest builds face-group items directly, as `sim_workspace.rs` does.
+  Requested from lane D (S11): map a triangle pick under `MESH_FACE_GROUP` to its group's
+  name. (3) The prepared-body cache holds 3 bodies (IMP-15); with 4+ face bodies (case C) they
+  are re-prepared on each recompute (cheap for these small meshes; the whole case C recompute takes 1.0 s in the dev build). (4) Solid (B-rep) connect
+  faces are covered by the shared IMP-15 face path, not by an IMP-10 test of their own.
+  (5) The routing is a grid shortest-path tree: it neither minimises material nor considers
+  loads (that is IMP-18); tubes have one diameter.
+
 ## Interface changes
-None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code. IMP-13 (2026-12-02) changed `amg-features::io::export` (recorded in S12) and the `amg-ui` framework (module line, one pictogram; recorded in S11). IMP-16 (2026-12-02) changed no other lane's code (additive `amg-implicit` API only; `ImplicitError` gains a `FieldExpr` variant, which `amg_features::implicit`'s `From<ImplicitFeatureError>` maps to `FeatureError::Kernel` until IMP-08 / IMP-15 map it to an input error). IMP-08 (2026-12-02) maps it to `FeatureError::InvalidValue { field: "expression" }` and changed the `amg-ui` framework additively: five `FEATURE_SET` entries in `crates/amg-ui/src/icons.rs` (`IMPLICIT_COMBINE`, `IMPLICIT_FROM_BODY`, `IMPLICIT_OFFSET`, `IMPLICIT_SHELL`, `IMPLICIT_TO_MESH`) with their SVGs in `assets/icons/cmd/` (recorded in S11); no other lane's code changed. IMP-15 (2026-12-02) changed the `amg-ui` framework additively: one `FEATURE_SET` entry (`IMPLICIT_LATTICE`, `assets/icons/cmd/implicit-lattice.svg`) and `widgets::ChoiceField` button rows of more than `MAX_ROW_BUTTONS` (4) options wrapping into balanced rows (recorded in S11); no other lane's code changed (faces of imported STEP bodies cannot be referenced because `io.import_brep` emits no naming: proposed to S12 in QUESTIONS, not changed). IMP-17 (2026-12-02) changed no other lane's code: additive `amg-mesh` decimation API (lane C; recorded in S07 Interface changes), additive `MeshReport` fields, and the removal of `amg_features::implicit::{has_lattice, MeshPurpose::opts_for}` (lane C, IMP-15 helpers).
+None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code. IMP-13 (2026-12-02) changed `amg-features::io::export` (recorded in S12) and the `amg-ui` framework (module line, one pictogram; recorded in S11). IMP-16 (2026-12-02) changed no other lane's code (additive `amg-implicit` API only; `ImplicitError` gains a `FieldExpr` variant, which `amg_features::implicit`'s `From<ImplicitFeatureError>` maps to `FeatureError::Kernel` until IMP-08 / IMP-15 map it to an input error). IMP-08 (2026-12-02) maps it to `FeatureError::InvalidValue { field: "expression" }` and changed the `amg-ui` framework additively: five `FEATURE_SET` entries in `crates/amg-ui/src/icons.rs` (`IMPLICIT_COMBINE`, `IMPLICIT_FROM_BODY`, `IMPLICIT_OFFSET`, `IMPLICIT_SHELL`, `IMPLICIT_TO_MESH`) with their SVGs in `assets/icons/cmd/` (recorded in S11); no other lane's code changed. IMP-15 (2026-12-02) changed the `amg-ui` framework additively: one `FEATURE_SET` entry (`IMPLICIT_LATTICE`, `assets/icons/cmd/implicit-lattice.svg`) and `widgets::ChoiceField` button rows of more than `MAX_ROW_BUTTONS` (4) options wrapping into balanced rows (recorded in S11); no other lane's code changed (faces of imported STEP bodies cannot be referenced because `io.import_brep` emits no naming: proposed to S12 in QUESTIONS, not changed). IMP-17 (2026-12-02) changed no other lane's code: additive `amg-mesh` decimation API (lane C; recorded in S07 Interface changes), additive `MeshReport` fields, and the removal of `amg_features::implicit::{has_lattice, MeshPurpose::opts_for}` (lane C, IMP-15 helpers). IMP-10 (2026-12-05) changed the `amg-ui` framework additively: one `FEATURE_SET` entry (`IMPLICIT_CONNECT`, `assets/icons/cmd/implicit-connect.svg`; recorded in S11); no other lane's code changed.
 ### 2026-12-01: IMP-11 (lane C; amg-doc, additive, recorded in S01 Interface changes)
 - `amg_doc::stub::SdfGraph` is `pub use amg_implicit::SdfGraph`; `StubBodyCodec` writes implicit
   bodies as `AMGI` (`SdfGraph::write_binary`) and reads them with `read_binary`; the legacy
@@ -1950,3 +2070,11 @@ None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-1
   `lattice_open_faces_and_solid_regions_on_a_step_part` picks the open face and the solid-region
   face straight on the `io.import_brep` body of `filleted_box.step`. No change in
   `amg-features::implicit` or `amg-implicit`; the IMP-15 leftover (1) is done.
+
+### 2026-12-05: IMP-10 (lane C; `amg-ui` framework, one line, additive)
+- One UI-24 pictogram in `icons::cmd::FEATURE_SET`: `IMPLICIT_CONNECT`
+  (`assets/icons/cmd/implicit-connect.svg`) for Automated Modeling (`implicit.connect`, UI-05
+  generic dialog, Design > Solid > Create). Recorded in S11. No other framework change.
+- Requested, not changed (lane D): a mesh-triangle pick under the `MESH_FACE_GROUP` filter
+  should become the face group's `TopoRef` (`BodyNaming::groups`) instead of the provisional
+  `ui.mesh.triangle` reference (IMP-10 leftover 2).

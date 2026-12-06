@@ -60,5 +60,10 @@ harness = false
 name = "raymarch"
 harness = false
 
+# IMP-10: automated-modeling reference cases, connect + to_mesh < 10 s each.
+[[bench]]
+name = "connect"
+harness = false
+
 [lints]
 workspace = true

@@ -384,6 +384,7 @@ command_icons! {
         CONSTRUCT_PLANE = "construct-plane",
         CONSTRUCT_POINT = "construct-point",
         IMPLICIT_COMBINE = "implicit-combine",
+        IMPLICIT_CONNECT = "implicit-connect",
         IMPLICIT_FROM_BODY = "implicit-from-body",
         IMPLICIT_LATTICE = "implicit-lattice",
         IMPLICIT_OFFSET = "implicit-offset",

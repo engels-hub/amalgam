@@ -1,0 +1,28 @@
+# Golden metrics for implicit/imp10_connect_bridge. Written by `AMG_BLESS=1`; tolerances are kept
+# across blesses and may be edited by hand. Spec: S00 §5.
+
+[tolerances]
+volume_rel = 0.000001
+area_rel = 0.000001
+bbox_abs = 0.000001
+
+[metrics]
+volume = 4796.077583696374
+area = 3573.68624247686
+vertices = 208
+triangles = 412
+boundary_edges = 0
+non_manifold_edges = 0
+euler = 2
+
+[metrics.bbox]
+min = [
+    -40.00000000000003,
+    -10.000000002814874,
+    -0.00000000017748646996551543,
+]
+max = [
+    40.000000000000014,
+    20.93630563731988,
+    20.00000000020723,
+]

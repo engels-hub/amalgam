@@ -31,6 +31,8 @@
 //!   radii.
 //! - [`preview`] (IMP-05): the viewport ray march of sampled bricks ([`RayMarcher`],
 //!   [`PreviewVolume`]) into the S10 external layer.
+//! - [`connect`] (IMP-10): automated modeling, a shape that connects chosen faces and keeps a
+//!   clearance to obstacles (routed tubes, face pads, smooth unions, obstacle cuts) as a graph.
 //!
 //! With the `fidget-bench` feature, `tests/fidget_oracle.rs` and `benches/graph_eval.rs`
 //! compare the evaluator with [fidget](https://github.com/mkeeter/fidget) (dev only).
@@ -38,6 +40,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(missing_docs)]
 
+pub mod connect;
 pub mod eval;
 pub mod field;
 pub mod graph;
@@ -50,6 +53,7 @@ pub mod sdf;
 
 use amg_core::{Diagnostic, Severity};
 
+pub use connect::{ConnectInput, ConnectParams, Connection, Port, connect};
 pub use eval::{GpuEvaluator, SampleRequest, SdfBricks, sample};
 pub use field::{FieldExpr, FieldExprError, FieldNode, GrayImage};
 pub use graph::{

@@ -2,6 +2,7 @@
 
 #![allow(dead_code, clippy::expect_used, reason = "shared test helpers")]
 
+pub mod connect_cases;
 pub mod csg;
 #[cfg(feature = "fidget-bench")]
 pub mod fidget_tree;
