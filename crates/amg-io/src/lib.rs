@@ -17,6 +17,7 @@ pub mod drawing;
 mod endpoint;
 mod error;
 mod format;
+pub mod lattice;
 pub mod obj;
 mod options;
 pub mod paint;
@@ -37,6 +38,7 @@ pub use error::{
     ExportCheck, ExportReport, ImportReport, IoError, IoWarning, Location, ObjectCheck,
 };
 pub use format::{Format, FormatInfo, GeometryKind, UnitDeclaration, check_extension, registry};
+pub use lattice::{BallMode, BeamCap, BeamLattice, LatticeBall, LatticeBeam};
 pub use options::{
     Compression, CoordPrecision, ExportOptions, ImportOptions, ObjGroups, ObjReadOptions,
     ObjWriteOptions, PlyWriteOptions, ReadLimits, SlicerFlavor, StlReadOptions, StlWeld,
@@ -207,6 +209,12 @@ fn import_3mf(
     scene.rescale(unit, LengthUnit::Millimetre);
     finite_in_mm(scene, unit)?;
     if opts.merge_objects && scene.instances().len() > 1 {
+        // Kept beam lattices (`beams_as_mesh = false`) cannot be merged as beams.
+        if let Some(w) =
+            scene.mesh_beams(lattice::BEAM_MESH_SEGMENTS, opts.limits.max_triangles, ctx)?
+        {
+            out.report.warnings.push(w);
+        }
         let name = scene.metadata.get("Title").cloned();
         let (mesh, slots) = scene.flatten(ctx)?;
         let mut o = SceneObject::new(std::sync::Arc::new(mesh));
@@ -231,10 +239,10 @@ fn finite_in_mm(scene: &Scene, unit: LengthUnit) -> Result<(), IoError> {
         return Ok(());
     }
     let finite = |v: amg_core::Vec3| v.is_finite();
-    let mut ok = scene
-        .objects
-        .iter()
-        .all(|o| o.mesh.positions.iter().all(|&p| finite(p)));
+    let mut ok = scene.objects.iter().all(|o| {
+        o.mesh.positions.iter().all(|&p| finite(p))
+            && o.beams.as_ref().is_none_or(|l| l.validate().is_ok())
+    });
     let mut stack: Vec<&SceneNode> = scene.roots.iter().collect();
     while ok && let Some(n) = stack.pop() {
         ok = finite(n.transform.translation);
@@ -322,6 +330,10 @@ pub fn check_export(scene: &Scene, format: Format, ctx: &JobCtx) -> Result<Expor
         {
             continue;
         }
+        // IO-18: a beam lattice object may have no triangles (Beam Lattice §2).
+        if o.beams.is_some() && o.mesh.tris.is_empty() {
+            continue;
+        }
         let a = analyze(&o.mesh, &AnalyzeOpts::default(), ctx).map_err(|e| match e {
             amg_mesh::MeshError::Cancelled => IoError::Cancelled,
             e => IoError::Mesh(e),
@@ -363,6 +375,14 @@ pub fn export(
 ) -> Result<ExportReport, IoError> {
     ctx.checkpoint()?;
     scene.validate()?;
+    // IO-18: only 3MF has beams; the other formats get the lattices as triangles.
+    if format != Format::ThreeMf && scene.objects.iter().any(|o| o.beams.is_some()) {
+        let mut meshed = scene.clone();
+        let w = meshed.mesh_beams(lattice::BEAM_MESH_SEGMENTS, u64::from(u32::MAX), ctx)?;
+        let mut report = export(&meshed, dst, format, opts, ctx)?;
+        report.warnings.extend(w);
+        return Ok(report);
+    }
     match format {
         Format::Stl => return stl::write(scene, dst, opts, ctx),
         Format::Obj => return obj::write(scene, dst, opts, ctx),

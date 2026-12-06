@@ -1,9 +1,10 @@
 <#
-Checks out the 3MF Consortium conformance suites used by IO-03 (S12) at a pinned commit into
+Checks out the 3MF Consortium conformance suites used by IO-03 and IO-18 (S12) at a pinned commit into
 testdata/io/fetch/3mf-test-suites/ (git-ignored), or into -Dest.
 
 Source: https://github.com/3MFConsortium/test_suites (BSD-2-Clause). Only suites 2, 3, 5 and 6
-(core, production, materials; positive and negative cases, about 600 MB) are checked out, with
+(core, production, materials; positive and negative cases, about 600 MB) and suite 7 (beam
+lattice, IO-18, about 30 MB) are checked out, with
 a blob-less partial clone and a sparse checkout, so the 1.6 GB repository is never downloaded
 whole. The commit is pinned; git verifies every object against it. Afterwards the file list is
 compared with 3mf-suites.sha256 (path and sha256 of every case file).
@@ -25,6 +26,7 @@ $dirs = @(
   '/suite5_core_prod/positive_test_cases/', '/suite5_core_prod/negative_test_cases/',
   '/suite5_core_prod/positive_test_cases_prod_alt/', '/suite5_core_prod/negative_test_cases_prod_alt/',
   '/suite6_core_matl/positive_test_cases/', '/suite6_core_matl/negative_test_cases/',
+  '/suite7_beam/positive_test_cases/', '/suite7_beam/negative_test_cases/',
   '/LICENSE', '/README.md'
 )
 if ($Dest -eq '') { $Dest = Join-Path $PSScriptRoot 'fetch/3mf-test-suites' }

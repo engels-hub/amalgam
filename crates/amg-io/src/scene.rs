@@ -7,7 +7,8 @@ use amg_core::{Aabb3, Transform, units::LengthUnit};
 use amg_jobs::JobCtx;
 use amg_mesh::{IndexedMesh, Rgba8};
 
-use crate::error::IoError;
+use crate::error::{IoError, IoWarning};
+use crate::lattice::BeamLattice;
 use crate::units::convert_length;
 
 /// "No slot": the face uses the object's default material.
@@ -82,6 +83,10 @@ pub struct SceneObject {
     pub part_subtype: PartSubtype,
     /// 3MF object id, `p:UUID` or OBJ object name, for diagnostics.
     pub source_id: Option<String>,
+    /// IO-18: a 3MF beam lattice in object space (mm), in addition to the triangles of
+    /// `mesh` (which may then be empty). Only the 3MF writer writes it as beams; for the other
+    /// formats [`Scene::mesh_beams`] turns it into triangles first.
+    pub beams: Option<Arc<BeamLattice>>,
 }
 
 impl SceneObject {
@@ -96,7 +101,13 @@ impl SceneObject {
             face_materials: None,
             part_subtype: PartSubtype::NormalPart,
             source_id: None,
+            beams: None,
         }
+    }
+
+    /// True if the object has a lattice with at least one beam.
+    pub fn has_beams(&self) -> bool {
+        self.beams.as_ref().is_some_and(|b| !b.is_empty())
     }
 }
 
@@ -221,6 +232,9 @@ impl Scene {
                 for p in &o.mesh.positions {
                     b.include_point(t.transform_point3(*p));
                 }
+                for p in o.beams.iter().flat_map(|l| &l.nodes) {
+                    b.include_point(t.transform_point3(*p));
+                }
             }
         }
         b
@@ -236,7 +250,8 @@ impl Scene {
     }
 
     /// Merges all instances into one mesh in world space (STL write, `merge_objects`), plus
-    /// the material slot of every face if any object has a material.
+    /// the material slot of every face if any object has a material. Beam lattices are not
+    /// part of it; [`Scene::mesh_beams`] first if they should be.
     ///
     /// The slot of a face is its `face_materials` entry, or the object's `material` if that
     /// is [`NO_SLOT`] or absent, or [`NO_SLOT`].
@@ -293,6 +308,9 @@ impl Scene {
                 p.y = f(p.y);
                 p.z = f(p.z);
             }
+            if let Some(l) = &mut o.beams {
+                Arc::make_mut(l).rescale(&f);
+            }
         }
         fn nodes(ns: &mut [SceneNode], f: &dyn Fn(f64) -> f64) {
             // Explicit stack, like `instances`.
@@ -310,8 +328,68 @@ impl Scene {
         nodes(&mut self.roots, &f);
     }
 
+    /// Turns every beam lattice into triangles ([`BeamLattice::to_mesh`] with `segments`
+    /// around) appended to its object's mesh, with the object's default material; the
+    /// lattices are dropped. Returns the warning to report (`None` if there were none).
+    ///
+    /// # Errors
+    /// [`IoError::LimitExceeded`] when an object would get more than `max_triangles`
+    /// triangles, [`IoError::InvalidScene`], [`IoError::Mesh`] or [`IoError::Cancelled`].
+    pub fn mesh_beams(
+        &mut self,
+        segments: u32,
+        max_triangles: u64,
+        ctx: &JobCtx,
+    ) -> Result<Option<IoWarning>, IoError> {
+        let (mut objects, mut beams, mut balls) = (0u64, 0u64, 0u64);
+        let total = self.objects.iter().filter(|o| o.beams.is_some()).count();
+        let mut done = 0usize;
+        for o in &mut self.objects {
+            let Some(l) = o.beams.take() else {
+                continue;
+            };
+            ctx.checkpoint()?;
+            let sub = ctx.sub(
+                done as f32 / total.max(1) as f32,
+                (done + 1) as f32 / total.max(1) as f32,
+            );
+            done += 1;
+            if l.is_empty() {
+                continue;
+            }
+            let budget = max_triangles.saturating_sub(o.mesh.face_count() as u64);
+            let caps = l.to_mesh(segments, budget, &sub)?;
+            objects += 1;
+            beams += l.beams.len() as u64;
+            balls += match l.ball_mode {
+                crate::lattice::BallMode::None => 0,
+                crate::lattice::BallMode::Mixed => l.balls.len() as u64,
+                crate::lattice::BallMode::All => {
+                    let mut end = vec![false; l.nodes.len()];
+                    for b in &l.beams {
+                        end[b.a as usize] = true;
+                        end[b.b as usize] = true;
+                    }
+                    end.iter().filter(|e| **e).count() as u64
+                }
+            };
+            let added = caps.face_count();
+            Arc::make_mut(&mut o.mesh).append(&caps)?;
+            if let Some(fm) = &o.face_materials {
+                let mut v = fm.to_vec();
+                v.extend(std::iter::repeat_n(NO_SLOT, added));
+                o.face_materials = Some(Arc::from(v));
+            }
+        }
+        Ok((objects > 0).then_some(IoWarning::BeamsMeshed {
+            objects,
+            beams,
+            balls,
+        }))
+    }
+
     /// Checks the invariants every writer relies on:
-    /// - every mesh is valid and every instance refers to an existing object;
+    /// - every mesh and beam lattice is valid and every instance refers to an existing object;
     /// - material and slot indices exist, and `face_materials` has one entry per face;
     /// - plates refer to existing roots;
     /// - transforms are finite and groups nest at most [`MAX_GROUP_DEPTH`] deep.
@@ -326,6 +404,10 @@ impl Scene {
         for (k, o) in self.objects.iter().enumerate() {
             let label = || o.name.clone().unwrap_or_else(|| format!("#{k}"));
             o.mesh.validate()?;
+            if let Some(l) = &o.beams {
+                l.validate()
+                    .map_err(|m| invalid(format!("object {}: {m}", label())))?;
+            }
             if let Some(m) = o.material
                 && usize::from(m) >= slots
             {

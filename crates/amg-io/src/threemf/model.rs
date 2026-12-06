@@ -4,6 +4,8 @@
 //! the parallel scanner (`scan`) as one byte range, after which quick-xml restarts behind it.
 //! Namespaces, the element stack and end-name matching are therefore ours, not quick-xml's.
 
+mod beams;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use amg_core::units::LengthUnit;
@@ -15,20 +17,21 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use rayon::prelude::*;
 
+pub(crate) use self::beams::RawLattice;
 use super::Tuning;
 use super::package::check_attrs;
 use super::scan::{self, ScanCtx, Triangles};
 use super::xml::{
-    NS_AMG, NS_BEAM, NS_CORE, NS_MAT, NS_PROD, NS_SLIC3R, NS_TRISETS, NS_XML, Scopes, attr_value,
-    is_xmlns, malformed_at, parse_color, parse_id, parse_index, parse_number, parse_transform,
-    trim,
+    NS_AMG, NS_BALLS, NS_BEAM, NS_CORE, NS_MAT, NS_PROD, NS_SLIC3R, NS_TRISETS, NS_XML, Scopes,
+    attr_value, is_xmlns, malformed_at, parse_color, parse_id, parse_index, parse_number,
+    parse_transform, trim,
 };
 use crate::error::IoError;
 use crate::options::ReadLimits;
 use crate::scene::ObjectKind;
 
 /// Extensions whose content we read; anything else that is *required* is refused.
-pub(crate) const SUPPORTED_REQUIRED: [&str; 3] = [NS_MAT, NS_PROD, NS_TRISETS];
+pub(crate) const SUPPORTED_REQUIRED: [&str; 5] = [NS_MAT, NS_PROD, NS_TRISETS, NS_BEAM, NS_BALLS];
 
 /// Metadata names defined by core (Table 8-1).
 const CORE_METADATA: [&str; 9] = [
@@ -96,6 +99,8 @@ impl PropGroup {
 pub(crate) struct MeshData {
     pub positions: Vec<Point3>,
     pub tris: Triangles,
+    /// IO-18: the `<b:beamlattice>` (indices into `positions`).
+    pub lattice: Option<RawLattice>,
 }
 
 /// `<component>`.
@@ -1472,6 +1477,11 @@ impl Parse<'_, '_> {
                             seen_t = true;
                             m.tris = self.range(&e, off, scan::Kind::Triangles)?.1;
                         }
+                        _ if ns.as_deref() == Some(NS_BEAM) && local == "beamlattice" => {
+                            self.lattice_once(&m, off)?;
+                            let n = m.positions.len();
+                            m.lattice = Some(self.beamlattice(&e, off, false, obj, n)?);
+                        }
                         _ => self.unknown(&ns, &local, off, false)?,
                     }
                 }
@@ -1480,6 +1490,11 @@ impl Parse<'_, '_> {
                     match (self.core(&ns), local.as_str()) {
                         (true, "vertices") => seen_v = true,
                         (true, "triangles") => seen_t = true,
+                        _ if ns.as_deref() == Some(NS_BEAM) && local == "beamlattice" => {
+                            self.lattice_once(&m, off)?;
+                            let n = m.positions.len();
+                            m.lattice = Some(self.beamlattice(&e, off, true, obj, n)?);
+                        }
                         _ => self.unknown(&ns, &local, off, true)?,
                     }
                 }
@@ -1489,7 +1504,8 @@ impl Parse<'_, '_> {
                     }
                 }
                 Ev::End(off) => {
-                    if self.strict && (!seen_v || !seen_t) {
+                    // A beam lattice relaxes the core rule: the mesh may have no triangles.
+                    if self.strict && (!seen_v || (!seen_t && m.lattice.is_none())) {
                         return Err(self.err(
                             off,
                             format!("the mesh of object {} needs vertices and triangles", obj.id),
@@ -1500,6 +1516,14 @@ impl Parse<'_, '_> {
                 Ev::Eof => return Err(self.err(obj.offset, "<mesh> is not closed")),
             }
         }
+    }
+
+    /// Strict: at most one beam lattice per mesh.
+    fn lattice_once(&self, m: &MeshData, off: usize) -> Result<(), IoError> {
+        if self.strict && m.lattice.is_some() {
+            return Err(self.err(off, "the mesh has more than one <beamlattice>"));
+        }
+        Ok(())
     }
 
     /// Hands the content of `<vertices>` / `<triangles>` to the scanner and resumes after it.

@@ -87,6 +87,14 @@ pub struct ThreeMfReadOptions {
     pub read_slicer_extras: bool,
     /// Keep components as groups; false flattens them into one node per instance.
     pub keep_components: bool,
+    /// IO-18: turn beam lattices into capsule triangles (default, with a warning); false keeps
+    /// them as [`SceneObject::beams`](crate::SceneObject::beams).
+    #[serde(default = "yes")]
+    pub beams_as_mesh: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for ThreeMfReadOptions {
@@ -95,6 +103,7 @@ impl Default for ThreeMfReadOptions {
             strict: false,
             read_slicer_extras: true,
             keep_components: true,
+            beams_as_mesh: true,
         }
     }
 }

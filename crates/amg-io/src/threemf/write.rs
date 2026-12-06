@@ -21,8 +21,15 @@
 //! - **Slicer filament:** [`SceneObject::filament`] has no core 3MF form, so it is written as
 //!   object metadata `amg:filament` in Amalgam's own namespace, which other consumers ignore and
 //!   the reader reads back.
+//! - **Beam lattices (IO-18):** a [`SceneObject::beams`] lattice of a `model` / `solidsupport`
+//!   object is written as a `<b:beamlattice>` in its mesh: the lattice nodes follow the mesh's
+//!   vertices, a mesh without triangles has no `<triangles>` element, and the Beam Lattice
+//!   namespace (plus the balls namespace when there are balls) is declared and required. Radii,
+//!   `minlength` and ball radii are written in shortest round-trip form, so they read back
+//!   exactly. Files without lattices are unchanged.
 //!
 //! [`SceneObject::filament`]: crate::SceneObject::filament
+//! [`SceneObject::beams`]: crate::SceneObject::beams
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::{Cursor, Write};
@@ -37,13 +44,14 @@ use rayon::prelude::*;
 use zip::write::SimpleFileOptions;
 
 use super::thumb;
-use super::xml::{NS_AMG, NS_CORE, NS_MAT, NS_PROD};
+use super::xml::{NS_AMG, NS_BALLS, NS_BEAM, NS_CORE, NS_MAT, NS_PROD};
 use crate::endpoint::Sink;
 use crate::error::{ExportCheck, ExportReport, IoError, IoWarning};
 use crate::format::Format;
+use crate::lattice::{BallMode, BeamCap, BeamLattice};
 use crate::obj::{num, push_u64, roundtrip};
 use crate::options::{Compression, CoordPrecision, ExportOptions, SlicerFlavor, ValidityPolicy};
-use crate::scene::{NO_SLOT, NodeContent, ObjectKind, Scene, SceneNode, SlotIndex};
+use crate::scene::{NO_SLOT, NodeContent, ObjectKind, Scene, SceneNode, SceneObject, SlotIndex};
 use crate::units::scale_from_mm;
 
 mod orca;
@@ -125,6 +133,17 @@ struct Plan {
     item_root: Vec<u32>,
     /// Orca/Bambu flavour data (`None` = Generic).
     orca: Option<orca::OrcaPlan>,
+    /// IO-18: some object is written with a beam lattice / with balls.
+    beams: bool,
+    balls: bool,
+}
+
+/// IO-18: the lattice written for `o` (only `model` and `solidsupport` objects carry one).
+fn written_lattice(o: &SceneObject) -> Option<&BeamLattice> {
+    o.beams
+        .as_deref()
+        .filter(|l| !l.is_empty())
+        .filter(|_| matches!(o.kind, ObjectKind::Model | ObjectKind::SolidSupport))
 }
 
 /// Writes `scene` as a 3MF package (Generic, or Orca/Bambu flavour).
@@ -152,10 +171,10 @@ pub fn write(
     scene.validate()?;
     let mut report = ExportReport::default();
     let instances = scene.instances();
-    if instances
-        .iter()
-        .all(|(i, _)| scene.objects[*i as usize].mesh.tris.is_empty())
-    {
+    if instances.iter().all(|(i, _)| {
+        let o = &scene.objects[*i as usize];
+        o.mesh.tris.is_empty() && written_lattice(o).is_none()
+    }) {
         return Err(IoError::Empty);
     }
 
@@ -273,17 +292,34 @@ fn invalid(check: ExportCheck) -> IoError {
 /// Refuses non-finite coordinates and transforms (after the unit change).
 fn check_finite(scene: &Scene, unit: LengthUnit) -> Result<(), IoError> {
     let used: BTreeSet<u32> = scene.instances().into_iter().map(|(i, _)| i).collect();
+    let bad_point = |q: &amg_core::Point3| {
+        q.to_array()
+            .iter()
+            .any(|&x| !scale_from_mm(x, unit).is_finite())
+    };
     for i in used {
-        let m = &scene.objects[i as usize].mesh;
-        let bad = m.positions.par_iter().any(|q| {
-            q.to_array()
-                .iter()
-                .any(|&x| !scale_from_mm(x, unit).is_finite())
-        });
-        if bad {
+        let o = &scene.objects[i as usize];
+        if o.mesh.positions.par_iter().any(bad_point) {
             return Err(IoError::InvalidScene {
                 message: format!("object #{i} has a vertex with a non-finite coordinate"),
             });
+        }
+        if let Some(l) = written_lattice(o) {
+            let bad_len =
+                |v: f64| !(scale_from_mm(v, unit).is_finite() && scale_from_mm(v, unit) > 0.0);
+            let bad = l.nodes.par_iter().any(bad_point)
+                || l.beams.iter().any(|b| bad_len(b.r_a) || bad_len(b.r_b))
+                || l.balls.iter().any(|b| bad_len(b.radius))
+                || l.ball_radius.is_some_and(bad_len)
+                || bad_len(l.min_length);
+            if bad {
+                return Err(IoError::InvalidScene {
+                    message: format!(
+                        "the beam lattice of object #{i} has a length that is not finite and \
+                         positive in the export unit"
+                    ),
+                });
+            }
         }
     }
     let mut stack: Vec<&SceneNode> = scene.roots.iter().collect();
@@ -311,7 +347,7 @@ fn plan(
 ) -> Result<Plan, IoError> {
     let placeable = |i: u32| {
         let o = &scene.objects[i as usize];
-        o.kind != ObjectKind::Other && !o.mesh.tris.is_empty()
+        o.kind != ObjectKind::Other && (!o.mesh.tris.is_empty() || written_lattice(o).is_some())
     };
     // Mesh objects in first-use order.
     let mut order: Vec<u32> = Vec::new();
@@ -440,6 +476,27 @@ fn plan(
             count: skipped_other,
         });
     }
+    let lattice_dropped = order
+        .iter()
+        .filter(|&&i| {
+            let o = &scene.objects[i as usize];
+            o.has_beams() && written_lattice(o).is_none()
+        })
+        .count();
+    if lattice_dropped > 0 {
+        warnings.push(IoWarning::UnsupportedContentIgnored {
+            what: "beam lattices of support or surface objects (3MF allows them only on model \
+                   and solidsupport objects)"
+                .into(),
+            count: lattice_dropped as u64,
+        });
+    }
+    let beams = order
+        .iter()
+        .any(|&i| written_lattice(&scene.objects[i as usize]).is_some());
+    let balls = order
+        .iter()
+        .any(|&i| written_lattice(&scene.objects[i as usize]).is_some_and(BeamLattice::has_balls));
     if skipped_empty > 0 {
         warnings.push(IoWarning::UnsupportedContentIgnored {
             what: "empty groups".into(),
@@ -460,6 +517,8 @@ fn plan(
         uuid_seed: 0,
         item_root,
         orca: orca_plan,
+        beams,
+        balls,
     })
 }
 
@@ -506,9 +565,15 @@ fn model_size_bound(scene: &Scene, plan: &Plan, prec: CoordPrecision) -> u64 {
     };
     let mut b: u64 = 1 << 20;
     for m in &plan.meshes {
-        let mesh = &scene.objects[m.object as usize].mesh;
+        let o = &scene.objects[m.object as usize];
+        let mesh = &o.mesh;
         b += mesh.vertex_count() as u64 * (32 + 3 * num_len);
         b += mesh.face_count() as u64 * if plan.orca.is_some() { 150 } else { 100 };
+        if let Some(l) = written_lattice(o) {
+            b += l.nodes.len() as u64 * (32 + 3 * num_len);
+            b += l.beams.len() as u64 * (80 + 2 * 26);
+            b += l.balls.len() as u64 * (60 + 26);
+        }
     }
     b += (plan.groups.iter().map(|g| g.children.len()).sum::<usize>() + plan.items.len()) as u64
         * (64 + 12 * 26);
@@ -622,6 +687,20 @@ fn write_model<W: Write + Send>(
         h.extend_from_slice(NS_AMG.as_bytes());
         h.push(b'"');
     }
+    if plan.beams {
+        // Beam Lattice §1: a producer MUST mark "b" as required, SHOULD mark "b2" when it
+        // writes balls (and only then).
+        h.extend_from_slice(b" xmlns:b=\"");
+        h.extend_from_slice(NS_BEAM.as_bytes());
+        h.push(b'"');
+        if plan.balls {
+            h.extend_from_slice(b" xmlns:b2=\"");
+            h.extend_from_slice(NS_BALLS.as_bytes());
+            h.extend_from_slice(b"\" requiredextensions=\"b b2\"");
+        } else {
+            h.extend_from_slice(b" requiredextensions=\"b\"");
+        }
+    }
     h.extend_from_slice(b">\n");
 
     // Metadata: Application is always ours; other core names from the scene.
@@ -691,8 +770,9 @@ fn write_model<W: Write + Send>(
         .meshes
         .iter()
         .map(|m| {
-            let mesh = &scene.objects[m.object as usize].mesh;
-            mesh.vertex_count() + mesh.face_count()
+            let o = &scene.objects[m.object as usize];
+            let lattice = written_lattice(o).map_or(0, |l| l.nodes.len() + l.beams.len());
+            o.mesh.vertex_count() + o.mesh.face_count() + lattice
         })
         .sum::<usize>()
         .max(1);
@@ -735,6 +815,15 @@ fn write_model<W: Write + Send>(
         w.write_all(&s).map_err(werr)?;
 
         let prec = opts.precision;
+        let vertex = |out: &mut Vec<u8>, p: &amg_core::Point3| {
+            out.extend_from_slice(b"     <vertex x=\"");
+            num(out, scale_from_mm(p.x, unit), prec);
+            out.extend_from_slice(b"\" y=\"");
+            num(out, scale_from_mm(p.y, unit), prec);
+            out.extend_from_slice(b"\" z=\"");
+            num(out, scale_from_mm(p.z, unit), prec);
+            out.extend_from_slice(b"\"/>\n");
+        };
         stream_blocks(
             w,
             mesh.vertex_count(),
@@ -746,17 +835,41 @@ fn write_model<W: Write + Send>(
             &|r| {
                 let mut out = Vec::with_capacity(r.len() * 64);
                 for p in &mesh.positions[r] {
-                    out.extend_from_slice(b"     <vertex x=\"");
-                    num(&mut out, scale_from_mm(p.x, unit), prec);
-                    out.extend_from_slice(b"\" y=\"");
-                    num(&mut out, scale_from_mm(p.y, unit), prec);
-                    out.extend_from_slice(b"\" z=\"");
-                    num(&mut out, scale_from_mm(p.z, unit), prec);
-                    out.extend_from_slice(b"\"/>\n");
+                    vertex(&mut out, p);
                 }
                 out
             },
         )?;
+        let lattice = written_lattice(o);
+        if let Some(l) = lattice {
+            // The lattice nodes follow the mesh's vertices.
+            stream_blocks(
+                w,
+                l.nodes.len(),
+                ctx,
+                &mut |r| {
+                    done += r.len();
+                    ctx.progress(0.95 * done as f32 / total as f32);
+                },
+                &|r| {
+                    let mut out = Vec::with_capacity(r.len() * 64);
+                    for p in &l.nodes[r] {
+                        vertex(&mut out, p);
+                    }
+                    out
+                },
+            )?;
+        }
+        if mesh.tris.is_empty() && lattice.is_some() {
+            // Beam Lattice §2: the mesh of a lattice may have no triangles.
+            w.write_all(b"    </vertices>\n").map_err(werr)?;
+            write_lattice(w, lattice, mesh.vertex_count(), opts, ctx, &mut |n| {
+                done += n;
+                ctx.progress(0.95 * done as f32 / total as f32);
+            })?;
+            w.write_all(b"   </mesh>\n  </object>\n").map_err(werr)?;
+            continue;
+        }
         w.write_all(b"    </vertices>\n    <triangles>\n")
             .map_err(werr)?;
         let faces: Option<&[SlotIndex]> = if m.default.is_some() {
@@ -814,8 +927,12 @@ fn write_model<W: Write + Send>(
                 out
             },
         )?;
-        w.write_all(b"    </triangles>\n   </mesh>\n  </object>\n")
-            .map_err(werr)?;
+        w.write_all(b"    </triangles>\n").map_err(werr)?;
+        write_lattice(w, lattice, mesh.vertex_count(), opts, ctx, &mut |n| {
+            done += n;
+            ctx.progress(0.95 * done as f32 / total as f32);
+        })?;
+        w.write_all(b"   </mesh>\n  </object>\n").map_err(werr)?;
     }
 
     let mut s: Vec<u8> = Vec::new();
@@ -854,6 +971,113 @@ fn write_model<W: Write + Send>(
     }
     s.extend_from_slice(b" </build>\n</model>\n");
     w.write_all(&s).map_err(werr)?;
+    Ok(())
+}
+
+/// IO-18: `<b:beamlattice>` of `lattice` (nothing for `None`); its node `k` is vertex
+/// `first + k`. Beams keep the lattice defaults where they can (`radius` = the first beam's
+/// first radius, `cap="sphere"`), so a uniform lattice is one short element per beam.
+fn write_lattice<W: Write + Send>(
+    w: &mut W,
+    lattice: Option<&BeamLattice>,
+    first: usize,
+    opts: &ExportOptions,
+    ctx: &JobCtx,
+    progress: &mut dyn FnMut(usize),
+) -> Result<(), IoError> {
+    let Some(l) = lattice else {
+        return Ok(());
+    };
+    let werr = |source| IoError::Write {
+        path: PathBuf::new(),
+        source,
+    };
+    let unit = opts.unit;
+    let len = |out: &mut Vec<u8>, v: f64| roundtrip(out, scale_from_mm(v, unit));
+    let radius = l.beams.first().map_or(1.0, |b| b.r_a);
+    // lib3mf refuses beams shorter than `minlength` (the extension says consumers ignore them),
+    // so the written minimum never exceeds half the shortest beam.
+    let shortest = l
+        .beams
+        .par_iter()
+        .map(|b| (l.nodes[b.b as usize] - l.nodes[b.a as usize]).length())
+        .reduce(|| f64::INFINITY, f64::min);
+    let min_length = if shortest > 0.0 {
+        l.min_length.min(0.5 * shortest)
+    } else {
+        l.min_length
+    };
+    let mut h: Vec<u8> = Vec::with_capacity(256);
+    h.extend_from_slice(b"    <b:beamlattice minlength=\"");
+    len(&mut h, min_length);
+    h.extend_from_slice(b"\" radius=\"");
+    len(&mut h, radius);
+    h.extend_from_slice(b"\" cap=\"sphere\"");
+    if l.ball_mode != BallMode::None {
+        h.extend_from_slice(b" b2:ballmode=\"");
+        h.extend_from_slice(l.ball_mode.as_str().as_bytes());
+        h.push(b'"');
+        if let Some(r) = l.ball_radius {
+            h.extend_from_slice(b" b2:ballradius=\"");
+            len(&mut h, r);
+            h.push(b'"');
+        }
+    }
+    h.extend_from_slice(b">\n     <b:beams>\n");
+    w.write_all(&h).map_err(werr)?;
+    let first = first as u64;
+    stream_blocks(w, l.beams.len(), ctx, &mut |r| progress(r.len()), &|r| {
+        let mut out = Vec::with_capacity(r.len() * 64);
+        for b in &l.beams[r] {
+            out.extend_from_slice(b"      <b:beam v1=\"");
+            push_u64(&mut out, first + u64::from(b.a));
+            out.extend_from_slice(b"\" v2=\"");
+            push_u64(&mut out, first + u64::from(b.b));
+            out.push(b'"');
+            // r1 defaults to `radius`, r2 to r1; r2 is never written without r1.
+            // Exact (bit) comparisons: the reader resolves the defaults to the same bits.
+            if b.r_b.to_bits() != b.r_a.to_bits() {
+                out.extend_from_slice(b" r1=\"");
+                len(&mut out, b.r_a);
+                out.extend_from_slice(b"\" r2=\"");
+                len(&mut out, b.r_b);
+                out.push(b'"');
+            } else if b.r_a.to_bits() != radius.to_bits() {
+                out.extend_from_slice(b" r1=\"");
+                len(&mut out, b.r_a);
+                out.push(b'"');
+            }
+            for (name, cap) in [(b" cap1=\"", b.cap_a), (b" cap2=\"", b.cap_b)] {
+                if cap != BeamCap::Sphere {
+                    out.extend_from_slice(name);
+                    out.extend_from_slice(cap.as_str().as_bytes());
+                    out.push(b'"');
+                }
+            }
+            out.extend_from_slice(b"/>\n");
+        }
+        out
+    })?;
+    let mut t: Vec<u8> = Vec::with_capacity(64);
+    t.extend_from_slice(b"     </b:beams>\n");
+    let balls = l.ball_mode != BallMode::None && !l.balls.is_empty();
+    if balls {
+        t.extend_from_slice(b"     <b2:balls>\n");
+        for b in &l.balls {
+            t.extend_from_slice(b"      <b2:ball vindex=\"");
+            push_u64(&mut t, first + u64::from(b.node));
+            t.push(b'"');
+            if Some(b.radius.to_bits()) != l.ball_radius.map(f64::to_bits) {
+                t.extend_from_slice(b" r=\"");
+                len(&mut t, b.radius);
+                t.push(b'"');
+            }
+            t.extend_from_slice(b"/>\n");
+        }
+        t.extend_from_slice(b"     </b2:balls>\n");
+    }
+    t.extend_from_slice(b"    </b:beamlattice>\n");
+    w.write_all(&t).map_err(werr)?;
     Ok(())
 }
 
@@ -922,6 +1146,27 @@ fn content_hash(scene: &Scene, plan: &Plan, opts: &ExportOptions) -> u64 {
         h = fold(h, m.default.map_or(u64::MAX, u64::from));
         if let Some(f) = &o.face_materials {
             h = f.iter().fold(h, |h, &s| fold(h, u64::from(s)));
+        }
+        // IO-18 (only when a lattice is written, so other files keep their UUIDs).
+        if let Some(l) = written_lattice(o) {
+            h = l.nodes.iter().fold(fold(h, 0x4245_414D), |h, p| {
+                fold(fold(fold(h, p.x.to_bits()), p.y.to_bits()), p.z.to_bits())
+            });
+            h = l.beams.iter().fold(h, |h, b| {
+                let caps = (b.cap_a as u64) << 2 | b.cap_b as u64;
+                fold(
+                    fold(
+                        fold(h, (u64::from(b.a) << 32) | u64::from(b.b)),
+                        b.r_a.to_bits(),
+                    ),
+                    b.r_b.to_bits() ^ caps,
+                )
+            });
+            h = fold(h, l.ball_mode as u64);
+            h = fold(h, l.ball_radius.map_or(0, f64::to_bits));
+            h = l.balls.iter().fold(h, |h, b| {
+                fold(fold(h, u64::from(b.node)), b.radius.to_bits())
+            });
         }
     }
     for g in &plan.groups {

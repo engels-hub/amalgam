@@ -24,6 +24,9 @@ pub(crate) const NS_TRISETS: &str =
     "http://schemas.microsoft.com/3dmanufacturing/trianglesets/2021/07";
 /// Beam lattice (IO-18).
 pub(crate) const NS_BEAM: &str = "http://schemas.microsoft.com/3dmanufacturing/beamlattice/2017/02";
+/// Beam Lattice extension, balls (IO-18).
+pub(crate) const NS_BALLS: &str =
+    "http://schemas.microsoft.com/3dmanufacturing/beamlattice/balls/2020/07";
 /// PrusaSlicer.
 pub(crate) const NS_SLIC3R: &str = "http://schemas.slic3r.org/3mf/2017/06";
 /// Amalgam's own data in 3MF files (IO-11): object metadata `amg:filament`. Consumers that do

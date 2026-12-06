@@ -2148,8 +2148,8 @@ None yet (the spec has not reached `Ready`). IMP-05 (2026-12-02) changed `amg-re
     (0.8 mm target, h 0.04, IMP-06 tolerance 5 % = 0.04 mm), 100 % of the measured vertices in
     tolerance: gyroid median 0.792 mm, Schwarz P 0.790, diamond 0.782. TPMS cells follow the map
     (48 zero crossings around circles at r 21 / 25 / 29 mm).
-  - *IO-18 export:* pending (IO-18 is Todo). Conformal struts are an ordinary `BeamGraph` (a
-    `LatticeNode::beams` node), the structure IO-18 maps 1:1 to 3MF beams.
+  - *IO-18 export:* done by IO-18 (2026-12-06, S12 refinement log). Conformal struts are an
+    ordinary `BeamGraph` (a `LatticeNode::beams` node), which IO-18 maps 1:1 to 3MF beams.
   - Extra cases: sphere (792 nodes / 2040 beams analytic; gyroid shell watertight, 1 006 432
     triangles); sweep along an open arc (351 nodes, 566 beams, beams across the path exactly the
     cell size) and a closed ring (2050 nodes, 3650 beams, 73 beams in each 1/50 of the ring;
@@ -2174,11 +2174,12 @@ None yet (the spec has not reached `Ready`). IMP-05 (2026-12-02) changed `amg-re
   around / 2. The 16 : 1 cell-ratio limit of IMP-06 applies to the cell sizes over the whole
   domain (`MAX_STRETCH_RATIO`), so a small inner radius with many cells around is refused with a
   hint.
-- **Leftovers.** (1) IO-18 export of conformal beam graphs is untested until IO-18 lands.
-  **Follow-up for IO-18 (not to be lost):** IO-18 must also export a conformal strut lattice
-  (e.g. the IMP-09 tube from `tests/conformal.rs`, `BeamGraph::from_conformal`) as 3MF beams,
-  validate it with lib3mf and round-trip node count, beam count and radii exactly; recorded as
-  Done-when item 3 of the IO-18 row in S12 (2026-12-06). (2) No
+- **Leftovers.** (1) ~~IO-18 export of conformal beam graphs is untested until IO-18 lands.~~
+  **Closed by IO-18 (2026-12-06):** the IMP-09 tube struts (960 nodes, 1560 beams) export
+  through `scene_from_document` with `ExportPrep::lattice_beams` as 3MF beams, pass lib3mf and
+  the consolidated XSD, and read back with the same node count, beam count and bit-identical
+  radii (`crates/amg-features/tests/io_lattice_export.rs`; Done-when item 3 of the IO-18 row in
+  S12). No `amg-implicit` change was needed. (2) No
   GPU path for mapped TPMS (`Backend::Auto` falls back to the CPU). (3) No bench: the vision
   doc has no IMP-09 budget; the tube lattices build in 0.03 s (struts) and the tube gyroid
   meshes in 1.5 s (h 0.5, CPU). (4) The sweep map's ∇s uses curvature interpolated between path

@@ -390,6 +390,49 @@ pub struct SceneObject {
     pub face_materials: Option<Arc<[SlotIndex]>>, // len == mesh.face_count(); NO_SLOT = default
     pub part_subtype: PartSubtype,            // slicer part role (Orca/Prusa), default NormalPart
     pub source_id: Option<String>,            // 3MF object id / p:UUID / OBJ object name (diagnostics)
+    pub beams: Option<Arc<BeamLattice>>,      // IO-18: 3MF beam lattice of the object, object space, mm
+}
+impl SceneObject {
+    pub fn has_beams(&self) -> bool;
+}
+impl Scene {
+    /// IO-18: appends each lattice's capsules (`BeamLattice::to_mesh`) to its object's mesh and
+    /// drops the lattices; `Some(IoWarning::BeamsMeshed)` when there were any.
+    pub fn mesh_beams(&mut self, segments: u32, max_triangles: u64, ctx: &JobCtx) -> Result<Option<IoWarning>, IoError>;
+}
+
+// IO-18: module `amg_io::lattice` (re-exported at the crate root). Format-level beam lattice
+// (3MF Beam Lattice 1.2.0 + balls); amg-io does not depend on amg-implicit.
+pub const BEAM_MESH_SEGMENTS: u32 = 12;   // capsule segments around a beam
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum BeamCap { #[default] Sphere, Hemisphere, Butt }
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum BallMode { #[default] None, Mixed, All }
+#[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LatticeBeam { pub a: u32, pub b: u32, pub r_a: f64, pub r_b: f64, pub cap_a: BeamCap, pub cap_b: BeamCap }
+impl LatticeBeam { pub fn new(a: u32, b: u32, r_a: f64, r_b: f64) -> Self; }   // sphere caps
+#[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LatticeBall { pub node: u32, pub radius: f64 }
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BeamLattice {
+    pub nodes: Vec<Point3>,               // mm
+    pub beams: Vec<LatticeBeam>,
+    pub ball_mode: BallMode,              // All: a ball of `ball_radius` at every beam end
+    pub ball_radius: Option<f64>,         // required unless ball_mode is None
+    pub balls: Vec<LatticeBall>,          // explicit balls (radius overrides)
+    pub min_length: f64,                  // shorter beams are ignored (§2.1 of the extension)
+}
+impl BeamLattice {
+    pub fn new(nodes: Vec<Point3>, beams: Vec<LatticeBeam>) -> Self;
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+    pub fn has_balls(&self) -> bool;
+    pub fn validate(&self) -> Result<(), String>;
+    pub fn rescale(&mut self, f: &dyn Fn(f64) -> f64);
+    pub fn mesh_triangle_count(&self, segments: u32) -> u64;
+    /// Closed capsule shells: a frustum per beam with its caps, a sphere per node that has a
+    /// sphere cap or a ball (parallel, deterministic).
+    pub fn to_mesh(&self, segments: u32, max_triangles: u64, ctx: &JobCtx) -> Result<IndexedMesh, IoError>;
 }
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum PartSubtype { #[default] NormalPart, NegativePart, Modifier, SupportEnforcer, SupportBlocker }
@@ -484,6 +527,8 @@ pub struct ThreeMfReadOptions {
     pub strict: bool,                     // every spec MUST checked (conformance tests)
     pub read_slicer_extras: bool,         // paint_color / mmu_segmentation / model configs
     pub keep_components: bool,            // false = flatten groups into one node per instance
+    #[serde(default = "yes")]
+    pub beams_as_mesh: bool,              // IO-18, default true: beam lattices → capsule triangles + BeamsMeshed; false keeps SceneObject::beams
 }
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ObjReadOptions { pub groups_as: ObjGroups, pub load_mtl: bool }
@@ -563,6 +608,7 @@ pub enum IoWarning {
     NotManifold { object: String, boundary_edges: u64, non_manifold_edges: u64 },
     PrecisionLoss { max_error_mm: f64 },
     MissingReference { what: String },                          // mtllib, texture path
+    BeamsMeshed { objects: u64, beams: u64, balls: u64 },      // IO-18: lattices written as capsule triangles
 }
 impl IoWarning { pub fn message(&self) -> String; }
 
@@ -746,7 +792,12 @@ pub struct ExportPrep {
     pub per_body_refinement: std::collections::BTreeMap<BodyId, ExportRefinement>,
     pub filaments: Option<Vec<amg_io::MaterialSlot>>,     // from S16 print setup (AM-01), if any
     pub body_filament: std::collections::BTreeMap<BodyId, u8>,
+    pub lattice_beams: bool,                              // IO-18: explicit strut lattices as beams (3MF), default false
 }
+/// IO-18: the beam lattice of an implicit body whose graph root is a `LatticeKind::Beams`
+/// lattice (alone, or `InBody` without skin or solid regions); nodes in body space.
+pub fn beam_lattice_of(g: &amg_implicit::SdfGraph) -> Option<amg_io::BeamLattice>;
+pub fn is_beam_lattice(g: &amg_implicit::SdfGraph) -> bool;
 /// Document → Scene in world space (occurrence transforms applied to roots, not to meshes).
 pub fn scene_from_document(design: &Design, eval: &Evaluated, sel: &ExportSelection, prep: &ExportPrep, ctx: &amg_jobs::JobCtx) -> Result<amg_io::Scene, ImportPrepError>;
 
@@ -857,7 +908,7 @@ crates) passing.
 | IO-08 | DXF/SVG export of sketches and planar faces: `amg_io::drawing` (`write_dxf` R12/R2000 via `dxf`, `write_svg`), sketch and face sources (S02 BREP-17 `project_edges`) | SK-01, IO-01, BREP-17 | P1 | Done | 1. 10 test sketches (lines, arcs, circles, ellipses, splines; construction on a separate layer) export to DXF R2000 and R12. Re-reading them with the `dxf` crate gives the same entities within 1e-9 mm (R12 polylines within 1e-3 mm). 2. SVG output parsed by `usvg` has a bbox within 1e-6 mm of the sketch bbox and the correct Y orientation. 3. A planar face with 2 holes exports 3 closed loops. 4. `$INSUNITS` is correct for mm and inch. |
 | IO-10 | Canvas: `io.canvas` extension record (image blob, plane, placement, opacity, 2-point calibration), insert/calibrate UI in `amg-ui::io`, PNG/JPEG decode (`image`) | RND-03, RND-07, DOC-05, UI-04 | P1 | Done | 1. Inserting a PNG on the XY plane shows it at the expected size. After 2-point calibration (image distance → 50 mm), a measured distance on the canvas is within 0.1 % of 50 mm. 2. Opacity and calibration are undoable and survive save/load. 3. A 20 MP JPEG decodes in a job without frames > 16 ms. *Needs S10's textured quad.* |
 | IO-12 | 3MF Prusa flavour + per-object slicer settings: `slic3rpe:mmu_segmentation`, `Metadata/Slic3r_PE_model.config` (names, extruder per volume), re-checked against the then-current PrusaSlicer release (facets-JSON migration, note §3.2); optional per-object layer height / infill overrides for Orca and Prusa from S16 | IO-04 | P1 | Todo | 1. `prusa-slicer-console --info` on 5 scenes reports the expected object and facet counts. Manual check in the current PrusaSlicer release: per-object and per-face extruders are correct (screenshots). 2. Prusa-flavour output passes `validate_3mf.py`. 3. Per-object overrides appear in Orca/Prusa's object settings list (manual check). |
-| IO-18 | 3MF Beam Lattice: read (beams/balls → capsule mesh, with a warning) and write S08 strut lattices as beams | IO-11, IMP-06 | P2 | Todo | 1. Consortium suite 7 (beam lattice) `P_*` cases load and `N_*` cases fail. 2. A 10 k-beam lattice writes and validates with lib3mf, and its beam count and radii round-trip exactly. 3. (from IMP-09, S08 refinement log 2026-12-06) A conformal strut lattice (`implicit.lattice` with a cylindrical mapping, e.g. the IMP-09 tube: r 20–30 mm, 100 mm, 24 cells around, built by `BeamGraph::from_conformal`) writes as beams, validates with lib3mf, and its node count, beam count and radii round-trip exactly. |
+| IO-18 | 3MF Beam Lattice: read (beams/balls → capsule mesh, with a warning) and write S08 strut lattices as beams | IO-11, IMP-06 | P2 | Review | 1. Consortium suite 7 (beam lattice) `P_*` cases load and `N_*` cases fail. 2. A 10 k-beam lattice writes and validates with lib3mf, and its beam count and radii round-trip exactly. 3. (from IMP-09, S08 refinement log 2026-12-06) A conformal strut lattice (`implicit.lattice` with a cylindrical mapping, e.g. the IMP-09 tube: r 20–30 mm, 100 mm, 24 cells around, built by `BeamGraph::from_conformal`) writes as beams, validates with lib3mf, and its node count, beam count and radii round-trip exactly. |
 | IO-19 | 3MF full Materials extension: texture2d images, composites, multiproperties, PBR display properties → S17 appearances | IO-03, MAT-02 | P2 | Todo | 1. Consortium suites 2/6 cases that were allow-listed in IO-03 for materials now pass. 2. A textured fixture round-trips with byte-identical texture images and UVs within 1e-6. |
 | IO-20 | Topological naming for imported B-rep bodies (QUESTIONS #106, option a): `io.import_brep` (STEP/IGES, and any other B-rep import path) emits `BodyNaming::for_import(feature, &shape)` instead of `naming: None`, so faces, edges and vertices of imported solids can be picked and referenced | IO-06 | P0 | Done | 1. On a corpus STEP part, `topo_ref_at` returns a ref for every face, edge and vertex, and the refs resolve after save/load and after a recompute. 2. Fillet, Shell and Sketch-on-face on an imported STEP face work end to end (feature tests), and a Volumetric Lattice open face / solid region on `filleted_box.step` works without the IMP-15 test-only naming feature (remove it). 3. Existing documents with unnamed imports load and get names on their next recompute; nothing stored changes format. 4. Import time grows ≤ 5 % on the largest corpus STEP file. |
 | IO-21 | STEP (and IGES once IO-07 lands) in the `amg-ui::io` import/export UI (IO-06 / IO-20 leftover): File > Import and drag-and-drop accept `.step/.stp` (and `.iges/.igs`), the import dialog shows a B-rep plan (bodies, assembly tree, names, colours, unit, merge/separate), import runs as a job with progress, cancel and the busy spinner, and File > Export offers STEP for selected bodies or the design | IO-06, IO-15, IO-20 | P0 | Review | 1. Kittest: dropping a corpus STEP assembly onto the viewport opens the dialog with the right body count and tree; OK inserts one undoable `io.import_brep` feature, and its faces are pickable (fillet on an imported edge from the UI). 2. Importing the largest corpus STEP file never blocks the UI thread (frames ≤ 33 ms p95) and can be cancelled. 3. Export of a selected body to STEP round-trips (volume within 1e-6 relative). 4. Meshes still go through the existing mesh path unchanged. |
@@ -1538,6 +1589,36 @@ Status `Review`. Both Done-when items are met with tests. An IGES file can be dr
   - IGES layers and levels are not read (`SetLayerMode(false)` in BREP-13).
   - Surface bodies from IGES cannot be stitched into solids in the app yet (Fusion's Stitch).
 
+### 2026-12-06 - IO-18 3MF Beam Lattice (implementing agent, worktree io-18)
+Status `Review` (the Export dialog gained a checkbox: the owner's look is pending). All three Done-when items are met with tests. Evidence: `D:/coding/amalgam-handoff/IO-18.md`.
+- **Landed (`amg-io`):**
+  - Module `lattice` (re-exported at the root): `BeamLattice { nodes, beams, ball_mode, ball_radius, balls, min_length }`, `LatticeBeam` (radii and cap per end), `LatticeBall`, `BeamCap`, `BallMode`; `validate`, `rescale`, `to_mesh` (closed capsule shells: a frustum per beam with flat / hemisphere ends, a UV sphere per node that has a sphere cap or a ball; beams shorter than `min_length` skipped; parallel blocks in a fixed order, so deterministic; triangle limit and cancel). amg-io does not depend on amg-implicit.
+  - `SceneObject::beams: Option<Arc<BeamLattice>>` next to the mesh (a lattice-only object has an empty mesh). `Scene::{world_aabb, rescale, validate}` include lattices; `Scene::mesh_beams` turns them into triangles with `IoWarning::BeamsMeshed { objects, beams, balls }`.
+  - **3MF reader** (`threemf/model/beams.rs`): `<b:beamlattice>` with `beams`, `beamsets` (`ref`, `b2:ballref`) and `b2:balls`; the Beam Lattice and balls namespaces are supported required extensions. Strict mode checks every MUST that suite 7 tests (object type, minlength / radius, cap and clipping modes, clipping / representation mesh references: defined before, not itself, a mesh without a lattice; lattice / beam / ball `pid` needs an object `pid`, property indices in range, `v1 ≠ v2`, `r2` needs `r1`, ball mode needs `ballradius`, balls only at beam ends, ≥ 1 ball). Index ranges (vertices, beamset refs, ballrefs) fail in both modes; normal mode drops other invalid beams with a warning. A mesh with a lattice may have no triangles; the core manifold checks skip lattice objects. Nodes are the vertices the beams and balls use, in vertex order, scaled to mm. `ThreeMfReadOptions::beams_as_mesh` (default **true**, `serde(default)`) meshes the lattices after reading with the `BeamsMeshed` warning; `false` keeps `SceneObject::beams`.
+  - **3MF writer:** a lattice of a `model` / `solidsupport` object becomes `<b:beamlattice>` in its mesh: nodes follow the mesh vertices, no `<triangles>` for a lattice-only mesh, `radius` = the first beam's first radius, `r1` / `r2` only where they differ (never `r2` without `r1`), `cap="sphere"` with per-end caps where different, balls as `b2:ballmode` / `b2:ballradius` / `<b2:ball>` (radius only where it differs). Radii, `minlength` and ball radii are written in shortest round-trip form; nodes with the coordinate precision. `xmlns:b` plus `requiredextensions="b"` (and `b2` when there are balls) only when a lattice is written: other files are byte-identical, and the UUID seed folds lattices in only when present. Lattices of support / surface objects are dropped with a warning (3MF allows them only on model and solidsupport).
+  - Other formats: `export()` meshes beams first (`BEAM_MESH_SEGMENTS` = 12) and reports `BeamsMeshed`; `check_export` skips lattice-only objects (beams have no manifold rules).
+- **Landed (`amg-features::io`):** `ExportPrep::lattice_beams` (default false) and `beam_lattice_of` / `is_beam_lattice`: an implicit body whose graph root is a `LatticeKind::Beams` lattice (alone, or `InBody` without skin and solid regions: the IMP-09 conformal struts) is exported as an empty mesh plus its beams (nodes through the lattice frame, sphere caps, graph `ball_radius` → ball mode `all`). Every other implicit body is meshed as before (IMP-13).
+- **Landed (`amg-ui::io`):** Export dialog, 3MF: checkbox "Strut lattices as beams" (tooltip: most slicers do not read beams), shown only when the document has such a body; remembered in `ExportPref::lattice_beams` (`serde(default)`); the job passes it to `ExportPrep` for 3MF only. The job, progress and cancel are unchanged. Kittest `export_offers_strut_lattices_as_beams_for_3mf`.
+- **Test data:** suite 7 (`suite7_beam`, 124 cases, 31 MB) added to `testdata/io/fetch-3mf-suites.ps1` and `3mf-suites.sha256` (`-Verify`: 1491 files).
+- **Done-when 1** (`amg-io/tests/threemf_beam_lattice.rs::suite7_positive_cases_load_and_negative_cases_fail`): **91 / 91 `P_*` load in strict mode** (each with beams or triangles), **33 / 33 `N_*` fail** with a specific `IoError`; no allow-list entry. Also: every positive case loads in normal mode with its lattices meshed and the `BeamsMeshed` count equal to the beams read (`suite7_lattices_become_capsule_meshes_with_a_warning`), and the parallel scanner equals the quick-xml path on all 124 cases in both modes (`suite7_scanner_matches_pure_quick_xml`).
+- **Done-when 2** (`a_10k_beam_lattice_round_trips_counts_and_radii_exactly`, `lattice_files_pass_validate_3mf_py`): a 15 × 15 × 16 grid with **10 095 beams** (tapered radii that are not short decimals, all three cap modes, 5 balls), next to a cube with its own 54-beam lattice. Written (390 KB, 11.8 ms; 88 ms with round-trip coordinates) and read back strict (52–58 ms): node and beam counts equal, **every radius bit-identical**, caps and balls equal, nodes within 1e-6 mm (exact with round-trip coordinates). `scripts/io/validate_3mf.py` (lib3mf 2.5.0 strict + consolidated XSD @ f483d3be): OK.
+- **Done-when 3** (`amg-features/tests/io_lattice_export.rs::conformal_tube_struts_export_as_beams_and_round_trip_exactly`): the IMP-09 tube (r 20–30 mm, 100 mm, cubic struts, 24 cells around, `BeamGraph::from_conformal`) in a real `Document`, exported through `scene_from_document` with `lattice_beams`: **960 nodes, 1560 beams**, 21 KB, written in 2.9 ms; lib3mf + XSD OK; read back strict with the same node count, beam count, bit-identical radii and (round-trip coordinates) bit-identical nodes. S08's IMP-09 leftover (1) is closed.
+- **Busy feedback:** reading and writing run in the existing import / export jobs; lattice parsing, meshing and writing checkpoint for cancel and report progress (`mesh_beams` on a sub-range of the read job). Measured: 10 k beams write 12 ms, read 58 ms; the tube 3 ms / 5 ms; the suite-7 normal-mode read with meshing of all 91 files 0.27 s in total.
+- **Deviations (decide whether to keep):**
+  1. *Meshing on read is the default.* The app has no lattice body type for imports yet (IMP-11 would make it an implicit body), so imported beams become capsule triangles with a warning; the round-trip tests read with `beams_as_mesh = false`.
+  2. *Clipping and representation meshes are not applied on read* (warning "beam lattice clipping meshes (the beams are not clipped)"); a representation mesh is ignored. Per-beam and per-ball properties (`pid`, `p1`, `p2`, `p`) are validated but not mapped to material slots.
+  3. *Written `minlength`* is the lattice's `min_length` (default 1e-4 mm), capped at half the shortest beam: lib3mf refuses beams shorter than `minlength`, which the extension says consumers ignore.
+  4. *Shape of tapered joints:* `BeamGraph` beams are round cones (convex hull of the end balls); the 3MF sphere cap is frustum ∪ end spheres. They are identical for equal radii and slightly thinner at strongly tapered ends. `InBody` clipping is not written: the conformal beams already end on the body surface, so their sphere caps reach at most one radius beyond it (no clipping mesh is written).
+  5. *Only explicit beam graphs export as beams.* Periodic strut lattices (`LatticeKind::Strut`) and TPMS stay meshes; `BeamGraph::from_periodic` could turn constant-thickness periodic struts into beams later.
+  6. *One existing test changed:* `threemf_quirks::hostile_and_degenerate_inputs` used the Beam Lattice namespace as its example of an unsupported required extension; it now uses the Slice namespace. All other existing tests and goldens pass unchanged.
+- **Left over (follow-ups, not to be lost; candidates for new WPs when they are scheduled):**
+  1. *Read into implicit bodies:* once IMP-11 exists, a read beam lattice becomes a `BeamGraph` in an implicit body (exact, editable) instead of a capsule mesh (see Interface changes 2026-11-08).
+  2. *Clipping meshes on read:* apply `clippingmode` / `clippingmesh` (today the beams are kept unclipped, with a warning).
+  3. *Beam / ball properties to material slots:* map `pid` / `p1` / `p2` / `p` to `face_materials` of the meshed capsules (today validated only).
+  4. *Periodic struts as beams:* export constant-thickness periodic strut lattices (`LatticeKind::Strut`) as beams through `BeamGraph::from_periodic` (today meshed).
+  5. Write a clipping mesh for `InBody` lattices (caps reach at most one radius past the body).
+  6. The owner's look at the Export dialog checkbox (row stays `Review`).
+
 ## Interface changes
 
 ### 2026-10-20: requests from the wave-2 refinements (S02, S05, S10, S11, S12, S16, S17, S20)
@@ -1684,3 +1765,10 @@ Additive requests recorded by the integration pass; the owning lane confirms or 
 - **`amg-ui::io` (lane G):** `brep_import::{IGES_IMPORT_TITLE, IGES_IMPORT_BUSY, brep_import_title}` (the dialog is "Insert IGES" for an IGES file), the IGES arm in `read_brep`, the Open filter "CAD files (STEP, IGES)"; `export::{is_brep_format, brep_available}` and IGES in `dialog_formats` (after STEP). The IO-21 placeholder test `iges_drop_says_it_cannot_be_read_yet` is replaced by `iges_drop_opens_the_iges_dialog`.
 - **Test data:** `testdata/io/iges/` (5 public IGES files, git-LFS through its own `.gitattributes`, licence texts and README); one `THIRD_PARTY.md` row. No new dependency; no change in `amg-brep`, `amg-features`, `amg-doc`.
 - **S02 request (lane A, not changed):** `amg_brep::io::write_iges` documents that assemblies are flattened into their placed parts, but OCCT's IGES writer emits an XCAF assembly as one compound entity (it reads back as one body). Either flatten in BREP-13 or correct the doc; `amg-io::brep::export_iges` flattens before writing meanwhile.
+
+### 2026-12-06: from IO-18 (3MF Beam Lattice)
+- **`amg-io` (lane G), additive:** module `lattice` (`BeamLattice`, `LatticeBeam`, `LatticeBall`, `BeamCap`, `BallMode`, `BEAM_MESH_SEGMENTS`, re-exported at the root), `SceneObject::beams` + `has_beams`, `Scene::mesh_beams`, `ThreeMfReadOptions::beams_as_mesh` (default true, `serde(default)`), `IoWarning::BeamsMeshed`. A struct literal of `SceneObject` or `ThreeMfReadOptions` must add the field (none outside `amg-io`). The Beam Lattice and balls namespaces are supported required extensions.
+- **`amg-features::io` (lane G), additive:** `ExportPrep::lattice_beams` (default false; every user builds it with `..ExportPrep::default()`), `beam_lattice_of`, `is_beam_lattice`.
+- **`amg-ui::io` (lane G):** `ExportPref::lattice_beams` (`serde(default)`), `ExportDialog::{lattice_beams, set_lattice_beams}`, the 3MF checkbox "Strut lattices as beams".
+- **`amg-implicit` (lane C): no change.** `SdfGraph::{root, nodes}`, `Node::{Lattice, InBody}`, `LatticeKind::Beams`, `BeamGraph` and `LatticeNode::frame` are used as they are. S08's IMP-09 leftover (1) is closed (S08 refinement log updated).
+- **Test data:** suite 7 in `testdata/io/fetch-3mf-suites.ps1` and `3mf-suites.sha256`; the `THIRD_PARTY.md` test_suites row names it. No new dependency.
