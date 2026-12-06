@@ -372,21 +372,44 @@ pub mod convert {
     #[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct BrepOpts { pub extraordinary: ExtraordinaryMode, pub packed: bool /* FRM-11 */, pub sew_tol: f64 }
     impl Default for BrepOpts { fn default() -> Self; }   // G1, unpacked, sew_tol 1e-6 mm
+    /// One output patch. `sub`: n-gon sub-domain `j` (quads 0); a split domain is
+    /// `SPLIT_SUB_BASE + 4·sub + child`. `edge_tags` per side, CCW from `(0,0)`.
     #[derive(Clone, Debug)]
     pub struct PatchSurface { pub surface: NurbsSurface3, pub face: FaceId, pub sub: u8,
-                              pub edge_tags: [amg_brep::geom::Tag; 4] }
+                              pub edge_tags: [amg_brep::geom::Tag; 4],
+                              pub extraordinary: bool /* has an extraordinary corner at (0,0) */ }
+    impl PatchSurface {
+        /// `PatchTable` sub-domain and parameter of patch parameter `st` (exact outside the
+        /// corner cell).
+        pub fn table_uv(&self, st: [f64; 2]) -> (u8, [f64; 2]);
+        /// Size of the G1 corner cell `[0, h]²` in patch parameters (`None`: exact patch).
+        pub fn corner_cell(&self) -> Option<f64>;
+    }
     #[derive(Clone, Debug, PartialEq)]
-    pub struct ConversionReport { pub patches: usize, pub extraordinary_vertices: usize,
-                                  pub max_deviation: f64 /* mm, to the limit surface */,
-                                  pub max_g1_angle_ev: f64 /* rad */, pub max_g1_angle_regular: f64 }
+    pub struct ConversionReport {
+        pub patches: usize, pub extraordinary_vertices: usize,
+        pub max_deviation: f64 /* mm, to the limit surface */,
+        pub max_g1_angle_ev: f64 /* rad */, pub max_g1_angle_regular: f64,
+        pub max_deviation_regular: f64, pub max_deviation_ev: f64 /* mm */,
+        pub max_gap: f64 /* mm, between neighbours at the G1 samples */,
+        pub ev_patches: usize, pub bbox_diagonal: f64 /* mm */, pub g1_samples: usize,
+    }
+    pub const G1_BUDGET_EV: f64;                 // 0.5° in rad
+    pub const G1_BUDGET_REGULAR: f64;            // 1e-6 rad
+    pub const DEVIATION_BUDGET_EV: f64;          // 1e-3 (relative to the bbox diagonal)
+    pub const DEVIATION_BUDGET_REGULAR: f64;     // 1e-9 mm
+    pub const SPLIT_SUB_BASE: u8;                // 128
     /// Pure-Rust step: one NURBS patch per (refined) quad, with tags (no OCCT).
     pub fn to_patches(m: &SubdMesh, o: &BrepOpts, ctx: &JobCtx) -> Result<(Vec<PatchSurface>, ConversionReport), SubdError>;
-    /// Faces + sew + solid via the kernel. `OpResult.history` carries the face/edge tags.
+    /// Faces + sew + solid via the kernel. `OpResult.history` carries the face/edge tags
+    /// (operand `i` = patch `i`).
     pub fn to_brep(m: &SubdMesh, k: &dyn amg_brep::BrepKernel, o: &BrepOpts, ctx: &JobCtx)
         -> Result<(amg_brep::OpResult, ConversionReport), SubdError>;
     /// Tag layout (note §7.5).
     pub fn face_tag(face: FaceId, sub: u8) -> amg_brep::geom::Tag;
     pub fn edge_tag(edge: EdgeId, half: u8) -> amg_brep::geom::Tag;
+    /// Patch sides inside a cage face (n-gon spokes, split lines).
+    pub fn inner_edge_tag(face: FaceId, line: u8, segment: u8) -> amg_brep::geom::Tag;
 }
 
 // ----- linear-solve tools (FRM-07, FRM-12, FRM-13) -----
@@ -445,13 +468,16 @@ amg_doc::register_feature!(FormFeature, "form.create", version = 1);
 
 #[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ConvertTarget {
-    Brep(amg_subd::convert::BrepOpts),        // FRM-06 (packed: FRM-11); fails until FRM-06
+    Brep(amg_subd::convert::BrepOpts),        // FRM-06 (packed: FRM-11, `packed` ignored until then)
     Mesh { chord_tol: f64 /* mm, default 0.01 */ }, // FRM-16
 }
 impl Default for ConvertTarget { fn default() -> Self; }   // Mesh { chord_tol: DEFAULT_CHORD_TOL } (FRM-16)
 pub const DEFAULT_CHORD_TOL: f64 = 0.01;                   // FRM-16
 impl FormFeature { pub fn new(cage: impl Into<Arc<amg_subd::SubdCage>>) -> FormFeature; }   // FRM-16
 impl FormConvertFeature { pub fn mesh(body: amg_doc::BodyId, chord_tol: f64) -> FormConvertFeature; } // FRM-16
+impl FormConvertFeature { pub fn brep(body: amg_doc::BodyId, opts: amg_subd::convert::BrepOpts) -> FormConvertFeature; } // FRM-06
+/// B-rep face role `FormFace#<face tag>` (edges and vertices are named from their faces).
+pub const FORM_FACE_ROLE: &str = "FormFace";                                                       // FRM-06
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FormConvertFeature {
@@ -525,7 +551,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 | FRM-04 | Topology tools I: `insert_edge` (simple/exact), `insert_point`, `subdivide` (simple/exact), `delete` (vertices/edges/faces), `extrude` (Alt-drag, keep creases); tools in `amg-ui::form` | FRM-03 | P2 | Todo | 1. Every op keeps the cage valid (proptest: 1 000 random op sequences on primitives, validation after each). 2. `Exact` insert edge and subdivide keep the limit surface: max distance before/after ≤ 1e-9 × diagonal on 10 k samples (for edges away from extraordinary vertices) and ≤ 1e-3 × diagonal next to them, reported. 3. Deleting a face of a closed box leaves one boundary loop with 4 edges. 4. Kittest per tool, each one undo step. |
 | FRM-18 | Topology tools II: `bridge` (segments, twist), `fill_hole` (reduced star, fill star, collapse), `erase_and_fill`, `weld_vertices`, `unweld_edges`, `merge_edges`, `bevel_edges`, `slide_edges`; tools in `amg-ui::form` | FRM-04 | P2 | Todo | 1. Validity proptest as FRM-04. 2. Bridging the open ends of two cylinders (8 faces around) gives a closed cage with 8 × segments new faces; twist ±1 rotates the matching by one edge. 3. `fill_hole` on an n-gon boundary (n = 3..12) closes it; reduced star creates no vertex of valence > 5 for even n. 4. Weld then unweld restores the original topology (hash equal up to new ids). 5. Kittest per tool, each one undo step. |
 | FRM-05 | Crease / uncrease (infinite and semi-sharp value), vertex corners; symmetry: mirror and circular internal (`set_internal`, `propagate`), mirror and circular duplicate, clear, isolate; symmetry display and tool integration | FRM-03 | P2 | Todo | 1. A creased edge loop on a box gives a limit surface with a G0 (not G1) crease: normal angle across it > 10° on the fixture, and the crease fixtures still match OpenSubdiv (FRM-01 tolerance). 2. With mirror internal symmetry, any random drag (proptest, 256 cases) leaves the cage mirror-symmetric within 1e-12 mm; on-plane vertices stay on the plane. 3. Circular symmetry with 6 segments: same property. 4. Mirror duplicate of a half box welds along the plane into a closed cage with no duplicate vertices. 5. Kittest: crease, uncrease, each symmetry command. |
-| FRM-06 | SubD → NURBS B-rep (unpacked): `to_patches` (one patch per cage quad, n patches per n-gon, a quad with two or more extraordinary vertices split in 4; regular quads exact bicubic, extraordinary-vertex quads G1 with double knot, `Approximate` mode), `to_brep` (`make_face` + tags, `sew` with history, `make_solid`), `ConversionReport`, `FormConvertFeature` with `ConvertTarget::Brep`, B-rep naming from tags (DOC-06 `NamingBuilder::from_history`) | FRM-16, BREP-03, BREP-10, KH-07, DOC-06 | P2 | Todo | 1. On C1, C2 and every closed primitive the result passes `check` (BRepCheck) and is a closed solid; open primitives give a valid open shell. 2. G1: across every shared non-crease edge, normal angle ≤ 1e-6 rad on regular edges and ≤ 0.5° on edges at extraordinary vertices (9 samples per edge). 3. Deviation from the limit surface: ≤ 1e-9 mm on regular patches, ≤ 0.1 % of the bbox diagonal on extraordinary-vertex patches (16×16 samples per face), reported in `ConversionReport`. 4. Solid volume equals the level-5 limit-mesh volume within 0.1 %. 5. A fillet on a converted edge keeps its reference after a form edit that moves vertices elsewhere (golden naming test). 6. C2 (2 000 faces) converts in < 5 s as a cancellable job with progress. Golden tests `subd_to_brep_*`. |
+| FRM-06 | SubD → NURBS B-rep (unpacked): `to_patches` (one patch per cage quad, n patches per n-gon, a quad with two or more extraordinary vertices split in 4; regular quads exact bicubic, extraordinary-vertex quads G1 with double knot, `Approximate` mode), `to_brep` (`make_face` + tags, `sew` with history, `make_solid`), `ConversionReport`, `FormConvertFeature` with `ConvertTarget::Brep`, B-rep naming from tags (DOC-06 `NamingBuilder::from_history`) | FRM-16, BREP-03, BREP-10, KH-07, DOC-06 | P2 | Review | 1. On C1, C2 and every closed primitive the result passes `check` (BRepCheck) and is a closed solid; open primitives give a valid open shell. 2. G1: across every shared non-crease edge, normal angle ≤ 1e-6 rad on regular edges and ≤ 0.5° on edges at extraordinary vertices (9 samples per edge). 3. Deviation from the limit surface: ≤ 1e-9 mm on regular patches, ≤ 0.1 % of the bbox diagonal on extraordinary-vertex patches (16×16 samples per face), reported in `ConversionReport`. 4. Solid volume equals the level-5 limit-mesh volume within 0.1 %. 5. A fillet on a converted edge keeps its reference after a form edit that moves vertices elsewhere (golden naming test). 6. C2 (2 000 faces) converts in < 5 s as a cancellable job with progress. Golden tests `subd_to_brep_*`. |
 | FRM-11 | Packed conversion: greedy rectangular grids of regular quads → one B-spline surface each (C2 interior knots, KH-12 knot ops), tags by lowest root `FaceId`, fingerprint warning | FRM-06, KH-12 | P2 | Todo | 1. A 6×6×6 box form (no creases) converts to ≤ 48 faces packed (216 unpacked) and passes `check`. 2. Packed and unpacked solids of C1/C2 have equal volume within 1e-6 relative and max distance between them ≤ 1e-9 mm on regular regions. 3. Grid choice is deterministic (same face set across runs). 4. A 3 mm fillet (S20 chain) along a box-form edge succeeds on the packed result; the unpacked result is tried too and both outcomes are reported (input for open question 6). |
 | FRM-12 | Thicken: offset along limit normals, interpolating offset cage (`fit` solve, `faer`), boundary bridge (sharp/soft), closed-cage inner shell; Thicken tool | FRM-04, FRM-15 | P2 | Todo | 1. Thickening an open 8×8 plane form by 2 mm gives a closed valid cage; measured thickness of the level-4 limit mesh (MESH-11 or closest-point sampling) is 2 ± 0.05 mm away from the boundary strip. 2. A closed sphere form thickened by −1 mm gives two oppositely oriented shells, inner radius within 1 % of r − 1. 3. Converts through FRM-06 to a valid solid. 4. Kittest: Thicken tool, one undo step. |
 | FRM-07 | Pull to target body (mesh via `MeshSpatial`, solid via fine tessellation), interpolate, flatten (picked or fitted plane); tools | FRM-04, FRM-15 | P3 | Todo | 1. Pulling all vertices of an 8×8×8 box form onto a r = 20 mm sphere mesh (3 iterations): limit points of the pulled vertices lie ≤ 0.01 mm from the sphere. 2. `interpolate` makes the limit surface pass through the targets within 1e-6 mm. 3. `flatten` on a face region: limit points of the region within 1e-6 mm of the plane. 4. Kittest per tool. |
@@ -852,6 +878,113 @@ Reference cages (built in `amg-subd` tests): **C1** 6×6×6 box form with 8 crea
   `BodyGeom::Form` (`UnsupportedBody`). Wiring S12 export and S16 build items to
   `mesh_for_export` belongs to their WPs under the cross-spec contract, so it is not done here.
 
+### 2026-12-06 - FRM-06 implemented (lane C, branch `engels-hub/frm-06`)
+- **Landed in `amg-subd::convert`** (`convert.rs` became `convert/{mod, plan, build, measure,
+  brep, tests}.rs`):
+  - `plan`: one domain per quad, n per n-gon (the FRM-15 sub-domains). A root with ≥ 2
+    extraordinary corners (an end-cap leaf touches it) is split in 4. Each domain gets a
+    rotation that puts its extraordinary corner at patch `(0,0)` and keeps the orientation.
+    Domains around one extraordinary vertex form a group that shares the corner-cell size.
+  - `build`: the knot lines are the union of the `PatchTable` leaf boundaries of the domain
+    (new crate-private `PatchTable::{leaf_squares, sub_count}`). There are none inside the
+    corner cell `[0, h]²`, `h = 2^-g`, and there is a double knot at `h`. Each exact cell's
+    Bézier net comes from 4×4 exact `eval` samples. B-spline control points come from blossoms
+    (dual functionals), so regular patches are the limit surface exactly (≤ 1e-13 mm measured).
+  - The corner cell has four free control points: P, the two handles along the exact corner
+    tangents (lengths by least squares on the exact edge curves), and the twist. The twist is a
+    3×3 least squares with three kinds of rows. G1 rows put the cross derivative along the
+    exact surface normal made perpendicular to the edge tangent. Normal-distance rows (weight
+    1) and parameter rows (weight 0.05) keep it near the surface. `Approximate` uses only the
+    parameter rows.
+  - Groups that exceed 80 % of the G1 or deviation budget halve `h`, at most down to level 6
+    (`MAX_EV_LEVEL`). On C2, 24 groups → 16 → 4 → 0 in three rounds.
+  - `measure`: 9 samples per patch side on both sides of each smooth edge, angle by
+    `atan2(|n1×n2|, n1·n2)`; 16×16 deviation samples per patch.
+  - `brep::to_brep`: `make_face` (B-spline, `Natural`) per patch, then `sew` with history
+    (`make_solid` for a closed cage). Tags go into `history.tags`: face tags through the history
+    outputs; edge tags by matching the edge's end vertices to patch corners. Where sewing cut an
+    edge, the larger, more specific tag wins.
+  - Tags: `face_tag = (FaceId << 8) | sub`, with split domains `sub = 128 + 4·sub + child`.
+    `edge_tag = 1<<63 | edge<<8 | segment` (0 whole, 1–2 halves, 3+ quarters).
+    `inner_edge_tag` covers n-gon spokes and split lines.
+- **Landed in `amg-features::form`:** `ConvertTarget::Brep` runs `to_brep` inside the recompute
+  job with `op_kernel`. A closed form gives a solid body, an open one an open surface body with
+  a warning; a missed accuracy budget gives a warning. `validate` refuses a `sew_tol` that is
+  not finite and positive. `FormConvertFeature::brep(body, opts)`. Names: anonymous operands
+  per patch through `NamingBuilder::from_history`, and every face gets
+  `generated(Face, i, Role::new("FormFace", face_tag), None)` (`FORM_FACE_ROLE`). Edges and
+  vertices are named from their faces by the DOC-06 rules. The FRM-16 test that expected the
+  "FRM-06" error now expects a solid (or a kernel error without OCCT).
+- **Done-when evidence** (debug-profile tests; `--features amg-brep/occt` for the B-rep items):
+  1. `amg-subd/tests/convert.rs::brep::subd_to_brep_primitives` and `subd_to_brep_c2_job`.
+     C1, C2, box, quadball, cylinder (n-gon caps), sphere (triangle fans) and torus pass
+     `check` and are `ShapeKind::Solid`. Open plane, single face, pipe and open tube give a
+     valid shell with no solid. One face per patch; C2 has 2 078 faces, 4 176 edges and 2 100
+     vertices (χ = 2).
+  2. G1 (`subd_to_patches_*`, 9 samples per side, both sides):
+     - regular edges ≤ **5.7e-12 rad** (C2);
+     - edges at extraordinary vertices: C1 1.40e-3, C2 4.30e-3, quadball 3.27e-3, cylinder
+       **5.72e-3** (worst), sphere 3.15e-3 rad. The budget is 0.5° = 8.73e-3 rad.
+  3. Deviation (16×16 samples, in `ConversionReport`):
+     - regular patches ≤ **8.5e-14 mm**;
+     - extraordinary patches: C1 1.06e-2 mm (0.010 % of the 103.9 mm diagonal), C2 3.67e-3
+       mm (0.0018 %), cylinder 4.03e-3 mm (0.0098 %).
+     - Gap between neighbours ≤ 2.6e-13 mm.
+  4. Volume against the level-5 limit-mesh volume: C2 3.9e-6, C1 2.3e-5, box 1.0e-4, quadball
+     6.3e-5, cylinder 2.3e-4, sphere 2.4e-4, torus 2.2e-4 relative (budget 1e-3). The level-5
+     mesh is inscribed, which accounts for most of the difference.
+  5. `amg-features` `form::tests::brep_naming::subd_to_brep_fillet_keeps_its_edge_after_a_form_edit`
+     (occt): a 30 mm box form with its 12 cube edges creased is converted, and a 2 mm fillet is
+     put on the middle piece of a top cube edge. Moving the 4 inner bottom vertices 6 mm down
+     changes the volume from 26 974 to 28 991 mm³. The fillet stays `Ok`, and its reference
+     resolves `Exact` to the same name (`FormFace#…`). Golden
+     `subd_to_brep_fillet_after_edit.toml`.
+  6. C2 as an `amg-jobs` job (`subd_to_brep_c2_job`): progress rises through 192 distinct
+     values (patches 0–30 %, faces 30–60 %, sewing 60–100 %). A cancel after 35 % ends
+     `Cancelled` in 17–23 ms.
+     - Bench `cargo bench -p amg-subd --features amg-brep/occt --bench convert` (release,
+       `RAYON_NUM_THREADS=8`, shared 16-thread dev machine): **C2 `to_brep` 2.38 s**
+       [1.97, 2.77], within the < 5 s budget.
+     - `to_patches`: C2 45 ms (G1) / 38 ms (approximate); C1 27 ms. The rest is OCCT
+       `make_face` and `sew`.
+  - Goldens `tests/golden/subd/subd_to_brep_{c1, c2, box, quadball, cylinder, sphere, torus,
+    plane, face, pipe, tube}.toml` (patch structure, G1 and deviation, topology, volume,
+    area, bbox).
+- **Busy feedback:** `form.convert` B-rep runs in the recompute job, with progress messages
+  "Converting the form to NURBS patches", "Checking G1 at extraordinary vertices",
+  "Building faces" and "Sewing faces", and checkpoints per 256 patches and per 64 faces.
+  Measured C2 2.4 s in release; no UI in this WP (FRM-17).
+- **Deviations / clarifications:**
+  - Note §7.3 asks for Peters 2000 control points and a double knot at ½. Instead, G1 at
+    extraordinary vertices comes from a least-squares twist in an adaptive corner cell, with
+    the double knot at `h = 2^-g` (`g` ≥ 1, ½ at most). That cell is the only approximated
+    part, so far less of the patch deviates. It is G1 to the measured 0.33° worst case, not
+    exactly G1. Budgets are checked per vertex group, and the cell shrinks until the group is
+    under 80 % of both budgets.
+  - Note §7.1 refines semi-sharp creases locally. Here the knot lines follow the FRM-15
+    patch-table leaves, which already isolate semi-sharp creases, so those regions are exact
+    B-spline pieces with interior knots (C2 near its 2.5-sharp crease: regular deviation
+    ≤ 8.5e-14 mm).
+  - The deviation inside the corner cell is measured by Gauss–Newton projection onto the
+    patch's own root domain. This is an upper bound of the distance to the limit surface and
+    matches `PatchTable::closest_point` within 1e-5 mm on C2, at 1/300 of the cost.
+    `closest_point` made `to_patches` take 7.7 s.
+  - `ConversionReport` gains `max_deviation_regular`, `max_deviation_ev`, `max_gap`,
+    `ev_patches`, `bbox_diagonal` and `g1_samples`. `PatchSurface` gains `extraordinary`,
+    `table_uv` and `corner_cell`. There are new consts for the budgets and `SPLIT_SUB_BASE`,
+    and `inner_edge_tag`.
+  - FRM-02 primitives do not exist yet. The tests build the cages from polygons in
+    `amg-subd/tests/common` (box, quadball, cylinder with n-gon caps, sphere with triangle
+    fans, torus, wavy plane, single face, bent pipe, open tube). FRM-02 should reuse these as
+    its conversion checks.
+  - `BrepOpts::packed` is ignored until FRM-11.
+- **Leftovers:**
+  - `make_face` runs sequentially and is ~1 s of the 2.4 s. A parallel version needs a
+    thread-safe kernel call (BREP lane); not needed for the budget.
+  - FRM-14 should add the `convert` bench to CI.
+  - Face role indices are `u32`, so `face_tag` is truncated for `FaceId ≥ 2^24` (`u32::MAX`
+    is used then, and names would collide). That is far above the cage sizes we have.
+
 ## Interface changes
 - 2026-12-05 (FRM-01, additive, `amg-subd` only): `SubdCage::{id_counters, contains_vertex,
   contains_edge, contains_face, face_edges, find_edge, vertex_faces}` and the half-edge
@@ -875,3 +1008,11 @@ Reference cages (built in `amg-subd` tests): **C1** 6×6×6 box form with 8 crea
   gains `pub mod form`. `amg-doc` (S01, logged there): `stub::SubdMesh` re-export, `AMGS` codec
   arm, `stub:form` → `SubdMesh::empty()`; the lane-F test `sim_generative.rs` uses
   `SubdMesh::empty()` instead of `SubdMesh::default()`.
+- 2026-12-06 (FRM-06, additive): `amg-subd`: `convert::{to_patches, to_brep, PatchSurface
+  (+ table_uv, corner_cell), ConversionReport, face_tag, edge_tag, inner_edge_tag,
+  G1_BUDGET_EV, G1_BUDGET_REGULAR, DEVIATION_BUDGET_EV, DEVIATION_BUDGET_REGULAR,
+  SPLIT_SUB_BASE}`; crate-private `PatchTable::{leaf_squares, sub_count}`. New internal
+  dependency `amg-subd → amg-nurbs` (QUESTIONS #41, already allowed by the layering test) and
+  dev-dependency `toml` (workspace). `amg-features::form`: `FormConvertFeature::brep`,
+  `FORM_FACE_ROLE`; `ConvertTarget::Brep` works (same serde shape). No change to `amg-brep`,
+  `amg-core`, `amg-jobs`, `amg-doc` or the `amg-ui` framework.

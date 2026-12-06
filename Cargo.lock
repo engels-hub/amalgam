@@ -595,6 +595,7 @@ dependencies = [
  "amg-core",
  "amg-jobs",
  "amg-mesh",
+ "amg-nurbs",
  "amg-testkit",
  "base64",
  "blake3",
@@ -605,6 +606,7 @@ dependencies = [
  "serde_json",
  "smallvec 1.16.3",
  "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]
