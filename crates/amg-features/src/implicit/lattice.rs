@@ -13,6 +13,12 @@
 //! IMP-17). The lattice frame is centred on the body's bounding box and
 //! rotated about world X, then Y, then Z.
 //!
+//! A conformal mapping (IMP-09, [`ConformalParam`]) bends the cells around an axis, a centre
+//! or along path curves: TPMS lattices are evaluated through the map
+//! (`amg_implicit::lattice::conformal`), strut lattices are instanced through it into a beam
+//! graph (`BeamGraph::from_conformal`, clipped to the body; graded struts get per-node radii)
+//! in the recompute job, with progress and cancellation.
+//!
 //! Mesh and solid bodies enter as distance fields (QUESTIONS #63): solids through the BREP-08
 //! tessellation with one face group per B-rep face, so picked faces become open-face and
 //! solid-region groups. The body field is exact (`MeshSdf`) when faces are picked or the mesh is
@@ -23,14 +29,15 @@
 
 use std::sync::Arc;
 
-use amg_core::{Aabb3, Dimension, Quat, Transform, Vec3};
+use amg_core::{Aabb3, Dimension, Point3, Quat, Transform, Vec3};
 use amg_doc::{
     BodyGeom, BodyId, Dependency, Diagnostic, EntityRef, Expr, ExprSrc, Feature, FeatureError,
     FeatureOutput, RecomputeCtx, TopoRef,
 };
 use amg_implicit::{
-    GraphBuilder, LatticeNode, Node, Scalar, SdfGraph, Skin, SolidRegion, StrutCell, TpmsKind,
-    TpmsMode, UnitCell,
+    BeamGraph, ConformalMap, CylindricalMap, GraphBuilder, ImplicitError, LatticeNode, Node,
+    Scalar, SdfGraph, Skin, SolidRegion, SphericalMap, StrutCell, SweepMap, TpmsKind, TpmsMode,
+    UnitCell,
 };
 use amg_mesh::FaceGroupId;
 use serde::{Deserialize, Serialize};
@@ -139,6 +146,252 @@ pub enum BodyFieldParam {
     Sampled(Expr),
 }
 
+/// A conformal mapping of the lattice cells (IMP-09). The cell sizes keep their axes: X is
+/// radial (cylinder, sphere) or across the path, Y across the path, Z along the axis or the
+/// path.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ConformalParam {
+    /// Cells around the lattice Z axis through the body's centre (tilted by the rotation):
+    /// `cells_around` cells around (a whole number, so the lattice closes), X cells
+    /// radially from `inner_radius`, Z cells along the axis. Nearer the axis than the inner
+    /// radius the lattice is empty (with an inner radius of 0, inside the radius where a cell
+    /// around is half a radial cell).
+    Cylindrical {
+        /// Cells around (≥ 3).
+        cells_around: Expr,
+        /// Where the radial cells start (≥ 0).
+        inner_radius: Expr,
+    },
+    /// Cells around the body's centre: X cells radially from `inner_radius`, `cells_around`
+    /// around the lattice Z axis and half as many from pole to pole; one polar cell at each
+    /// pole is left empty (the cells around shrink to nothing there).
+    Spherical {
+        /// Cells around (≥ 3).
+        cells_around: Expr,
+        /// Where the radial cells start (≥ 0).
+        inner_radius: Expr,
+    },
+    /// Cells along path curves (edges or sketch curves, chained end to end): X and Y cells
+    /// across the path (along its rotation-minimising normal and binormal), Z along it (a
+    /// whole number of cells around a closed path), within `radius` of the path. The
+    /// orientation fields do not apply.
+    Path {
+        /// The path curves.
+        path: Vec<EntityRef>,
+        /// How far from the path the lattice reaches (> 0, below the path's smallest radius
+        /// of curvature).
+        radius: Expr,
+    },
+}
+
+impl ConformalParam {
+    /// Cylindrical cells (`cells_around` a count expression, `inner_radius` a length).
+    pub fn cylindrical(cells_around: &str, inner_radius: &str) -> Self {
+        ConformalParam::Cylindrical {
+            cells_around: inline(cells_around),
+            inner_radius: inline(inner_radius),
+        }
+    }
+
+    /// Spherical cells.
+    pub fn spherical(cells_around: &str, inner_radius: &str) -> Self {
+        ConformalParam::Spherical {
+            cells_around: inline(cells_around),
+            inner_radius: inline(inner_radius),
+        }
+    }
+
+    /// Cells along `path` within `radius`.
+    pub fn path(path: Vec<EntityRef>, radius: &str) -> Self {
+        ConformalParam::Path {
+            path,
+            radius: inline(radius),
+        }
+    }
+
+    fn exprs(&self) -> Vec<&Expr> {
+        match self {
+            ConformalParam::Cylindrical {
+                cells_around,
+                inner_radius,
+            }
+            | ConformalParam::Spherical {
+                cells_around,
+                inner_radius,
+            } => vec![cells_around, inner_radius],
+            ConformalParam::Path { radius, .. } => vec![radius],
+        }
+    }
+
+    fn exprs_mut(&mut self) -> Vec<(&mut Expr, Dimension)> {
+        match self {
+            ConformalParam::Cylindrical {
+                cells_around,
+                inner_radius,
+            }
+            | ConformalParam::Spherical {
+                cells_around,
+                inner_radius,
+            } => vec![
+                (cells_around, Dimension::NONE),
+                (inner_radius, Dimension::LENGTH),
+            ],
+            ConformalParam::Path { radius, .. } => vec![(radius, Dimension::LENGTH)],
+        }
+    }
+}
+
+/// Evaluated conformal values (the dialog's notes and `compute`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConformalValues {
+    /// Around an axis.
+    Cylindrical {
+        /// Cells around.
+        cells_around: u32,
+        /// Where the radial cells start, mm.
+        inner_radius: f64,
+    },
+    /// Around a centre.
+    Spherical {
+        /// Cells around.
+        cells_around: u32,
+        /// Where the radial cells start, mm.
+        inner_radius: f64,
+    },
+    /// Along a path.
+    Path {
+        /// Reach from the path, mm.
+        radius: f64,
+    },
+}
+
+/// Most cells around a conformal lattice.
+pub const MAX_CELLS_AROUND: u32 = 10_000;
+
+/// Evaluates the conformal values of `f` (`None` without a mapping) with `length` and
+/// `count` (dimensionless) evaluators.
+///
+/// # Errors
+/// Expression errors; a count that is not a whole number from 3 to [`MAX_CELLS_AROUND`]
+/// (`cells_around`); a negative inner radius (`inner_radius`); a path radius that is not > 0
+/// (`path_radius`).
+pub fn conformal_values(
+    f: &LatticeFeature,
+    length: &dyn Fn(&Expr) -> Result<f64, FeatureError>,
+    count: &dyn Fn(&Expr) -> Result<f64, FeatureError>,
+) -> Result<Option<ConformalValues>, FeatureError> {
+    let around = |e: &Expr| -> Result<u32, FeatureError> {
+        let x = count(e)?;
+        let r = x.round();
+        if !x.is_finite() || (x - r).abs() > 1e-9 || r < 3.0 || r > f64::from(MAX_CELLS_AROUND) {
+            return Err(invalid(
+                "cells_around",
+                format!(
+                    "the cells around must be a whole number from 3 to {MAX_CELLS_AROUND}, not {x}"
+                ),
+            ));
+        }
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "checked integral, 3 ≤ r ≤ MAX_CELLS_AROUND"
+        )]
+        Ok(r as u32)
+    };
+    let inner = |e: &Expr| -> Result<f64, FeatureError> {
+        let r = finite("inner_radius", length(e)?)?;
+        if r < 0.0 {
+            return Err(invalid(
+                "inner_radius",
+                "the inner radius must not be negative",
+            ));
+        }
+        Ok(r)
+    };
+    Ok(match &f.conformal {
+        None => None,
+        Some(ConformalParam::Cylindrical {
+            cells_around,
+            inner_radius,
+        }) => Some(ConformalValues::Cylindrical {
+            cells_around: around(cells_around)?,
+            inner_radius: inner(inner_radius)?,
+        }),
+        Some(ConformalParam::Spherical {
+            cells_around,
+            inner_radius,
+        }) => Some(ConformalValues::Spherical {
+            cells_around: around(cells_around)?,
+            inner_radius: inner(inner_radius)?,
+        }),
+        Some(ConformalParam::Path { radius, .. }) => Some(ConformalValues::Path {
+            radius: positive("path_radius", length(radius)?, "the path radius")?,
+        }),
+    })
+}
+
+/// The radial domain `[inner, outer]` of a cylindrical or spherical mapping of `bounds` (the
+/// body's box in the lattice frame, `rmax` its farthest corner): from the inner radius (or,
+/// with 0, where a cell around is half a radial cell) to the farthest corner.
+pub fn conformal_radii(
+    cells_around: u32,
+    cell_radial: f64,
+    inner_radius: f64,
+    rmax: f64,
+) -> [f64; 2] {
+    let lo = if inner_radius > 0.0 {
+        inner_radius
+    } else {
+        f64::from(cells_around) * cell_radial / (4.0 * std::f64::consts::PI)
+    };
+    [lo, rmax * (1.0 + 1e-9) + 1e-6]
+}
+
+/// Renames the map constructors' fields to the dialog's.
+fn rename_map(e: ImplicitError, path: bool) -> FeatureError {
+    match e {
+        ImplicitError::InvalidValue { field, msg } => {
+            let field = match field {
+                "cells_around" | "cells_polar" => "cells_around",
+                "radius" if path => "path_radius",
+                "radius" => "inner_radius",
+                "cell" => "cell_size",
+                other => other,
+            };
+            FeatureError::InvalidValue { field, msg }
+        }
+        other => ImplicitFeatureError::from(other).into(),
+    }
+}
+
+/// Points along a path chain, about every `spacing` mm (at most 20 000), and whether it is
+/// closed.
+fn path_points(
+    ctx: &RecomputeCtx<'_>,
+    refs: &[EntityRef],
+    spacing: f64,
+) -> Result<(Vec<Point3>, bool), FeatureError> {
+    if refs.is_empty() {
+        return Err(invalid("path", "select the path curves"));
+    }
+    let chain = crate::solid::pattern::path::resolve_path(ctx, refs)?;
+    let len = chain.length();
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to 4 ..= 20 000"
+    )]
+    let n = (len / spacing).ceil().clamp(4.0, 20_000.0) as usize;
+    let closed = chain.is_closed();
+    let last = if closed { n - 1 } else { n };
+    let pts = (0..=last)
+        .map(|i| chain.point_at(len * i as f64 / n as f64))
+        .collect();
+    Ok((pts, closed))
+}
+
 /// The Volumetric Lattice feature (S08 Interfaces `LatticeFeature`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -171,6 +424,9 @@ pub struct LatticeFeature {
     /// Replace the body (default) or keep it and create a new body.
     #[serde(default)]
     pub output: OutputMode,
+    /// IMP-09: a conformal mapping of the cells; `None` = a box grid in the lattice frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conformal: Option<ConformalParam>,
 }
 
 /// The cell size of a lattice.
@@ -227,7 +483,15 @@ impl LatticeFeature {
             min_feature: inline(DEFAULT_MIN_FEATURE),
             body_field: BodyFieldParam::Auto,
             output: OutputMode::Replace,
+            conformal: None,
         }
+    }
+
+    /// With a conformal mapping (IMP-09).
+    #[must_use]
+    pub fn with_conformal(mut self, c: ConformalParam) -> Self {
+        self.conformal = Some(c);
+        self
     }
 
     /// With a skin of `thickness` and the open faces `open_faces`.
@@ -557,10 +821,7 @@ fn groups_on(
 /// Renames `amg-implicit` validation fields to the feature's.
 fn rename(e: ImplicitFeatureError) -> FeatureError {
     match e {
-        ImplicitFeatureError::Implicit(amg_implicit::ImplicitError::InvalidValue {
-            field,
-            msg,
-        }) => {
+        ImplicitFeatureError::Implicit(ImplicitError::InvalidValue { field, msg }) => {
             let field = match field {
                 "cell" => "cell_size",
                 "open_groups" => "open_faces",
@@ -571,6 +832,143 @@ fn rename(e: ImplicitFeatureError) -> FeatureError {
             FeatureError::InvalidValue { field, msg }
         }
         other => other.into(),
+    }
+}
+
+impl LatticeFeature {
+    /// The conformal map of `cv` for a body with `bounds` and the frame it applies in (the
+    /// lattice frame; the world for a path).
+    fn conformal_map(
+        &self,
+        ctx: &RecomputeCtx<'_>,
+        cv: &ConformalValues,
+        v: &LatticeValues,
+        frame: Transform,
+        bounds: Aabb3,
+    ) -> Result<(ConformalMap, Transform), FeatureError> {
+        let inv = frame.inverse();
+        let corners = (0..8).map(|i| {
+            inv.transform_point3(Point3::new(
+                if i & 1 == 0 {
+                    bounds.min.x
+                } else {
+                    bounds.max.x
+                },
+                if i & 2 == 0 {
+                    bounds.min.y
+                } else {
+                    bounds.max.y
+                },
+                if i & 4 == 0 {
+                    bounds.min.z
+                } else {
+                    bounds.max.z
+                },
+            ))
+        });
+        let c = v.cell;
+        Ok(match cv {
+            ConformalValues::Cylindrical {
+                cells_around,
+                inner_radius,
+            } => {
+                let rmax = corners.map(|p| p.x.hypot(p.y)).fold(0.0, f64::max);
+                let r = conformal_radii(*cells_around, c.x, *inner_radius, rmax);
+                if r[0] >= r[1] {
+                    return Err(invalid(
+                        "inner_radius",
+                        format!(
+                            "the inner radius ({:.4} mm) is beyond the body ({rmax:.4} mm)",
+                            r[0]
+                        ),
+                    ));
+                }
+                let m = CylindricalMap::new(*cells_around, c.x, c.z, *inner_radius, r)
+                    .map_err(|e| rename_map(e, false))?;
+                (m.into(), frame)
+            }
+            ConformalValues::Spherical {
+                cells_around,
+                inner_radius,
+            } => {
+                let rmax = corners.map(Vec3::length).fold(0.0, f64::max);
+                let r = conformal_radii(*cells_around, c.x, *inner_radius, rmax);
+                if r[0] >= r[1] {
+                    return Err(invalid(
+                        "inner_radius",
+                        format!(
+                            "the inner radius ({:.4} mm) is beyond the body ({rmax:.4} mm)",
+                            r[0]
+                        ),
+                    ));
+                }
+                let polar = (cells_around / 2).max(3);
+                let m = SphericalMap::new(*cells_around, polar, c.x, *inner_radius, r)
+                    .map_err(|e| rename_map(e, false))?;
+                (m.into(), frame)
+            }
+            ConformalValues::Path { radius } => {
+                let Some(ConformalParam::Path { path, .. }) = &self.conformal else {
+                    return Err(invalid("path", "select the path curves"));
+                };
+                let (pts, closed) = path_points(ctx, path, 0.25 * c.min_element())?;
+                let m = SweepMap::new(&pts, closed, c.to_array(), *radius)
+                    .map_err(|e| rename_map(e, true))?;
+                (m.into(), Transform::IDENTITY)
+            }
+        })
+    }
+
+    /// The lattice node of a conformal mapping: a TPMS through the map, or the strut cell
+    /// instanced through it into a beam graph clipped to the body (in the recompute job).
+    #[allow(clippy::too_many_arguments, reason = "the evaluated parts of compute")]
+    fn conformal_node(
+        &self,
+        ctx: &RecomputeCtx<'_>,
+        map: ConformalMap,
+        frame: Transform,
+        thickness: Scalar,
+        body: &Arc<SdfGraph>,
+        bounds: Aabb3,
+        domain: Aabb3,
+    ) -> Result<LatticeNode, FeatureError> {
+        let unit = match &self.cell {
+            LatticeCellParam::Tpms { kind, mode } => {
+                return Ok(LatticeNode::tpms(*kind, *mode, 1.0, thickness)
+                    .with_frame(frame)
+                    .with_map(map));
+            }
+            LatticeCellParam::Strut(c) => UnitCell::builtin(*c),
+            LatticeCellParam::Custom(u) => u.clone(),
+        };
+        let diameter = match &thickness {
+            Scalar::Const(t) => *t,
+            // Graded: per-node radii below; any positive placeholder while instancing.
+            Scalar::Field { ramp, .. } => ramp.output_range().hi,
+        };
+        ctx.progress(0.9, "instance conformal struts");
+        let detached = amg_jobs::JobCtx::detached();
+        let sub = ctx.job().map(|j| j.sub(0.9, 0.98));
+        let job = sub.as_ref().unwrap_or(&detached);
+        let mut g = BeamGraph::from_conformal(&unit, &map, &frame, diameter, &**body, bounds, job)
+            .map_err(|e| rename(e.into()))?;
+        if g.is_empty() {
+            return Err(invalid(
+                "cell_size",
+                "no strut of the conformal lattice lies in the body; check the mapping and the \
+                 cell size",
+            ));
+        }
+        if matches!(thickness, Scalar::Field { .. }) {
+            let mut fb = GraphBuilder::new();
+            if let Scalar::Field { field, ramp } =
+                self.thickness.scalar(ctx, &mut fb, "thickness", domain)?
+            {
+                let fg = fb.finish_field(field).map_err(ImplicitFeatureError::from)?;
+                g.graded(&fg, &ramp, job).map_err(|e| rename(e.into()))?;
+            }
+        }
+        Ok(LatticeNode::beams(Arc::new(g)))
     }
 }
 
@@ -592,6 +990,14 @@ impl Feature for LatticeFeature {
                 d.push(dep);
             }
         }
+        if let Some(ConformalParam::Path { path, .. }) = &self.conformal {
+            for r in path {
+                let dep = Dependency::Entity(r.clone());
+                if !d.contains(&dep) {
+                    d.push(dep);
+                }
+            }
+        }
         d
     }
 
@@ -606,6 +1012,9 @@ impl Feature for LatticeFeature {
         v.push(&self.min_feature);
         if let BodyFieldParam::Sampled(e) = &self.body_field {
             v.push(e);
+        }
+        if let Some(c) = &self.conformal {
+            v.extend(c.exprs());
         }
         v
     }
@@ -631,15 +1040,21 @@ impl Feature for LatticeFeature {
         if let BodyFieldParam::Sampled(e) = &mut self.body_field {
             v.push((e, Dimension::LENGTH));
         }
+        if let Some(c) = &mut self.conformal {
+            v.extend(c.exprs_mut());
+        }
         v
     }
 
     fn compute(&self, ctx: &mut RecomputeCtx<'_>) -> Result<FeatureOutput, FeatureError> {
         let body = super::operand::picked(self.body, "body", "select the body to fill")?;
         let mut out = FeatureOutput::default();
-        let v = {
+        let (v, conformal) = {
             let c: &RecomputeCtx<'_> = ctx;
-            lattice_values(self, &|e| c.eval_length(e), &|e| c.eval_angle(e))?
+            (
+                lattice_values(self, &|e| c.eval_length(e), &|e| c.eval_angle(e))?,
+                conformal_values(self, &|e| c.eval_length(e), &|e| c.eval_scalar(e))?,
+            )
         };
         let open = match &self.skin {
             Some(s) => faces::resolve_faces(ctx, &s.open_faces, "open_faces")?,
@@ -706,17 +1121,25 @@ impl Feature for LatticeFeature {
         }
         let frame =
             Transform::from_rotation_translation(lattice_rotation(v.rotation), bounds.center());
-        let node = match &self.cell {
-            LatticeCellParam::Tpms { kind, mode } => {
-                LatticeNode::tpms(*kind, *mode, 1.0, thickness)
+        let node = match conformal {
+            None => match &self.cell {
+                LatticeCellParam::Tpms { kind, mode } => {
+                    LatticeNode::tpms(*kind, *mode, 1.0, thickness)
+                }
+                LatticeCellParam::Strut(c) => {
+                    LatticeNode::strut(Arc::new(UnitCell::builtin(*c)), 1.0, thickness)
+                }
+                LatticeCellParam::Custom(u) => {
+                    LatticeNode::strut(Arc::new(u.clone()), 1.0, thickness)
+                }
             }
-            LatticeCellParam::Strut(c) => {
-                LatticeNode::strut(Arc::new(UnitCell::builtin(*c)), 1.0, thickness)
+            .with_cell(v.cell)
+            .with_frame(frame),
+            Some(cv) => {
+                let (map, frame) = self.conformal_map(ctx, &cv, &v, frame, bounds)?;
+                self.conformal_node(ctx, map, frame, thickness, &body_graph, bounds, domain)?
             }
-            LatticeCellParam::Custom(u) => LatticeNode::strut(Arc::new(u.clone()), 1.0, thickness),
-        }
-        .with_cell(v.cell)
-        .with_frame(frame);
+        };
         let lattice = b.add(Node::Lattice(node)).map_err(|e| rename(e.into()))?;
         let skin = v.skin.map(|t| Skin {
             thickness: Scalar::Const(t),

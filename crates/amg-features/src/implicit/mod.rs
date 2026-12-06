@@ -77,9 +77,10 @@ pub use faces::{
 };
 pub use from_body::ImplicitFromBodyFeature;
 pub use lattice::{
-    AUTO_BAKE_TRIANGLES, BAKE_CELLS_ACROSS, BodyFieldParam, CellSizeParam, DEFAULT_MIN_FEATURE,
-    LatticeCellParam, LatticeFeature, LatticeValues, MAX_AUTO_BAKE_CELL, SkinParams,
-    SolidRegionParams, auto_bake_cell, lattice_rotation, lattice_values, min_feature_warnings,
+    AUTO_BAKE_TRIANGLES, BAKE_CELLS_ACROSS, BodyFieldParam, CellSizeParam, ConformalParam,
+    ConformalValues, DEFAULT_MIN_FEATURE, LatticeCellParam, LatticeFeature, LatticeValues,
+    MAX_AUTO_BAKE_CELL, MAX_CELLS_AROUND, SkinParams, SolidRegionParams, auto_bake_cell,
+    conformal_radii, conformal_values, lattice_rotation, lattice_values, min_feature_warnings,
 };
 pub use lattice_dialog::{LATTICE_KIND, cell_option_ids};
 pub use operand::{

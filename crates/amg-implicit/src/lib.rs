@@ -25,6 +25,10 @@
 //!   [`UnitCell`]s (6 built-ins and custom), explicit [`BeamGraph`]s of round cones with
 //!   [`BeamGraph::from_periodic`] clipping, and [`Node::InBody`] (lattice ∩ body, skin with open
 //!   faces, solid regions).
+//! - [`lattice::conformal`] (IMP-09): conformal lattices through a [`UvwMap`]
+//!   ([`CylindricalMap`], [`SphericalMap`], [`SweepMap`]): TPMS through the map
+//!   ([`LatticeNode::with_map`]) and strut cells instanced in lattice coordinates
+//!   ([`BeamGraph::from_conformal`]).
 //! - [`field`] (IMP-16): field nodes ([`FieldNode`]: distance, [`FieldExpr`] expressions,
 //!   projected [`GrayImage`]s, sampled grids) that drive offsets, shells and lattice
 //!   thickness through a [`Ramp`], with Lipschitz bounds; [`BeamGraph::graded`] per-node strut
@@ -62,8 +66,8 @@ pub use graph::{
 pub use grid::{GridKind, SampledGrid};
 pub use interval::Interval;
 pub use lattice::{
-    Beam, BeamGraph, LatticeKind, LatticeNode, Skin, SolidRegion, StrutCell, TpmsKind, TpmsMode,
-    UnitCell,
+    Beam, BeamGraph, ConformalMap, CylindricalMap, LatticeKind, LatticeNode, Skin, SolidRegion,
+    SphericalMap, StrutCell, SweepMap, TpmsKind, TpmsMode, UnitCell, UvwMap,
 };
 pub use meshing::{MeshFallback, MeshOpts, MeshReport, to_mesh};
 pub use preview::{PreviewVolume, RayMarcher};

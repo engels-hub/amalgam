@@ -19,6 +19,7 @@ use crate::field::{FieldExpr, FieldNode, ImageField};
 use crate::grid::SampledGrid;
 use crate::interval::Interval;
 use crate::lattice::beams::BeamIndex;
+use crate::lattice::conformal::{self, ConformalMap, UvwMap};
 use crate::lattice::{BeamGraph, LatticeKind, TpmsMode, strut, tpms};
 use crate::sdf::MeshSdf;
 use crate::{ImplicitError, ImplicitResult};
@@ -88,6 +89,12 @@ pub enum OpCode {
     /// `S[dst] = image(P[a])` (IMP-16), a projected image field; `param` indexes the image
     /// payloads. CPU only.
     Image,
+    /// `S[dst] = tpms(map(P[a]))` (IMP-09), the TPMS distance estimate through a conformal
+    /// map; params `[map index, kind, floor, clamp, lipschitz, near, far, margin]`. CPU only.
+    MapTpms,
+    /// `S[dst] = slope · excess(P[a])` (IMP-09), the empty value outside a conformal map's
+    /// domain; params `[map index, slope]`. CPU only.
+    MapEmpty,
 }
 
 /// One tape instruction. Unused operands are 0.
@@ -115,6 +122,7 @@ pub struct Tape {
     grids: Vec<Arc<SampledGrid>>,
     exprs: Vec<Arc<FieldExpr>>,
     images: Vec<Arc<ImageField>>,
+    maps: Vec<Arc<ConformalMap>>,
     scalar_regs: u16,
     point_regs: u16,
     out: u16,
@@ -295,6 +303,20 @@ impl Tape {
                         s[d][i] = tpms::value(&k[o..], [q[0][i], q[1][i], q[2][i]]);
                     }
                 }
+                OpCode::MapTpms => {
+                    let m = &*self.maps[map_index(k[o])];
+                    let q = &pt[a];
+                    for i in 0..n {
+                        s[d][i] = conformal::tpms_value(m, &k[o..], [q[0][i], q[1][i], q[2][i]]);
+                    }
+                }
+                OpCode::MapEmpty => {
+                    let m = &*self.maps[map_index(k[o])];
+                    let q = &pt[a];
+                    for i in 0..n {
+                        s[d][i] = k[o + 1] * m.excess(Point3::new(q[0][i], q[1][i], q[2][i]));
+                    }
+                }
                 OpCode::Strut => {
                     let q = &pt[a];
                     for i in 0..n {
@@ -410,6 +432,23 @@ impl Tape {
                 OpCode::Ramp => s[d] = prim::ramp(&k[o..], s[a]),
                 OpCode::Tpms => {
                     s[d] = T::ext_fn(&pt[a], |q| tpms::value(&k[o..], q), |_, _| None);
+                }
+                OpCode::MapTpms => {
+                    let m = &*self.maps[map_index(k[o])];
+                    s[d] = T::ext_fn(
+                        &pt[a],
+                        |q| conformal::tpms_value(m, &k[o..], q),
+                        |_, _| None,
+                    );
+                }
+                OpCode::MapEmpty => {
+                    let m = &*self.maps[map_index(k[o])];
+                    let slope = k[o + 1];
+                    s[d] = T::ext_fn(
+                        &pt[a],
+                        |q| slope * m.excess(Point3::from_array(q)),
+                        |_, _| None,
+                    );
                 }
                 OpCode::Strut => {
                     s[d] = T::ext_fn(&pt[a], |q| strut::value(&k[o..], q), |_, _| None);
@@ -527,6 +566,24 @@ impl Tape {
                     let v = m.unsigned(c);
                     s[d] = Interval::new((v - r).max(0.0), (v + r).min(m.band())).widened(e);
                 }
+                OpCode::MapTpms => {
+                    let (c, r) = pt[a];
+                    let kk = &k[o..o + conformal::TPMS_PARAMS];
+                    let (lo, hi) =
+                        conformal::tpms_interval(&*self.maps[map_index(kk[0])], kk, c, r);
+                    let e = 1e-11 * (1.0 + c.abs().max_element() + r + lo.abs().max(hi.abs()));
+                    s[d] = Interval::new(lo, hi).widened(e);
+                }
+                OpCode::MapEmpty => {
+                    let (c, r) = pt[a];
+                    let m = &*self.maps[map_index(k[o])];
+                    let slope = k[o + 1];
+                    let v = m.excess(c);
+                    let lr = m.excess_lipschitz() * r;
+                    let sat = 2.0 * m.margin();
+                    let e = 1e-11 * (1.0 + c.abs().max_element() + r + v.abs()) * slope.max(1.0);
+                    s[d] = Interval::new(slope * (v - lr), slope * (v + lr).min(sat)).widened(e);
+                }
                 OpCode::Tpms => {
                     let (c, r) = pt[a];
                     let kk = &k[o..o + tpms::PARAMS];
@@ -618,6 +675,17 @@ fn mesh_interval(m: &MeshSdf, (c, r): (Point3, f64)) -> Interval {
 const LANES: usize = 64;
 type Lane = [f64; LANES];
 
+/// The map payload index stored in a params slot.
+#[inline]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "an index written by the lowering as an exact f64"
+)]
+fn map_index(v: f64) -> usize {
+    v as usize
+}
+
 // ── lowering ────────────────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy)]
@@ -636,7 +704,9 @@ impl OpCode {
         match self {
             Xform => (true, true, false),
             Sphere | Box | Cylinder | Capsule | Cone | Torus | HalfSpace | MeshSdf | Tpms
-            | Strut | Beams | MeshUnsigned | Grid | FieldExpr | Image => (false, true, false),
+            | Strut | Beams | MeshUnsigned | Grid | FieldExpr | Image | MapTpms | MapEmpty => {
+                (false, true, false)
+            }
             Scale | Neg | SubC | ShellC | Ramp => (false, false, false),
             Min | Max | SMin | SMax | Sub | Shell => (false, false, true),
         }
@@ -655,6 +725,8 @@ struct Lower {
     exprs: Vec<Arc<FieldExpr>>,
     expr_index: HashMap<*const FieldExpr, u32>,
     images: Vec<Arc<ImageField>>,
+    maps: Vec<Arc<ConformalMap>>,
+    map_index: HashMap<*const ConformalMap, u32>,
     n_scalar: u32,
     n_point: u32,
 }
@@ -749,6 +821,8 @@ pub(crate) fn lower(nodes: &[Node], root: NodeId) -> ImplicitResult<Tape> {
         exprs: Vec::new(),
         expr_index: HashMap::new(),
         images: Vec::new(),
+        maps: Vec::new(),
+        map_index: HashMap::new(),
         n_scalar: 0,
         n_point: 1, // point vreg 0 = the query point
     };
@@ -878,19 +952,46 @@ pub(crate) fn lower(nodes: &[Node], root: NodeId) -> ImplicitResult<Tape> {
                 let cell = lat.cell.to_array();
                 match &lat.kind {
                     LatticeKind::Tpms { kind, mode } => {
-                        let v = lw.emit(OpCode::Tpms, pc, 0, &tpms::params(*kind, cell));
+                        let map = lat.map.as_ref().map(|m| {
+                            let next = lw.maps.len() as u32;
+                            let idx = *lw.map_index.entry(Arc::as_ptr(m)).or_insert(next);
+                            if idx == next {
+                                lw.maps.push(m.clone());
+                            }
+                            (idx, &**m)
+                        });
+                        let v = match map {
+                            None => lw.emit(OpCode::Tpms, pc, 0, &tpms::params(*kind, cell)),
+                            Some((idx, m)) => lw.emit(
+                                OpCode::MapTpms,
+                                pc,
+                                0,
+                                &conformal::tpms_params(idx, *kind, m),
+                            ),
+                        };
                         let v = if *mode == TpmsMode::NetworkInverse {
                             lw.emit(OpCode::Neg, v, 0, &[])
                         } else {
                             v
                         };
-                        match (mode, scalar(&memo, &mut lw, &lat.thickness)) {
+                        let v = match (mode, scalar(&memo, &mut lw, &lat.thickness)) {
                             (TpmsMode::Sheet, (None, t)) => {
                                 lw.emit(OpCode::ShellC, v, 0, &[0.0, 0.5 * t])
                             }
                             (TpmsMode::Sheet, (Some(t), _)) => lw.emit(OpCode::Shell, v, t, &[0.0]),
                             (_, (None, c)) => lw.emit(OpCode::SubC, v, 0, &[c]),
                             (_, (Some(c), _)) => lw.emit(OpCode::Sub, v, c, &[]),
+                        };
+                        match map {
+                            None => v,
+                            Some((idx, m)) => {
+                                let slope = conformal::empty_slope(
+                                    m,
+                                    super::scalar_abs_max(&lat.thickness),
+                                );
+                                let e = lw.emit(OpCode::MapEmpty, pc, 0, &[f64::from(idx), slope]);
+                                lw.emit(OpCode::Max, v, e, &[])
+                            }
                         }
                     }
                     LatticeKind::Strut(u) => {
@@ -1109,6 +1210,7 @@ fn allocate(lw: Lower, out: u32) -> ImplicitResult<Tape> {
         grids: lw.grids,
         exprs: lw.exprs,
         images: lw.images,
+        maps: lw.maps,
         scalar_regs: used_s.max(1) as u16,
         point_regs: used_p as u16,
         out: phys_s[out as usize] as u16,

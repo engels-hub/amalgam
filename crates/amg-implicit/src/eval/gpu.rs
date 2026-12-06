@@ -92,7 +92,9 @@ fn gpu_code(c: OpCode) -> Option<u32> {
         | OpCode::Strut
         | OpCode::Beams
         | OpCode::FieldExpr
-        | OpCode::Image => {
+        | OpCode::Image
+        | OpCode::MapTpms
+        | OpCode::MapEmpty => {
             return None;
         }
     })

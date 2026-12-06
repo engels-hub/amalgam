@@ -177,14 +177,37 @@ fn f_grad_p(k: &[f64], p: [f64; 3]) -> (f64, [f64; 3]) {
 /// - Clamped to `±clamp`.
 #[inline]
 pub(crate) fn value(k: &[f64], p: [f64; 3]) -> f64 {
-    let (f, g) = f_grad_p(k, p);
-    let floor = k[4];
+    foot_value(|q| f_grad_p(k, q), p, k[4], k[7], k[8], k[5])
+}
+
+/// The Newton band `(near, far)` of a kind, in radians of `u` (divide by `k_max`); zero for
+/// the first-order kinds.
+pub(crate) fn near_far(kind: TpmsKind) -> (f64, f64) {
+    if kind.newton() {
+        (NEAR, FAR)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
+/// The distance estimate of [`value`] for any `f` and world gradient (`eval(q) = (f, ∇ₚf)`;
+/// IMP-09 evaluates it through a conformal map): first order, the Newton foot distance within
+/// `far`, blended between `near` and `far`, clamped to `±clamp`.
+#[inline]
+pub(crate) fn foot_value(
+    eval: impl Fn([f64; 3]) -> (f64, [f64; 3]),
+    p: [f64; 3],
+    floor: f64,
+    near: f64,
+    far: f64,
+    clamp: f64,
+) -> f64 {
+    let (f, g) = eval(p);
     let n = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
     let d1 = f / n.max(floor);
     if d1.is_nan() {
         return d1;
     }
-    let (near, far) = (k[7], k[8]);
     let a1 = d1.abs();
     let d = if a1 >= far {
         d1
@@ -199,7 +222,7 @@ pub(crate) fn value(k: &[f64], p: [f64; 3]) -> f64 {
                 q[j] -= s * gq[j];
             }
             if i + 1 < NEWTON {
-                (fq, gq) = f_grad_p(k, q);
+                (fq, gq) = eval(q);
             }
         }
         let dist = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
@@ -211,7 +234,7 @@ pub(crate) fn value(k: &[f64], p: [f64; 3]) -> f64 {
             d3 + (d1 - d3) * (u * u * (3.0 - 2.0 * u))
         }
     };
-    d.clamp(-k[5], k[5])
+    d.clamp(-clamp, clamp)
 }
 
 #[cfg(test)]

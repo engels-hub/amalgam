@@ -32,6 +32,7 @@ use amg_mesh::{BoolOp, ShellSide};
 use crate::field::FieldNode;
 use crate::grid::SampledGrid;
 use crate::interval::Interval;
+use crate::lattice::conformal::{self, UvwMap};
 use crate::lattice::{BeamGraph, LatticeKind, LatticeNode, Skin, SolidRegion, TpmsMode, UnitCell};
 use crate::sdf::MeshSdf;
 use crate::{ImplicitError, ImplicitResult};
@@ -746,11 +747,23 @@ impl GraphBuilder {
                 let ls = self.scalar_lipschitz(&lat.thickness);
                 match &lat.kind {
                     LatticeKind::Tpms { kind, mode } => {
-                        let p = crate::lattice::tpms::params(*kind, lat.cell.to_array());
-                        p[6] + if *mode == TpmsMode::Sheet {
-                            0.5 * ls
-                        } else {
-                            ls
+                        let raw = match &lat.map {
+                            Some(m) => conformal::tpms_lipschitz(*kind, &**m),
+                            None => crate::lattice::tpms::params(*kind, lat.cell.to_array())[6],
+                        };
+                        let v = raw
+                            + if *mode == TpmsMode::Sheet {
+                                0.5 * ls
+                            } else {
+                                ls
+                            };
+                        match &lat.map {
+                            // max(lattice, slope · excess): excess is Lipschitz too.
+                            Some(m) => v.max(
+                                conformal::empty_slope(&**m, scalar_abs_max(&lat.thickness))
+                                    * m.excess_lipschitz(),
+                            ),
+                            None => v,
                         }
                     }
                     LatticeKind::Strut(_) => 1.0 + 0.5 * ls,
@@ -799,6 +812,16 @@ pub(crate) fn validate_lattice_node(
         ));
     }
     l.frame = xf.rigid;
+    if l.map.is_some() {
+        if !matches!(l.kind, LatticeKind::Tpms { .. }) {
+            return Err(invalid(
+                "map",
+                "a conformal map applies to TPMS lattices; conformal strut lattices are beam                  graphs (BeamGraph::from_conformal)",
+            ));
+        }
+        // The map holds the cell sizes.
+        l.cell = Vec3::ONE;
+    }
     if let LatticeKind::Beams(g) = &l.kind {
         validate_beam_graph(g)?;
         l.cell = Vec3::ONE;
@@ -838,7 +861,7 @@ pub(crate) fn validate_lattice_node(
 /// Most beams per unit cell.
 const MAX_CELL_BEAMS: usize = 4096;
 
-fn validate_unit_cell(u: &UnitCell) -> ImplicitResult<()> {
+pub(crate) fn validate_unit_cell(u: &UnitCell) -> ImplicitResult<()> {
     if u.beams.is_empty() || u.beams.len() > MAX_CELL_BEAMS {
         return Err(invalid(
             "unit_cell",
@@ -1200,7 +1223,13 @@ fn validate_similarity(xf: Similarity) -> ImplicitResult<Similarity> {
     })
 }
 
-fn scalar_range(s: &Scalar) -> Interval {
+/// The largest `|value|` of a scalar.
+pub(crate) fn scalar_abs_max(s: &Scalar) -> f64 {
+    let r = scalar_range(s);
+    r.lo.abs().max(r.hi.abs())
+}
+
+pub(crate) fn scalar_range(s: &Scalar) -> Interval {
     s.range()
 }
 

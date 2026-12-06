@@ -16,7 +16,11 @@
 //!             tag 9 (field: sub-tag 0 distance `id`; 1 expression: domain flag u8 [+ min,
 //!             max], canonical text `len u32` + UTF-8; 2 image: width u32, height u32, file
 //!             pixels as f32 bits / hash the image content hash u64, plane transform, size
-//!             2 × f64; 3 grid as tag 8), again without a version change
+//!             2 × f64; 3 grid as tag 8), again without a version change; IMP-09 added
+//!             lattice kind 3 (a TPMS through a conformal map: kind u8, mode u8, map: 0
+//!             cylindrical `n u32, cell_radial, cell_axial, r_start, r_in, r_out`; 1 spherical
+//!             `n u32, m u32, cell_radial, r_start, r_in, r_out`; 2 sweep `closed u8, 3 cells,
+//!             radius, count u32, points`), again without a version change
 //! checksum    32 B  blake3 of every preceding byte (file only)
 //! ```
 //! Node ids are arena indices; the arena is the canonical one produced by
@@ -33,7 +37,8 @@ use super::{GraphBuilder, Node, NodeId, Primitive, Ramp, RampCurve, Scalar, SdfG
 use crate::field::{FieldExpr, FieldNode, GrayImage};
 use crate::grid::SampledGrid;
 use crate::lattice::{
-    Beam, BeamGraph, LatticeKind, LatticeNode, Skin, SolidRegion, TpmsKind, TpmsMode, UnitCell,
+    Beam, BeamGraph, ConformalMap, CylindricalMap, LatticeKind, LatticeNode, Skin, SolidRegion,
+    SphericalMap, SweepMap, TpmsKind, TpmsMode, UnitCell,
 };
 use crate::sdf::MeshSdf;
 use crate::{ImplicitError, ImplicitResult};
@@ -145,8 +150,55 @@ impl W {
             self.u32(g.0);
         }
     }
+    fn map(&mut self, m: &ConformalMap) {
+        match m {
+            ConformalMap::Cylindrical(c) => {
+                self.u8(0);
+                self.u32(c.cells_around());
+                self.f64(c.cell_radial());
+                self.f64(c.cell_axial());
+                self.f64(c.r_start());
+                self.f64(c.radius()[0]);
+                self.f64(c.radius()[1]);
+            }
+            ConformalMap::Spherical(c) => {
+                self.u8(1);
+                self.u32(c.cells_around());
+                self.u32(c.cells_polar());
+                self.f64(c.cell_radial());
+                self.f64(c.r_start());
+                self.f64(c.radius()[0]);
+                self.f64(c.radius()[1]);
+            }
+            ConformalMap::Sweep(c) => {
+                self.u8(2);
+                self.u8(u8::from(c.is_closed()));
+                for v in c.cell() {
+                    self.f64(v);
+                }
+                self.f64(c.radius());
+                self.u32(c.path().len() as u32);
+                for p in c.path() {
+                    self.vec3(*p);
+                }
+            }
+        }
+    }
     fn lattice(&mut self, l: &LatticeNode) {
         match &l.kind {
+            // IMP-09: a TPMS through a conformal map (tag 3; unmapped lattices keep their bytes).
+            LatticeKind::Tpms { kind, mode } if l.map.is_some() => {
+                self.u8(3);
+                self.u8(kind.code());
+                self.u8(match mode {
+                    TpmsMode::Sheet => 0,
+                    TpmsMode::Network => 1,
+                    TpmsMode::NetworkInverse => 2,
+                });
+                if let Some(m) = &l.map {
+                    self.map(m);
+                }
+            }
             LatticeKind::Tpms { kind, mode } => {
                 self.u8(0);
                 self.u8(kind.code());
@@ -495,19 +547,67 @@ impl<'a> R<'a> {
         let n = self.count(4)?;
         (0..n).map(|_| Ok(FaceGroupId(self.u32()?))).collect()
     }
-    fn lattice(&mut self) -> ImplicitResult<LatticeNode> {
-        let kind = match self.u8()? {
+    fn map(&mut self) -> ImplicitResult<ConformalMap> {
+        let bad = |e: ImplicitError| enc_err(format!("conformal map: {e}"));
+        Ok(match self.u8()? {
             0 => {
-                let k = self.u8()?;
-                let kind = TpmsKind::from_code(k)
-                    .ok_or_else(|| enc_err(format!("unknown TPMS kind {k}")))?;
-                let mode = match self.u8()? {
-                    0 => TpmsMode::Sheet,
-                    1 => TpmsMode::Network,
-                    2 => TpmsMode::NetworkInverse,
-                    t => return Err(enc_err(format!("unknown TPMS mode {t}"))),
+                let n = self.u32()?;
+                let (cr, ca, rs, r0, r1) = (
+                    self.f64()?,
+                    self.f64()?,
+                    self.f64()?,
+                    self.f64()?,
+                    self.f64()?,
+                );
+                CylindricalMap::new(n, cr, ca, rs, [r0, r1])
+                    .map_err(bad)?
+                    .into()
+            }
+            1 => {
+                let (n, m) = (self.u32()?, self.u32()?);
+                let (cr, rs, r0, r1) = (self.f64()?, self.f64()?, self.f64()?, self.f64()?);
+                SphericalMap::new(n, m, cr, rs, [r0, r1])
+                    .map_err(bad)?
+                    .into()
+            }
+            2 => {
+                let closed = match self.u8()? {
+                    0 => false,
+                    1 => true,
+                    t => return Err(enc_err(format!("unknown closed flag {t}"))),
                 };
-                LatticeKind::Tpms { kind, mode }
+                let cell = [self.f64()?, self.f64()?, self.f64()?];
+                let radius = self.f64()?;
+                let n = self.count(24)?;
+                let pts: Vec<Point3> =
+                    (0..n).map(|_| self.vec3()).collect::<ImplicitResult<_>>()?;
+                SweepMap::new(&pts, closed, cell, radius)
+                    .map_err(bad)?
+                    .into()
+            }
+            t => return Err(enc_err(format!("unknown conformal map tag {t}"))),
+        })
+    }
+    fn tpms_kind_mode(&mut self) -> ImplicitResult<LatticeKind> {
+        let k = self.u8()?;
+        let kind =
+            TpmsKind::from_code(k).ok_or_else(|| enc_err(format!("unknown TPMS kind {k}")))?;
+        let mode = match self.u8()? {
+            0 => TpmsMode::Sheet,
+            1 => TpmsMode::Network,
+            2 => TpmsMode::NetworkInverse,
+            t => return Err(enc_err(format!("unknown TPMS mode {t}"))),
+        };
+        Ok(LatticeKind::Tpms { kind, mode })
+    }
+    fn lattice(&mut self) -> ImplicitResult<LatticeNode> {
+        let mut map = None;
+        let kind = match self.u8()? {
+            0 => self.tpms_kind_mode()?,
+            3 => {
+                let kind = self.tpms_kind_mode()?;
+                map = Some(Arc::new(self.map()?));
+                kind
             }
             1 => {
                 let n = self.count(24)?;
@@ -553,6 +653,7 @@ impl<'a> R<'a> {
             cell,
             frame,
             thickness,
+            map,
         })
     }
     fn scalar(&mut self) -> ImplicitResult<Scalar> {

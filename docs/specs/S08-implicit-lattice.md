@@ -357,7 +357,7 @@ pub struct LatticeNode {
     pub cell: Vec3,                 // cell size per axis, mm (ignored for Beams)
     pub frame: Transform,           // rigid; lattice frame → world
     pub thickness: Scalar,          // wall thickness (TPMS) or strut diameter (struts)
-    pub map: Option<Arc<dyn UvwMap>>, // IMP-09 conformal; None = periodic in `frame`
+    pub map: Option<Arc<ConformalMap>>, // IMP-09 conformal (TPMS only); None = periodic in `frame`
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skin { pub thickness: Scalar, pub open_groups: Vec<amg_mesh::FaceGroupId> }
@@ -382,8 +382,8 @@ impl BeamGraph {
 // LatticeKind, LatticeNode, Skin, SolidRegion, StrutCell, TpmsKind, TpmsMode, UnitCell):
 // - `Node::Lattice(LatticeNode)` and `Node::InBody { lattice, body, skin, solid_regions }`
 //   exist; `AMGI` node tags 6 and 7, no version change (older files decode unchanged).
-// - `LatticeNode` is #[non_exhaustive] with pub fields `kind, cell, frame, thickness` (no `map`
-//   yet: IMP-09 adds it). Build it with `LatticeNode::tpms(kind, mode, cell, thickness)`,
+// - `LatticeNode` is #[non_exhaustive] with pub fields `kind, cell, frame, thickness` (IMP-09
+//   added `map`, see "IMP-09 as built"). Build it with `LatticeNode::tpms(kind, mode, cell, thickness)`,
 //   `::strut(Arc<UnitCell>, cell, diameter)`, `::beams(Arc<BeamGraph>)`, then
 //   `.with_cell(Vec3)` / `.with_frame(Transform)`. Validation: rigid frame, cell > 0 and at
 //   most 16 : 1, sheet / strut thickness > 0 everywhere; beams normalise cell to 1 and
@@ -406,12 +406,83 @@ impl BeamGraph {
 //   Open faces cut the skin by `max(skin, d_closed − d_open)` (Lipschitz 2).
 // - Tape: `OpCode::{Tpms, Strut, Beams, MeshUnsigned}`. Lattice ops run on the CPU only:
 //   `GpuEvaluator::supports` is false, `Backend::Auto` falls back, `Backend::Gpu` errors.
-/// IMP-09: world point → lattice coordinates (cell units). Must be Lipschitz with bound `lipschitz()`.
+// IMP-09 as built (amg_implicit::lattice::conformal; re-exported from `lattice` and the crate
+// root: ConformalMap, CylindricalMap, SphericalMap, SweepMap, UvwMap):
+/// Lattice-frame point → lattice coordinates (u, v, w) in cells (one cell = 1 per axis).
 pub trait UvwMap: Send + Sync + std::fmt::Debug {
-    fn map(&self, p: Point3) -> Vec3;
-    fn lipschitz(&self) -> f64;
+    fn map(&self, p: Point3) -> Vec3 { self.map_jacobian(p).0 }
+    fn map_jacobian(&self, p: Point3) -> (Vec3, [Vec3; 3]);   // rows ∇u, ∇v, ∇w (cells / mm)
+    fn unmap(&self, uvw: Vec3) -> Point3;                      // inverse in the domain
+    fn period(&self) -> [Option<u32>; 3];                      // cells around each closed axis
+    fn excess(&self, p: Point3) -> f64;                        // ≤ 0 in the domain, Lipschitz
+    fn excess_lipschitz(&self) -> f64 { 1.0 }
+    fn margin(&self) -> f64;                                   // regular band outside the domain
+    fn stretch(&self) -> (f64, f64);                           // σ_min, σ_max of J where excess < margin
+    fn lipschitz(&self) -> f64 { self.stretch().1 }
+    fn cell_range(&self, b: &Aabb3) -> [[i64; 2]; 3];          // cells that may touch b (lattice frame)
     fn content_hash(&self) -> u64;
 }
+impl CylindricalMap {   // u radial from r_start, v around the frame Z (seam on +X), w = z / c_z
+    pub fn new(cells_around: u32, cell_radial: f64, cell_axial: f64, r_start: f64,
+               radius: [f64; 2] /* domain [inner, outer], 0 < inner < outer */) -> ImplicitResult<Self>;
+    pub fn cells_around(&self) -> u32; pub fn cell_radial(&self) -> f64; pub fn cell_axial(&self) -> f64;
+    pub fn r_start(&self) -> f64; pub fn radius(&self) -> [f64; 2]; pub fn cell_around_at(&self, r: f64) -> f64;
+}
+impl SphericalMap {     // u radial, v around Z, w polar; one polar cell left out at each pole
+    pub fn new(cells_around: u32, cells_polar: u32, cell_radial: f64, r_start: f64,
+               radius: [f64; 2]) -> ImplicitResult<Self>;
+    pub fn cells_around(&self) -> u32; pub fn cells_polar(&self) -> u32; pub fn cell_radial(&self) -> f64;
+    pub fn r_start(&self) -> f64; pub fn radius(&self) -> [f64; 2]; pub fn pole_cap(&self) -> f64;
+}
+impl SweepMap {         // u, v across the path (RMF normal, binormal), w along it
+    pub fn new(path: &[Point3], closed: bool, cell: [f64; 3] /* across N, across B, along */,
+               radius: f64) -> ImplicitResult<Self>;
+    pub fn path(&self) -> &[Point3]; pub fn is_closed(&self) -> bool; pub fn cell(&self) -> [f64; 3];
+    pub fn cell_along(&self) -> f64; pub fn radius(&self) -> f64; pub fn length(&self) -> f64;
+    pub fn point_at(&self, s: f64) -> Point3;
+}
+#[derive(Clone, Debug, PartialEq)] #[non_exhaustive]
+pub enum ConformalMap { Cylindrical(CylindricalMap), Spherical(SphericalMap), Sweep(Box<SweepMap>) }
+impl UvwMap for ConformalMap { .. }   // + From<CylindricalMap | SphericalMap | SweepMap>
+impl LatticeNode { pub fn with_map(self, map: impl Into<ConformalMap>) -> Self; }   // TPMS only
+impl BeamGraph {
+    /// Unit cells instanced in (u, v, w) through `map` (lattice frame `frame`, rigid), nodes merged
+    /// on a periodic key and on world position (MERGE_DISTANCE), clipped like `from_periodic`
+    /// against `region` ∩ the map's domain.
+    pub fn from_conformal(unit: &UnitCell, map: &ConformalMap, frame: &Transform, diameter: f64,
+                          region: &dyn amg_mesh::iso::ScalarField, bounds: Aabb3,
+                          ctx: &JobCtx) -> ImplicitResult<BeamGraph>;
+}
+// consts conformal::{MAX_CELLS_AROUND (100 000), MAX_STRETCH_RATIO (16), MAP_LIPSCHITZ_FACTOR
+// (1.25), MERGE_DISTANCE (1e-7 mm), DOMAIN_SLACK (1e-6 mm)}.
+// - A mapped TPMS evaluates f(2π·map(p)) with gradient 2π Jᵀ∇f, the IMP-06 distance estimate
+//   (Newton foot for gyroid / Schwarz P / diamond) in world space; floor, clamp and band use
+//   k = 2πσ. Lipschitz = kind.lipschitz() × (σmax/σmin)² × MAP_LIPSCHITZ_FACTOR (+ thickness
+//   term), max with the domain term. Outside the domain the lattice is empty:
+//   max(TPMS, slope·excess). Tape: `OpCode::{MapTpms, MapEmpty}` (CPU only; the GPU path
+//   reports them unsupported, `Backend::Auto` falls back). `AMGI`: lattice kind tag 3 (mapped
+//   TPMS; maps rebuilt through their constructors), no version change; unmapped graphs encode
+//   byte-identically.
+// - `validate_lattice_node` refuses a map on a strut or beam lattice (field `map`) and sets the
+//   cell of a mapped TPMS to 1 (the map holds the cell sizes).
+// amg_features::implicit (IMP-09): `LatticeFeature.conformal: Option<ConformalParam>`
+// (`#[serde(default, skip_serializing_if = "Option::is_none")]`, "implicit.lattice" stays v1):
+#[non_exhaustive] #[serde(rename_all = "snake_case")]
+pub enum ConformalParam {
+    Cylindrical { cells_around: Expr, inner_radius: Expr },   // around the lattice Z through the body centre
+    Spherical { cells_around: Expr, inner_radius: Expr },     // polar cells = cells_around / 2 (≥ 3)
+    Path { path: Vec<EntityRef>, radius: Expr },              // edges / sketch curves, chained
+}
+impl ConformalParam { pub fn cylindrical(&str, &str) -> Self; pub fn spherical(&str, &str) -> Self;
+                      pub fn path(Vec<EntityRef>, &str) -> Self; }
+impl LatticeFeature { pub fn with_conformal(self, c: ConformalParam) -> Self; }
+pub enum ConformalValues { Cylindrical { cells_around: u32, inner_radius: f64 },
+                           Spherical { cells_around: u32, inner_radius: f64 }, Path { radius: f64 } }
+pub fn conformal_values(f: &LatticeFeature, length: &dyn Fn(&Expr) -> Result<f64, FeatureError>,
+                        count: &dyn Fn(&Expr) -> Result<f64, FeatureError>)
+                        -> Result<Option<ConformalValues>, FeatureError>;
+pub fn conformal_radii(cells_around: u32, cell_radial: f64, inner_radius: f64, rmax: f64) -> [f64; 2];
+pub const MAX_CELLS_AROUND: u32 = 10_000;   // the feature's limit (the kernel's is 100 000)
 
 // ───────────── amg_implicit::field (IMP-16) ─────────────
 #[derive(Clone, Debug)]
@@ -695,7 +766,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 | IMP-15 | Volumetric Lattice feature (`implicit.lattice`) on solid/mesh/implicit bodies: cell library, cell size, rotation, uniform/graded thickness, skin with open faces, solid regions, min-feature warning; Lattice dialog in `amg-ui::implicit` with ray-march preview | IMP-06, IMP-16, IMP-08, IMP-05, BREP-08, UI-05 | P1 | Done | Lattice on a corpus STEP bracket (via BREP-08) and on a corpus mesh: undoable, parametric (cell-size edit recomputes only the lattice and dependents), serialises round-trip. No skin within 1 cell of an open face; solid within `distance` of a solid-region face. A thickness below `min_feature` gives a warning. R3 completes (bake + lattice + mesh) < 45 s, watertight. Golden tests `lattice_*`. |
 | IMP-07 | FEA-driven variation: `FieldParam::StudyResult` (von Mises, displacement, safety factor) via `SampledGrid::from_dense`, out-of-date when the study changes | IMP-16, IMP-15, FEM-06 | P2 | Todo | On the S13 plate-with-hole study, strut radius follows the von Mises ramp: in the top-decile stress region the mean measured radius is ≥ 90 % of the ramp maximum, in the bottom decile ≤ 110 % of the ramp minimum. Re-solving the study marks the lattice out of date, and recompute picks up the new field. |
 | IMP-14 | Stochastic (Voronoi foam) lattice: jittered-grid seeds, own Bowyer–Watson 3D Delaunay (`robust` predicates), Voronoi edges → `BeamGraph::stochastic`, `LatticeCellParam::Stochastic` | IMP-06, IMP-15 | P2 | Todo | Delaunay of 10 k jittered seeds passes the empty-circumsphere check with exact predicates. Same seed gives a bit-identical beam graph. Mean beam length within ±15 % of the target cell size. A 100 mm part at 5 mm mean cell builds its beam graph in < 5 s. Meshed result watertight and manifold. |
-| IMP-09 | Conformal lattices: `UvwMap` (cylindrical, spherical, sweep along a curve), strut instancing in UVW → `BeamGraph`, TPMS through the map | IMP-06, IMP-15 | P2 | Todo | A cylindrical strut lattice in a tube (r 20–30 mm, 100 mm long, 24 cells around) closes across the seam (shared nodes within 1e-6 mm, no duplicate beams). Measured cell size within ±10 % of target across the wall. A conformal TPMS in the tube is watertight and within the IMP-06 thickness tolerance. Beam graph exports through IO-18 when present. |
+| IMP-09 | Conformal lattices: `UvwMap` (cylindrical, spherical, sweep along a curve), strut instancing in UVW → `BeamGraph`, TPMS through the map | IMP-06, IMP-15 | P2 | Review | A cylindrical strut lattice in a tube (r 20–30 mm, 100 mm long, 24 cells around) closes across the seam (shared nodes within 1e-6 mm, no duplicate beams). Measured cell size within ±10 % of target across the wall. A conformal TPMS in the tube is watertight and within the IMP-06 thickness tolerance. Beam graph exports through IO-18 when present. |
 | IMP-10 | Automated modeling: connect selected faces with generated shapes that avoid obstacle bodies (approach per QUESTIONS #62: implicit tube heuristic first, small topology-optimisation mode later via S14) | IMP-08 | P2 | Review | On 3 reference cases (2–4 connect faces, 1–2 obstacles): the result touches every connect face (gap ≤ 0.01 mm), keeps the clearance to obstacles (≥ set value − 1 cell), is watertight, and finishes in < 10 s. Approach (owner, QUESTIONS #62): the implicit heuristic (smooth-union tubes between connect faces, obstacles subtracted with a clearance offset, smoothed) ships first; a small topology-optimisation mode (S14 GEN, connect faces as preserves, obstacles as keep-outs, minutes per run) is added later as an option, as a new WP once S13/S14 exist. |
 | IMP-17 | Fast decimation for lattice meshes (IMP-06 follow-up): chunked parallel MESH-07 decimation (MESH-10 pattern) or a cheaper first pass inside `to_mesh`, so default options are usable on lattices | IMP-04, IMP-06, MESH-07 | P1 | Done | R2 lattice bracket at 0.2 mm with default `to_mesh` options (decimation on) completes in < 2× the raw mesh time and actually reduces the triangle count by ≥ 30 % within the default tolerance; output stays watertight and manifold; result identical across thread counts. |
 | IMP-18 | Automated modeling, topology-optimisation mode (IMP-10 follow-up, QUESTIONS #62): an option of `implicit.connect` that runs a small S14 study instead of the tube heuristic: design space = the routing box of IMP-10, connect faces (their pads) as preserves, obstacles grown by the clearance as keep-outs, a default load case (each face held / loaded in turn) or a user one, coarse voxels for minutes per run; result through GEN-07 `outcome_sdf` as an implicit body, with the same face / clearance checks as IMP-10 | IMP-10, GEN-07, GEN-18 | P3 | Todo | On the 3 IMP-10 reference cases: the topology-optimisation result touches every connect face (gap ≤ 0.01 mm), keeps the clearance (≥ set value − 1 cell), is watertight, finishes in < 5 min per case on the reference machine, runs as a cancellable job with progress, and has a lower compliance than the IMP-10 tube result of equal volume under the default load case. |
@@ -2039,8 +2110,88 @@ None yet (the spec has not reached `Ready`). IMP-05 (2026-12-02) changed `amg-re
   (5) The routing is a grid shortest-path tree: it neither minimises material nor considers
   loads (that is IMP-18); tubes have one diameter.
 
+### 2026-12-06 - IMP-09 Conformal lattices (lane C)
+- **Landed.** `crates/amg-implicit/src/lattice/conformal.rs`: the `UvwMap` trait, three maps
+  (`CylindricalMap`, `SphericalMap`, `SweepMap`), the closed enum `ConformalMap` the graph holds,
+  the mapped-TPMS tape kernels and `BeamGraph::from_conformal`. `LatticeNode.map` +
+  `with_map`; tape ops `MapTpms` / `MapEmpty` (batch, generic and interval interpreters; the GPU
+  path reports them unsupported); `AMGI` lattice kind tag 3. Refactors without behaviour change:
+  `tpms::foot_value` (the IMP-06 distance estimate for any `f` and gradient; `tpms::value` calls
+  it with the same arithmetic) and `periodic::clip_to_region` (the back half of `from_periodic`,
+  shared). Feature: `LatticeFeature.conformal: Option<ConformalParam>` (cylindrical, spherical,
+  along path curves) in `amg-features::implicit::lattice`; the dialog gains **Mapping** (Box grid
+  / Cylindrical / Spherical / Along path) with **Cells around**, **Inner radius**, **Path
+  curves**, **Path radius** (the orientation fields hide for a path) and a guide note with the
+  cell size around. To keep the dialog within 1280 × 720 (UI-25 `hit_targets::every_command`
+  clipped OK / Cancel by 6 pt with the extra row), the three rotation fields now show behind a
+  **Rotate lattice** toggle (on when the feature has a non-zero rotation; off builds no
+  rotation): a visible change of the IMP-15 dialog, for the owner's look. Conformal struts are instanced in the recompute job (progress, cancel) and
+  graded struts get per-node radii (`BeamGraph::graded`). Signatures under "IMP-09 as built" in
+  Interfaces.
+- **Tests.** `crates/amg-implicit/tests/conformal.rs` (12 + 1 ignored measurement), goldens
+  `tests/golden/implicit/conformal_{tpms_gyroid_tube,struts_octet_tube}.toml`;
+  `crates/amg-features/tests/implicit_conformal.rs` (5); dialog unit round trip extended (3
+  conformal features); kittest `lattice_dialog_maps_the_cells_conformally` in
+  `crates/amg-ui/tests/implicit_lattice_dialog.rs`. Evidence per Done-when:
+  - *Seam closure* (tube r 20–30 mm, 100 mm, 24 around): cubic cells 2520 nodes / 6936 beams,
+    exactly the analytic closed-ring counts (0.009 s); octet 8856 / 48384; no two nodes within
+    0.01 mm (shared nodes are one node; the merge is on an exact periodic key, then world
+    positions within 1e-7 mm); no duplicate beams; 105 (cubic) and 688 (octet) beams cross the
+    seam; equal per-sector counts.
+  - *Cell size across the wall:* measured beam lengths per layer at r 20, 22.5, 25, 27.5, 30 mm:
+    radial and axial 1.0000 of target, around 0.9971 (chord vs arc); worst deviation 0.285 %
+    (≤ 10 %). Interpretation (recorded here): with 24 whole cells around, the target around is
+    the local arc 2πr/24 (5.24 → 7.85 mm across the wall); a single global around size is
+    impossible in a closed ring. Radial and axial targets are the cell size X and Z.
+  - *Conformal TPMS:* the tube gyroid (24 around, 10 mm cells, 1.0 mm sheet, h 0.5) meshes
+    watertight (1 407 008 triangles, no fallback, no self-intersections, 1.5 s). Wall thickness
+    (0.8 mm target, h 0.04, IMP-06 tolerance 5 % = 0.04 mm), 100 % of the measured vertices in
+    tolerance: gyroid median 0.792 mm, Schwarz P 0.790, diamond 0.782. TPMS cells follow the map
+    (48 zero crossings around circles at r 21 / 25 / 29 mm).
+  - *IO-18 export:* pending (IO-18 is Todo). Conformal struts are an ordinary `BeamGraph` (a
+    `LatticeNode::beams` node), the structure IO-18 maps 1:1 to 3MF beams.
+  - Extra cases: sphere (792 nodes / 2040 beams analytic; gyroid shell watertight, 1 006 432
+    triangles); sweep along an open arc (351 nodes, 566 beams, beams across the path exactly the
+    cell size) and a closed ring (2050 nodes, 3650 beams, 73 beams in each 1/50 of the ring;
+    gyroid watertight). Map inverses ≤ 4e-13 mm; Jacobians vs central differences 2.5e-9
+    (cylinder, sphere), 1e-4 (ring), 1.4e-2 (arc, see leftovers). Lipschitz: worst measured
+    |Δf| / (L|Δp|) 0.37 over five graphs (factor 1.25); 2 M pairs per map and kind give at most
+    0.47 of the bound without the factor (`measure_conformal_lipschitz`, ignored); every sampled
+    value lies in its box's interval. Feature: the tube lattices repeat every 1/24 turn (gyroid
+    9.8e-14, struts 6e-5 = the clip bisection tolerance), the tube gyroid meshes watertight
+    through `implicit.to_mesh`; JSON of a lattice without a mapping is unchanged (no
+    `conformal` key).
+- **Deviations.** (1) The node holds a closed enum `ConformalMap` (`Arc<ConformalMap>`), not
+  `Arc<dyn UvwMap>`: the `AMGI` codec must store and rebuild maps; the trait stays public for
+  kernels and tests. (2) `map` is for TPMS only; conformal struts are a `BeamGraph` built by
+  `BeamGraph::from_conformal` (chords between mapped nodes), as the design note §11 planned; a
+  map on a strut or beam lattice is refused. (3) A conformal lattice is empty outside the map's
+  domain (between the radii; one polar cell left out at each sphere pole, where the cells
+  around shrink to nothing; within the path radius); struts are clipped to the same domain.
+  (4) The feature places the cylinder / sphere on the lattice Z axis through the body box centre
+  (turned by the rotation fields) and takes the outer radius to the farthest body-box corner;
+  the cell size X is radial / across the path, Z axial / along it; spherical polar cells = cells
+  around / 2. The 16 : 1 cell-ratio limit of IMP-06 applies to the cell sizes over the whole
+  domain (`MAX_STRETCH_RATIO`), so a small inner radius with many cells around is refused with a
+  hint.
+- **Leftovers.** (1) IO-18 export of conformal beam graphs is untested until IO-18 lands.
+  **Follow-up for IO-18 (not to be lost):** IO-18 must also export a conformal strut lattice
+  (e.g. the IMP-09 tube from `tests/conformal.rs`, `BeamGraph::from_conformal`) as 3MF beams,
+  validate it with lib3mf and round-trip node count, beam count and radii exactly; recorded as
+  Done-when item 3 of the IO-18 row in S12 (2026-12-06). (2) No
+  GPU path for mapped TPMS (`Backend::Auto` falls back to the CPU). (3) No bench: the vision
+  doc has no IMP-09 budget; the tube lattices build in 0.03 s (struts) and the tube gyroid
+  meshes in 1.5 s (h 0.5, CPU). (4) The sweep map's ∇s uses curvature interpolated between path
+  samples (continuous, so the Lipschitz bound holds; the earlier per-segment exact form jumped
+  between Hermite pieces and broke it 3×); on a tight open arc it is 1.4 % off the finite
+  difference Jacobian, which only affects the Newton foot of a TPMS along that path, not its
+  bound. (5) The outer radius from the body-box corner is conservative: for a ball it is √3 ×
+  the radius, which raises the stretch ratio (a spherical map may need fewer cells around or a
+  larger inner radius than the body alone would). (6) Body-conformal maps (volumetric
+  parameterisation of an arbitrary body) remain a later note, as planned.
+
 ## Interface changes
-None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code. IMP-13 (2026-12-02) changed `amg-features::io::export` (recorded in S12) and the `amg-ui` framework (module line, one pictogram; recorded in S11). IMP-16 (2026-12-02) changed no other lane's code (additive `amg-implicit` API only; `ImplicitError` gains a `FieldExpr` variant, which `amg_features::implicit`'s `From<ImplicitFeatureError>` maps to `FeatureError::Kernel` until IMP-08 / IMP-15 map it to an input error). IMP-08 (2026-12-02) maps it to `FeatureError::InvalidValue { field: "expression" }` and changed the `amg-ui` framework additively: five `FEATURE_SET` entries in `crates/amg-ui/src/icons.rs` (`IMPLICIT_COMBINE`, `IMPLICIT_FROM_BODY`, `IMPLICIT_OFFSET`, `IMPLICIT_SHELL`, `IMPLICIT_TO_MESH`) with their SVGs in `assets/icons/cmd/` (recorded in S11); no other lane's code changed. IMP-15 (2026-12-02) changed the `amg-ui` framework additively: one `FEATURE_SET` entry (`IMPLICIT_LATTICE`, `assets/icons/cmd/implicit-lattice.svg`) and `widgets::ChoiceField` button rows of more than `MAX_ROW_BUTTONS` (4) options wrapping into balanced rows (recorded in S11); no other lane's code changed (faces of imported STEP bodies cannot be referenced because `io.import_brep` emits no naming: proposed to S12 in QUESTIONS, not changed). IMP-17 (2026-12-02) changed no other lane's code: additive `amg-mesh` decimation API (lane C; recorded in S07 Interface changes), additive `MeshReport` fields, and the removal of `amg_features::implicit::{has_lattice, MeshPurpose::opts_for}` (lane C, IMP-15 helpers). IMP-10 (2026-12-05) changed the `amg-ui` framework additively: one `FEATURE_SET` entry (`IMPLICIT_CONNECT`, `assets/icons/cmd/implicit-connect.svg`; recorded in S11); no other lane's code changed.
+None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-12-01) and IMP-04 (2026-12-01) changed no other lane's code. IMP-13 (2026-12-02) changed `amg-features::io::export` (recorded in S12) and the `amg-ui` framework (module line, one pictogram; recorded in S11). IMP-16 (2026-12-02) changed no other lane's code (additive `amg-implicit` API only; `ImplicitError` gains a `FieldExpr` variant, which `amg_features::implicit`'s `From<ImplicitFeatureError>` maps to `FeatureError::Kernel` until IMP-08 / IMP-15 map it to an input error). IMP-08 (2026-12-02) maps it to `FeatureError::InvalidValue { field: "expression" }` and changed the `amg-ui` framework additively: five `FEATURE_SET` entries in `crates/amg-ui/src/icons.rs` (`IMPLICIT_COMBINE`, `IMPLICIT_FROM_BODY`, `IMPLICIT_OFFSET`, `IMPLICIT_SHELL`, `IMPLICIT_TO_MESH`) with their SVGs in `assets/icons/cmd/` (recorded in S11); no other lane's code changed. IMP-15 (2026-12-02) changed the `amg-ui` framework additively: one `FEATURE_SET` entry (`IMPLICIT_LATTICE`, `assets/icons/cmd/implicit-lattice.svg`) and `widgets::ChoiceField` button rows of more than `MAX_ROW_BUTTONS` (4) options wrapping into balanced rows (recorded in S11); no other lane's code changed (faces of imported STEP bodies cannot be referenced because `io.import_brep` emits no naming: proposed to S12 in QUESTIONS, not changed). IMP-17 (2026-12-02) changed no other lane's code: additive `amg-mesh` decimation API (lane C; recorded in S07 Interface changes), additive `MeshReport` fields, and the removal of `amg_features::implicit::{has_lattice, MeshPurpose::opts_for}` (lane C, IMP-15 helpers). IMP-10 (2026-12-05) changed the `amg-ui` framework additively: one `FEATURE_SET` entry (`IMPLICIT_CONNECT`, `assets/icons/cmd/implicit-connect.svg`; recorded in S11); no other lane's code changed. IMP-09 (2026-12-06) changed no other lane's code: additive `amg-implicit` lattice API and `amg-features::implicit` / `amg-ui` test changes in lane C modules only; it calls the existing `pub(crate)` `amg_features::solid::pattern::path::resolve_path` (lane B) unchanged.
 ### 2026-12-01: IMP-11 (lane C; amg-doc, additive, recorded in S01 Interface changes)
 - `amg_doc::stub::SdfGraph` is `pub use amg_implicit::SdfGraph`; `StubBodyCodec` writes implicit
   bodies as `AMGI` (`SdfGraph::write_binary`) and reads them with `read_binary`; the legacy
@@ -2078,3 +2229,14 @@ None yet (the spec has not reached `Ready`). IMP-01 (2026-12-01), IMP-02 (2026-1
 - Requested, not changed (lane D): a mesh-triangle pick under the `MESH_FACE_GROUP` filter
   should become the face group's `TopoRef` (`BodyNaming::groups`) instead of the provisional
   `ui.mesh.triangle` reference (IMP-10 leftover 2).
+
+### 2026-12-06: IMP-09 (lane C; no other lane's code changed)
+- Additive `amg-implicit` API (lane C): `lattice::conformal` (see "IMP-09 as built"),
+  `LatticeNode.map` (the node is `#[non_exhaustive]`, so the new field is not breaking for
+  other crates), tape ops `MapTpms` / `MapEmpty`, `AMGI` lattice kind tag 3 (no version
+  change). `amg-features::implicit` (lane C): `LatticeFeature.conformal` (serde default; existing
+  JSON round-trips byte-identically), `ConformalParam`, `ConformalValues`, `conformal_values`,
+  `conformal_radii`, `MAX_CELLS_AROUND`; dialog fields in `lattice_dialog.rs`.
+- Uses, unchanged: `amg_features::solid::pattern::path::resolve_path` (lane B, `pub(crate)`) to
+  chain the path curves; no `amg-ui` framework change (the Mapping fields use the existing UI-05
+  `Choice`, `Expr`, `Selection` kinds with `visible_if`).
