@@ -261,20 +261,29 @@ pub mod eval {
 
 // ----- evaluated body payload (FRM-16) -----
 /// `BodyGeom::Form(Arc<SubdMesh>)`. Immutable, `Send + Sync`; caches are pure functions of
-/// the cage, built on first use.
-#[derive(Clone, Debug)]
-pub struct SubdMesh { /* cage: Arc<SubdCage>, stencils: [OnceLock<Arc<StencilTable>>; 7], patches: OnceLock<Arc<PatchTable>> */ }
+/// the cage, built on first use. `Clone` shares built caches; `Debug` is a summary.
+#[derive(Clone)]
+pub struct SubdMesh { /* cage: Arc<SubdCage>, stencils: [OnceLock<Arc<StencilTable>>; 7], patches: OnceLock<Arc<PatchTable>>, hash: OnceLock<[u8; 32]> */ }
 impl SubdMesh {
     pub fn new(cage: Arc<SubdCage>) -> SubdMesh;
+    /// The data-less body (cage without elements) that old `stub:form` entries load as.
+    pub fn empty() -> SubdMesh;                                                 // FRM-16
+    pub fn is_empty(&self) -> bool;                                             // FRM-16
     pub fn cage(&self) -> &Arc<SubdCage>;
-    pub fn stencils(&self, level: u8) -> &Arc<eval::StencilTable>;
-    pub fn patches(&self) -> &Arc<eval::PatchTable>;
-    /// Triangle mesh of the limit surface at `level` (2 triangles per quad, one face group per
-    /// root cage face, groups numbered by `FaceId`). Closed + manifold when the cage is closed.
+    pub fn stencils(&self, level: u8) -> &Arc<eval::StencilTable>;             // level clamped to 6
+    pub fn patches(&self) -> &Arc<eval::PatchTable>;                           // isolation 6
+    /// Triangle mesh of the limit surface at `level` (2 triangles per quad, split along the
+    /// shorter diagonal, one face group per root cage face, groups numbered by `FaceId`, limit
+    /// normals as vertex normals). Closed + manifold when the cage is closed.
     pub fn to_mesh(&self, level: u8) -> IndexedMesh;
-    /// Smallest level whose chordal error is ≤ `chord_tol` (mm), capped at 6.
+    /// Smallest level whose chordal error is ≤ `chord_tol` (mm), capped at 6. Chordal error:
+    /// `|n · (S − T)|` at 7 samples per quad against exact `PatchTable::eval` (FRM-16 log).
     pub fn to_mesh_tol(&self, chord_tol: f64, ctx: &JobCtx) -> Result<IndexedMesh, Cancelled>;
-    pub fn content_hash(&self) -> [u8; 32];
+    pub fn to_mesh_tol_level(&self, chord_tol: f64, ctx: &JobCtx)
+        -> Result<(IndexedMesh, u8), Cancelled>;                                // FRM-16
+    /// The chordal error estimate of `to_mesh(level)`, every quad measured.
+    pub fn chord_error(&self, level: u8) -> f64;                                // FRM-16
+    pub fn content_hash(&self) -> [u8; 32];                                     // memoised
 }
 
 // ----- primitives (FRM-02) -----
@@ -436,9 +445,13 @@ amg_doc::register_feature!(FormFeature, "form.create", version = 1);
 
 #[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ConvertTarget {
-    Brep(amg_subd::convert::BrepOpts),        // FRM-06 (packed: FRM-11)
+    Brep(amg_subd::convert::BrepOpts),        // FRM-06 (packed: FRM-11); fails until FRM-06
     Mesh { chord_tol: f64 /* mm, default 0.01 */ }, // FRM-16
 }
+impl Default for ConvertTarget { fn default() -> Self; }   // Mesh { chord_tol: DEFAULT_CHORD_TOL } (FRM-16)
+pub const DEFAULT_CHORD_TOL: f64 = 0.01;                   // FRM-16
+impl FormFeature { pub fn new(cage: impl Into<Arc<amg_subd::SubdCage>>) -> FormFeature; }   // FRM-16
+impl FormConvertFeature { pub fn mesh(body: amg_doc::BodyId, chord_tol: f64) -> FormConvertFeature; } // FRM-16
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FormConvertFeature {
@@ -452,12 +465,16 @@ amg_doc::register_feature!(FormConvertFeature, "form.convert", version = 1);
 /// Cached by (cage hash, chord_tol); a second call returns the same `Arc`.
 pub fn mesh_for_export(m: &amg_subd::SubdMesh, chord_tol: f64, ctx: &amg_jobs::JobCtx)
     -> Result<Arc<amg_mesh::IndexedMesh>, amg_core::Cancelled>;
+pub const FORM_MESH_CACHE_BUDGET: usize = 512 << 20;   // process-wide LRU byte budget (FRM-16)
 
 #[derive(Debug, thiserror::Error)]
 pub enum FormFeatureError {
     #[error("body is not a Form body")] NotAForm,
     #[error(transparent)] Subd(#[from] amg_subd::SubdError),
-}
+}   // #[non_exhaustive]; From<FormFeatureError> for FeatureError (NotAForm → InvalidValue "body")
+/// The Form body `body` before the feature; another body kind is `NotAForm`.
+pub fn input_form(ctx: &amg_doc::RecomputeCtx<'_>, body: amg_doc::BodyId)
+    -> Result<Arc<amg_subd::SubdMesh>, amg_doc::FeatureError>;
 pub fn link() {}
 ```
 
@@ -501,7 +518,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 |---|---|---|---|---|---|
 | FRM-01 | Control cage + uniform refinement: `SubdCage` (n-gon half-edge, stable ids, sharpness/freeze tags, validation, `AMGS` encoding, blake3 hash, `CageBuilder`), `SubdOptions`, Catmull–Clark refinement with OpenSubdiv rules (smooth/crease/corner/dart, semi-sharp Uniform and Chaikin, both boundary modes, both triangle rules), limit masks, `refine`, `limit_of_vertices`; `osd-oracle` fixture tool + committed fixtures | MESH-01 | P2 | Done | 1. On the fixture set (note §2: every rule, sharpness 0.5/1.5/2.5, Chaikin on/off, both boundary modes, both triangle rules, valence 3/5/6/8, pentagons), refined points at levels 1–3 and limit points match the committed OpenSubdiv fixtures within 1e-12 × bbox diagonal. 2. `AMGS` round trip is bit-exact and the hash is equal across runs and 1/4/16 threads; a corrupted byte fails decode with `Encoding`. 3. `from_polygons` rejects non-manifold and inconsistently oriented input with the offending element (proptest, 512 cases). 4. Ids are never reused across 1 000 random edits (proptest). 5. `refine` of C2 at level 3 < 20 ms. |
 | FRM-15 | Exact evaluation and stencils: `PatchTable` (feature-adaptive, bicubic B-spline regular patches incl. boundary/crease phantom rules, Gregory end caps, `eval` with 2nd derivatives, `closest_point`, `ray_cast`), `StencilTable` (`apply`, `apply_partial`) | FRM-01 | P2 | Done | 1. *(Amended by the coordinator 2026-12-06, pending the owner, QUESTIONS #113.)* `PatchTable::eval` at the refined vertex parameters equals `refine` limit points within 1e-9 × diagonal (levels 1–4, fixture set), excluding vertices whose OpenSubdiv limit mask is inexact (next to a still-decaying semi-sharp edge, darts), whose count is recorded; on regular faces it equals the analytic bicubic B-spline within 1e-12. *(Original: `PatchTable::eval` at the refined vertex parameters equals `refine` limit points within 1e-9 × diagonal (levels 1–4, fixture set); on regular faces it equals the analytic bicubic B-spline within 1e-12.)* 2. Near extraordinary vertices (valence 3, 5, 8), eval differs from Stam's exact evaluation (test-only implementation) by ≤ 1e-6 × diagonal at isolation level 6. 3. `closest_point` of 10 k random points within 5 mm of C2 agrees with dense-sampling brute force within 1e-6 mm. 4. `StencilTable::apply` equals `refine` within 1e-12 × diagonal; `apply_partial` after moving 10 vertices equals a full `apply`. 5. `apply` on C2 at level 3 < 2 ms (8 cores); stencil build < 100 ms. |
-| FRM-16 | Form bodies in the timeline: swap `amg-doc` `SubdMesh` stub, body codec arm (`AMGS`), `SubdMesh` caches, `to_mesh`/`to_mesh_tol`, `amg-features::form` base (`input_form`, errors), `FormFeature` (`form.create`), `FormConvertFeature` with `ConvertTarget::Mesh`, `mesh_for_export` cache | FRM-15, DOC-05, MESH-16 | P2 | Todo | 1. A `form.create` with C1 is undoable (undo/redo restores the exact cage hash), round-trips through `design.json` bit-exactly and survives `.amg` save/load with an equal cage hash. 2. Ten successive cage edits give ten undo steps, each restoring the previous hash. 3. `form.convert` (Mesh, chord 0.01 mm) on closed C1 gives a closed, oriented, manifold mesh (MESH-02 report clean) whose max distance to the limit surface (FRM-15 `closest_point` on 10 k samples) is ≤ 0.01 mm. 4. A second `mesh_for_export` call with the same inputs returns the same `Arc` in < 1 ms. 5. `cargo nextest run -p amg-doc` still passes. |
+| FRM-16 | Form bodies in the timeline: swap `amg-doc` `SubdMesh` stub, body codec arm (`AMGS`), `SubdMesh` caches, `to_mesh`/`to_mesh_tol`, `amg-features::form` base (`input_form`, errors), `FormFeature` (`form.create`), `FormConvertFeature` with `ConvertTarget::Mesh`, `mesh_for_export` cache | FRM-15, DOC-05, MESH-16 | P2 | Review | 1. A `form.create` with C1 is undoable (undo/redo restores the exact cage hash), round-trips through `design.json` bit-exactly and survives `.amg` save/load with an equal cage hash. 2. Ten successive cage edits give ten undo steps, each restoring the previous hash. 3. `form.convert` (Mesh, chord 0.01 mm) on closed C1 gives a closed, oriented, manifold mesh (MESH-02 report clean) whose max distance to the limit surface (FRM-15 `closest_point` on 10 k samples) is ≤ 0.01 mm. 4. A second `mesh_for_export` call with the same inputs returns the same `Arc` in < 1 ms. 5. `cargo nextest run -p amg-doc` still passes. |
 | FRM-17 | Form environment shell in `amg-ui::form`: Create Form (creates the node, enters `form.edit`), FORM contextual tab and groups, Finish Form (commit, exit, add/update `form.convert` per `FinishOutput`), re-enter via timeline edit (`EditAction::StartTool`), display modes box/control frame/smooth, control-frame overlays, `FormTessellator` | FRM-16, UI-02, UI-05, UI-20, RND-07 | P2 | Todo | 1. Kittest: Create Form shows the FORM tab and hides it after Finish; Esc cancels and leaves no node. 2. Finish with `FinishOutput::Brep` adds exactly one `form.convert` after the form node; re-entering and finishing again does not add a second. 3. Ctrl+1/2/3 switch display modes (snapshot test on WARP for each). 4. A C2 body displays at Normal quality without a UI frame > 16 ms (tessellation on a job, latest-wins). 5. Display sub-ids map back to the right root `FaceId` (PickMap round trip for every face of C1). |
 | FRM-02 | Form primitives: box, plane, cylinder, sphere, torus, quadball, face, pipe with Fusion's parameters and primitive symmetry; their dialogs (generic UI-05 dialogs in the FORM tab, live preview) | FRM-17 | P2 | Todo | 1. Each primitive builds a valid cage for face counts 1..=16 per direction (closed for box, cylinder with caps, sphere, torus, quadball). 2. Golden tests per primitive (volume and area of the level-4 limit mesh, bbox, vertex/face counts), e.g. sphere r = 10 mm: limit-surface radius within 1.5 % at 8×4 faces. 3. Mirror symmetry of a box primitive yields a symmetry map covering every vertex. 4. Kittest: each dialog creates its primitive with preview, OK and Cancel. |
 | FRM-03 | Edit Form tool: tool-internal picking of vertices/edges/faces (filter), selection modes (loop, ring, face loop, grow/shrink, range; Fusion shortcuts), UI-06 triad (translate, planar, rotate, scale; world/view/local frame), soft modification (`SoftFalloff`), Freeze/Unfreeze, Alt-drag hook (FRM-04 `extrude`), live preview through stencils, one `EditFeature` per drag | FRM-15, FRM-17, UI-06 | P2 | Todo | 1. Kittest: pick each element type on C1 by a scripted click; loop/ring/grow/shrink select the expected id sets on a 6×6 box (table test, 12 cases). 2. Dragging a face by a scripted world delta moves its vertices by exactly that delta (1e-9 mm); frozen vertices never move. 3. Distance falloff: displacement is 1 at the selection and 0 at ≥ radius (property test). 4. Drag preview on C2 (2 000 faces, Normal quality): p95 UI-thread frame time ≤ 16 ms over a 200-frame scripted drag; on C3 updates run on a job and the UI never blocks > 16 ms. 5. One drag = one undo step. |
@@ -517,6 +534,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 | FRM-08 | Quad remesh (mesh → SubD cage) for organic mesh → B-rep: approach per note §9 (decided when this WP is refined), fit with the §8 solve, `form.from_mesh` feature | FRM-06, FRM-07, MESH-06 | P3 | Todo | On 10 corpus organic meshes (scans, sculpts): ≥ 95 % quads, valid closed cage for closed input, Hausdorff from the limit surface to the input ≤ 0.5 % of the bbox diagonal, target face count within ±20 %, < 30 s for a 200 k-triangle input; the result converts through FRM-06 to a valid solid. |
 | FRM-10 | Foreign SubD / T-spline import (ADR-009 note): OBJ quad cage as SubD (`o`/`g` per body, crease tags where present; needs a polygon-preserving IO-05 read option, requested from S12 when this WP is refined) (owner decision QUESTIONS #102, changed 2026-11-10: OBJ only; `.tsm` is out of scope until sample files exist, note §11), with T-junctions resolved by local refinement into quads, with a warning | FRM-16, IO-05 | P3 | Todo | 1. An OBJ control net exported from a SubD modeler imports as a Form body whose level-3 limit mesh matches a reference export within 0.1 % of the diagonal. 2. A cage with T-junctions imports as a valid manifold cage with the warning. 3. Import is one undoable command. |
 | FRM-14 | Form performance and fuzz hardening: criterion benches C1–C3 for refine, stencils, patch table, conversion; cargo-fuzz target for `AMGS` decode; random op-sequence fuzz over FRM-04/FRM-18 | FRM-06, FRM-18 | P2 | Todo | 1. Benches for every budget under Performance targets run in CI (report only) and meet the targets locally. 2. `AMGS` decode fuzz runs 10 min with no panic. 3. 10 000 random op sequences never yield an invalid cage or a panic. |
+| FRM-19 | Fast export tessellation: `to_mesh_tol` C2 at 0.01 mm needs level 5 (4.1 M triangles, FRM-16 log 2026-12-06) and takes 520 ms against the < 300 ms budget. Either parallelise `Level::subdivide` and the limit/normal pass (FRM-01 log: serial topology split) and build the `IndexedMesh` without the intermediate `LimitMesh`, or tessellate per root face at its own level with crack-free transitions (edge levels = max of the two faces), so smooth regions stay coarse | FRM-16 | P2 | Todo | 1. `to_mesh_tol(0.01 mm)` C2 < 300 ms (`cargo bench -p amg-subd --bench to_mesh`, 8 threads). 2. The FRM-16 tests still pass: closed, oriented, manifold output, max sampled distance to the limit surface ≤ the tolerance. 3. If adaptive: no T-junctions (MESH-02 report clean on C1, C2). |
 
 ## Testing
 - **Oracle:** OpenSubdiv fixtures (FRM-01, FRM-05), generated by the `osd-oracle` tool and
@@ -750,6 +768,90 @@ Reference cages (built in `amg-subd` tests): **C1** 6×6×6 box form with 8 crea
   - If FRM-14's benches show end-cap `eval` is hot (for example dense sampling for
     `to_mesh_tol`), memoise the on-demand refinement per end cap.
 
+### 2026-12-06 - FRM-16 implemented (lane C, branch `engels-hub/frm-16`)
+- **Landed in `amg-subd`:** `SubdMesh` (`mesh.rs`): shared cage plus `OnceLock` caches
+  (stencil table per level 0–6, patch table at isolation 6, memoised content hash), `empty()` /
+  `is_empty()` for the old placeholder, manual `Debug`; `to_mesh(level)` (refine → two
+  triangles per quad along the shorter diagonal, one face group per root face with group id =
+  `FaceId`, limit normals as vertex normals); `to_mesh_tol` / `to_mesh_tol_level` /
+  `chord_error`. `eval::Refiner` (crate-private) refines one level at a time and carries the
+  parameter frame of every quad (the FRM-15 test helper's quadtree frames), so `to_mesh_tol`
+  never restarts from level 0. `serde_b64` (standard padded base64 of the `AMGS` bytes; new
+  dependency `base64 = "=0.22.1"`, already in `Cargo.lock`, MIT OR Apache-2.0,
+  `THIRD_PARTY.md` row added). `convert::{BrepOpts, ExtraordinaryMode}` (types only, so
+  `ConvertTarget::Brep` has its final serde shape; conversion is FRM-06).
+- **Chordal error** (`to_mesh_tol`): per refined quad, exact `PatchTable::eval` at 7 parameters
+  (centre on the split diagonal, 4 edge midpoints, 2 triangle centroids) against the same
+  linear combination `T` of the quad corners, measured as `|n · (S − T)|`. A first version
+  used the full distance from `S` to the quad's triangles. On C2 that measured 0.077 mm at
+  level 3 where the true distance (`closest_point` from `T`) is 0.012 mm: next to the
+  2.5-sharp crease at a valence-5 vertex, the tangential drift between a parameter and its
+  linear image is ~20× the real gap. The normal component matches `closest_point` within 3 %
+  at the worst samples (level 4: 0.02935 vs 0.02851 mm). Each level re-measures only the root
+  faces that failed the previous one, since refinement shrinks the deviation; `chord_error`
+  measures every face, and the tests check the chosen level against it.
+- **`amg-doc` (S01, additive, logged there):** `stub::SubdMesh` is `pub use amg_subd::SubdMesh`;
+  the body codec writes Form bodies as `AMGS` (`SubdCage::write_binary`) and reads them back
+  validated with the same hash. `stub:form` still decodes, to `SubdMesh::empty()`, which encodes
+  back as `stub:form`, so old files load and re-save byte-identical. One test file of lane F
+  (`amg-features/tests/sim_generative.rs`) changed `SubdMesh::default()` to `SubdMesh::empty()`.
+- **Landed in `amg-features::form`:** `FormFeature` (`form.create`, v1; `replaces` edits an
+  existing Form body in place), `FormConvertFeature` (`form.convert`, v1) with
+  `ConvertTarget::Mesh` through `mesh_for_export` inside the recompute job (progress and
+  cancellation from the job; a cancel gives `FeatureError::Cancelled`). `ConvertTarget::Brep`
+  fails with an "S09 FRM-06" message until FRM-06. `OutputMode::{Replace, NewBody}`, `input_form`,
+  `FormFeatureError`, and `mesh_for_export` with a process-wide LRU cache keyed by (cage hash,
+  `chord_tol` bits), 512 MiB budget; a cancelled run stores nothing. `lib.rs` gains `pub mod form`.
+- **Done-when evidence** (debug-profile tests, `cargo nextest`):
+  1. `form::tests::form_create_undo_redo_design_json_and_amg_round_trip`: undo/redo of the
+     creation and of an edit restore the exact cage hash; the feature JSON re-serialises
+     identically, and `design.json` holds `serde_b64::encode(cage)`. Save → load → save gives a
+     byte-identical `design.json` and archive, and the loaded document evaluates to the same
+     cage hash.
+  2. `form::tests::ten_cage_edits_are_ten_undo_steps`: 11 distinct hashes, each of the ten
+     undos restores the previous one, the 11th removes the form, and redo replays all 11.
+  3. `form::tests::form_convert_to_mesh_is_watertight_and_within_chord_tolerance`: C1 at
+     0.01 mm → level 5, 442 368 triangles. The MESH-02 report is clean (closed, oriented,
+     manifold, one shell, no degenerate, duplicate or unreferenced elements, positive volume).
+     Max distance to the limit surface over 10 000 random points (`closest_point`):
+     **2.23e-3 mm** (estimate 6.43e-3 mm).
+  4. `form::tests::timing_mesh_for_export_second_call_is_the_same_arc`: same `Arc`,
+     **300 ns** for the second call; a fresh `SubdMesh` of an equal cage hits in 51 µs (hash
+     computed once).
+  5. `cargo nextest run -p amg-doc` passes, including the new `tests/form_body.rs` (codec `AMGS`
+     round trip, `stub:form` legacy, baked Form body save/load, old-placeholder document re-save
+     byte-identical).
+  Also: `a_form_edit_recomputes_only_the_form_and_its_dependents` (performance-table row:
+  after an edit of one form only it and its `form.convert` recompute; the other form chain is
+  cached). In `amg-subd/tests/form_mesh.rs`, C1 at 0.1 mm → level 3 (sampled 3.4e-2 mm) and
+  C2 at 0.05 mm → level 4 (sampled 7.6e-3 mm; estimate 2.9e-2 mm at the crease, which
+  10 k samples on 1 M triangles do not hit). The chosen level is the smallest whose full
+  estimate fits.
+- **Measured** (`cargo bench -p amg-subd --bench to_mesh`, release, `RAYON_NUM_THREADS=8`,
+  shared 16-thread dev machine): C2 `to_mesh_tol(0.01)` **520 ms cold / 499 ms warm** (level
+  5, 4 096 000 triangles; **misses the < 300 ms target**), C2 at 0.05 mm 120 ms (level 4), C1 at
+  0.01 mm 51 ms (level 5), C2 `to_mesh(3)` 16.4 ms. Profile of the C2 0.01 run: level-5
+  topology split + interpolation 203 ms, level-5 limit positions and normals 167 ms,
+  `IndexedMesh` build 64 ms, all coarser levels together ~120 ms, chordal checks ~35 ms. The
+  target assumed C2 fits at level 3 or 4. The 2.5-sharp limb crease needs level 5 for
+  0.01 mm (level-4 deviation 0.029 mm, confirmed by `closest_point`), and level 5 alone costs
+  ~430 ms with the FRM-01 refinement. Follow-up **FRM-19** (new row): parallel refinement or
+  crack-free per-face adaptive levels.
+- **Busy feedback:** `form.convert` runs inside the recompute job (`Document::recompute*` on
+  `amg-jobs`). `to_mesh_tol` reports progress per level ("Refining the form to level n") and
+  checks cancellation in every 2 048-quad chunk. No UI in this WP: FRM-17 shows the job.
+- **Deviations / clarifications:**
+  - `SubdMesh` has no derived `Debug` (it would print whole tables), but a summary `Debug`.
+  - `chord_tol` that is not finite and positive gives level 6 in `to_mesh_tol`; the feature
+    refuses it in `validate`.
+  - `FormConvertFeature` uses `amg_features::mesh::OutputMode` as specified. `Replace` turns the
+    Form body into a mesh body with the same `BodyId`.
+  - `amg-app` does not call `amg_features::form::link()` yet (lane D's `main.rs`); FRM-17
+    references the module, which links the registrations.
+- **Leftovers:** FRM-19 (budget above). S12's `amg-features::io::export` still refuses
+  `BodyGeom::Form` (`UnsupportedBody`). Wiring S12 export and S16 build items to
+  `mesh_for_export` belongs to their WPs under the cross-spec contract, so it is not done here.
+
 ## Interface changes
 - 2026-12-05 (FRM-01, additive, `amg-subd` only): `SubdCage::{id_counters, contains_vertex,
   contains_edge, contains_face, face_edges, find_edge, vertex_faces}` and the half-edge
@@ -763,3 +865,13 @@ Reference cages (built in `amg-subd` tests): **C1** 6×6×6 box form with 8 crea
   Interfaces block, plus `ClosestPoint::sub` (new field), `SurfaceEval::normal`,
   `PatchTable::{isolation_level, patch_count, end_cap_count}`, `StencilTable::{level, len,
   is_empty, counts}`. No new dependencies; no other crate changed.
+- 2026-12-06 (FRM-16, additive): `amg-subd`: `SubdMesh` (`new`, `empty`, `is_empty`, `cage`,
+  `stencils`, `patches`, `to_mesh`, `to_mesh_tol`, `to_mesh_tol_level`, `chord_error`,
+  `content_hash`), `serde_b64::{serialize, deserialize, encode, decode}`,
+  `convert::{BrepOpts, ExtraordinaryMode}`; new dependency `base64 = "=0.22.1"` (`THIRD_PARTY.md`).
+  `amg-features::form`: `FormFeature` (+ `new`), `FormConvertFeature` (+ `mesh`),
+  `ConvertTarget` (+ `Default`), `DEFAULT_CHORD_TOL`, `mesh_for_export`,
+  `FORM_MESH_CACHE_BUDGET`, `input_form`, `FormFeatureError`, `link`; `amg-features/src/lib.rs`
+  gains `pub mod form`. `amg-doc` (S01, logged there): `stub::SubdMesh` re-export, `AMGS` codec
+  arm, `stub:form` → `SubdMesh::empty()`; the lane-F test `sim_generative.rs` uses
+  `SubdMesh::empty()` instead of `SubdMesh::default()`.

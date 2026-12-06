@@ -204,7 +204,9 @@ pub trait BodyCodec: Send + Sync + Debug {
 
 /// Codec for body geometry: meshes are stored with `amg_mesh::MeshBody::write_binary`
 /// (bit-exact, MESH-16), implicit bodies with `amg_implicit::SdfGraph::write_binary` (`AMGI`,
-/// same graph hash on read, IMP-11); placeholder solids and Form bodies still store a tag.
+/// same graph hash on read, IMP-11), Form bodies as their cage's `AMGS` bytes
+/// (`amg_subd::SubdCage::write_binary`, same cage hash on read, FRM-16); placeholder solids
+/// and the empty Form body still store a tag.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StubBodyCodec;
 
@@ -237,7 +239,16 @@ impl BodyCodec for StubBodyCodec {
                     .map_err(|e| BodyCodecError(format!("implicit encode: {e}")))?;
                 out
             }
-            BodyGeom::Form(_) => b"stub:form".to_vec(),
+            // Real geometry (FRM-16): the cage's versioned, checksummed `AMGS` encoding. The
+            // empty body (an old `stub:form` entry) keeps its tag.
+            BodyGeom::Form(m) if m.is_empty() => b"stub:form".to_vec(),
+            BodyGeom::Form(m) => {
+                let mut out = Vec::new();
+                m.cage()
+                    .write_binary(&mut out)
+                    .map_err(|e| BodyCodecError(format!("form encode: {e}")))?;
+                out
+            }
         })
     }
 
@@ -262,7 +273,13 @@ impl BodyCodec for StubBodyCodec {
             }
             // Legacy tag (before IMP-11): the empty implicit solid.
             b"stub:implicit" => Ok(BodyGeom::Implicit(Arc::new(SdfGraph::default()))),
-            b"stub:form" => Ok(BodyGeom::Form(Arc::new(SubdMesh::default()))),
+            _ if bytes.starts_with(b"AMGS") => {
+                let cage = amg_subd::SubdCage::read_binary(bytes)
+                    .map_err(|e| BodyCodecError(format!("form decode: {e}")))?;
+                Ok(BodyGeom::Form(Arc::new(SubdMesh::new(Arc::new(cage)))))
+            }
+            // Placeholder of documents written before FRM-16: the empty Form body.
+            b"stub:form" => Ok(BodyGeom::Form(Arc::new(SubdMesh::empty()))),
             _ => Err(BodyCodecError("unknown stub geometry tag".to_owned())),
         }
     }

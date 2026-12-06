@@ -12,6 +12,9 @@ amg-core.workspace = true
 amg-jobs.workspace = true
 amg-brep.workspace = true
 amg-mesh.workspace = true
+# `serde_b64`: the cage of `form.create` as base64 `AMGS` text in design.json (FRM-16). Same
+# version the workspace already locks (transitively); MIT OR Apache-2.0.
+base64 = "=0.22.1"
 # AMGS checksum and `content_hash` (FRM-01); already a workspace dependency.
 blake3.workspace = true
 # Parallel refinement loops (per-element, so results do not depend on the thread count).
@@ -50,6 +53,10 @@ harness = false
 
 [[bench]]
 name = "patch_table"
+harness = false
+
+[[bench]]
+name = "to_mesh"
 harness = false
 
 [lints]

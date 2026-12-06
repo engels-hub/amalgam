@@ -77,23 +77,14 @@ fn is_rigid(t: &Transform) -> bool {
 /// `BodyGeom::Mesh(Arc<IndexedMesh>)`).
 pub use amg_mesh::IndexedMesh;
 
-macro_rules! data_stub {
-    ($($(#[$m:meta])* $name:ident;)*) => {$(
-        $(#[$m])*
-        #[derive(Clone, Debug, Default, PartialEq, Eq)]
-        #[non_exhaustive]
-        pub struct $name {}
-    )*};
-}
-
 /// Implicit (SDF) graph (IMP-11: the real `amg-implicit` type; an implicit body is
 /// `BodyGeom::Implicit(Arc<SdfGraph>)`). `SdfGraph::default()` is the empty solid.
 pub use amg_implicit::SdfGraph;
 
-data_stub! {
-    /// Subdivision control mesh. TODO(FRM-01): replace with `pub use amg_subd::SubdMesh;`.
-    SubdMesh;
-}
+/// Evaluated Form body (FRM-16: the real `amg-subd` type; a Form body is
+/// `BodyGeom::Form(Arc<SubdMesh>)`). Immutable, `Send + Sync`, `Clone + Debug`, no `Default`
+/// or `Eq`; `SubdMesh::empty()` is the data-less body that old `stub:form` entries load as.
+pub use amg_subd::SubdMesh;
 
 /// Solved sketch carried in `FeatureOutput::sketch` and read via `RecomputeCtx::sketch` (SK-19;
 /// S03 Interfaces). Unlike the other stubs it carries data: `amg-doc` already depends on

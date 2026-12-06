@@ -941,7 +941,7 @@ impl Pre {
             FORM_BODY,
             Arc::new(EvalBody {
                 component,
-                geom: BodyGeom::Form(Arc::new(amg_doc::stub::SubdMesh::default())),
+                geom: BodyGeom::Form(Arc::new(amg_doc::stub::SubdMesh::empty())),
                 naming: None,
             }),
         );

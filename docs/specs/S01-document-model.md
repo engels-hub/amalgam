@@ -2377,3 +2377,19 @@ additions), implemented by lane G. Flagged for lane E review; all additive, exis
   No format, key or event change. Tested in `crates/amg-doc/tests/baked_feature.rs`
   (`edit_feature_baked_replaces_the_payload_in_one_undo_entry`: one entry, fresh blob, undo/redo,
   save/load, refusals change nothing).
+
+### 2026-12-06 - FRM-16 landed (lane C, additive; requested by the S09 refinement 2026-11-08)
+- `amg_doc::stub::SubdMesh` is now `pub use amg_subd::SubdMesh` (the data stub is gone, and with
+  it the `data_stub!` macro that only it used). As requested it has no `Default`, `PartialEq` or
+  `Eq`; `SubdMesh::empty()` is the data-less body (a cage without elements). The one caller of
+  `SubdMesh::default()`, `amg-features/tests/sim_generative.rs` (a Form body stand-in for a
+  precheck test), now calls `SubdMesh::empty()`: a one-line test change in lane F's file.
+- `StubBodyCodec` encodes Form bodies with `SubdCage::write_binary` (`AMGS`, versioned,
+  checksummed) and decodes `AMGS` bytes with `SubdCage::read_binary` (validated, same cage hash,
+  bit-exact re-encode). The old `stub:form` tag still decodes (to `SubdMesh::empty()`), and the
+  empty body encodes back as `stub:form`, so earlier files load and re-save byte-identical.
+  `design.json` is unchanged, so `FORMAT_VERSION` is unchanged. Tests:
+  `crates/amg-doc/tests/form_body.rs`.
+- No other change: Form bodies stay body-level for references (`naming::resolve` still returns
+  `Unsupported`), and `cache::estimate_bytes` does not count cages (small; derived meshes live
+  in the `amg-features::form` export cache).

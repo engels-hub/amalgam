@@ -139,6 +139,20 @@ impl SubdCage {
         b.finish(tol)
     }
 
+    /// A cage without elements: the payload of [`crate::SubdMesh::empty`] (placeholder Form
+    /// bodies of old documents). Never produced by validation, which refuses empty cages.
+    pub(crate) fn empty(opts: SubdOptions) -> SubdCage {
+        SubdCage {
+            opts,
+            verts: Vec::new(),
+            edges: Vec::new(),
+            faces: Vec::new(),
+            hes: Vec::new(),
+            symmetry: None,
+            counts: [0; 3],
+        }
+    }
+
     /// The subdivision options.
     pub fn options(&self) -> SubdOptions {
         self.opts

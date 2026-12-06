@@ -10,19 +10,27 @@
 //! - [`eval`]: uniform Catmull–Clark refinement with OpenSubdiv's smooth / dart / crease /
 //!   corner rules, semi-sharp creases and limit masks. OpenSubdiv itself is only a test oracle
 //!   (feature `osd-oracle`, fixtures under `testdata/subd/osd/`).
+//! - [`SubdMesh`]: the evaluated Form body (`BodyGeom::Form`): a shared cage with lazily built
+//!   stencil and patch caches, and triangle meshes of the limit surface (`to_mesh`,
+//!   `to_mesh_tol`).
+//! - [`serde_b64`]: a cage as base64 `AMGS` text (the `form.create` feature in `design.json`).
 
 #![warn(missing_docs)]
 
 mod cage;
+pub mod convert;
 mod encode;
 mod error;
 pub mod eval;
+mod mesh;
 mod options;
 pub(crate) mod rules;
+pub mod serde_b64;
 pub mod symmetry;
 
 pub use cage::{CageBuilder, EdgeId, FaceId, HalfEdgeId, SubdCage, VertId};
 pub use error::{SubdError, SubdResult};
+pub use mesh::SubdMesh;
 pub use options::{BoundaryInterp, CreaseMethod, SubdOptions, TriangleRule};
 
 /// Sharpness of an infinitely sharp edge or vertex (OpenSubdiv `SHARPNESS_INFINITE`).

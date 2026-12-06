@@ -19,6 +19,7 @@ use rayon::prelude::*;
 
 use crate::cage::{FaceId, SubdCage};
 pub(crate) use level::Level;
+pub(crate) use patch::Frame;
 pub use patch::{
     ClosestPoint, DEFAULT_ISOLATION_LEVEL, MAX_ISOLATION_LEVEL, PatchTable, SurfaceEval,
 };
@@ -70,25 +71,111 @@ fn refine_to(cage: &SubdCage, level: u8) -> (Level, Vec<Point3>) {
     (lv, pts)
 }
 
+/// The level [`refine`] actually produces for a requested `level`: clamped to
+/// [`MAX_LEVEL`], and at least 1 for a cage with non-quad faces.
+pub(crate) fn effective_level(cage: &SubdCage, level: u8) -> u8 {
+    let all_quads = cage.faces.iter().flatten().all(|f| f.verts.len() == 4);
+    if level == 0 && !all_quads {
+        1
+    } else {
+        level.min(MAX_LEVEL)
+    }
+}
+
 /// Uniform refinement to `level` (clamped to [`MAX_LEVEL`]) with every vertex on the limit
 /// surface and exact limit normals. Level 0 of a cage with non-quad faces is returned at
 /// level 1 (a quad mesh cannot hold n-gons).
 pub fn refine(cage: &SubdCage, level: u8) -> LimitMesh {
-    let all_quads = cage.faces.iter().flatten().all(|f| f.verts.len() == 4);
-    let level = if level == 0 && !all_quads {
-        1
-    } else {
-        level.min(MAX_LEVEL)
-    };
+    let level = effective_level(cage, level);
     let (lv, pts) = refine_to(cage, level);
-    let lim = lv.limit(&pts);
+    limit_mesh(&lv, &pts, level)
+}
+
+/// Parameter location of a refined quad: root face, sub-domain (n-gons) and the quad's frame
+/// in that domain (corner `c` of the quad is at `frame.uv` of the unit square's corner `c`).
+pub(crate) type QuadFrame = (FaceId, u8, Frame);
+
+/// Uniform refinement one level at a time, keeping the [`QuadFrame`] of every face
+/// (FRM-16: `SubdMesh::to_mesh_tol` measures each level and refines further only if needed).
+pub(crate) struct Refiner<'a> {
+    cage: &'a SubdCage,
+    lv: Level,
+    pts: Vec<Point3>,
+    frames: Vec<Option<QuadFrame>>,
+    level: u8,
+}
+
+impl<'a> Refiner<'a> {
+    /// Level 0: the cage itself.
+    pub fn new(cage: &'a SubdCage) -> Refiner<'a> {
+        let (lv, pts) = Level::from_cage(cage);
+        let frames = (0..lv.num_faces())
+            .map(|f| (lv.face(f).len() == 4).then(|| (FaceId(lv.face_root[f]), 0, Frame::ROOT)))
+            .collect();
+        Refiner {
+            cage,
+            lv,
+            pts,
+            frames,
+            level: 0,
+        }
+    }
+
+    /// The current level.
+    pub fn level(&self) -> u8 {
+        self.level
+    }
+
+    /// Refines once more.
+    pub fn step(&mut self) {
+        let child = self.lv.subdivide(&self.cage.opts);
+        self.pts = self.lv.interpolate(&child, &self.cage.opts, &self.pts);
+        let mut next = vec![None; child.num_faces()];
+        for (f, &at) in self.frames.iter().enumerate() {
+            for j in 0..self.lv.face(f).len() {
+                let c = self.lv.face_off[f] as usize + j;
+                next[c] = Some(match at {
+                    Some((face, sub, fr)) => (face, sub, fr.child(j)),
+                    None => (FaceId(self.lv.face_root[f]), j as u8, Frame::ROOT),
+                });
+            }
+        }
+        self.frames = next;
+        self.lv = child;
+        self.level += 1;
+    }
+
+    /// The limit mesh of the current level (all faces must be quads: level ≥ 1, or a quad
+    /// cage) and the frame of each quad.
+    pub fn limit_mesh(&self) -> (LimitMesh, Vec<QuadFrame>) {
+        let frames = self
+            .frames
+            .iter()
+            .map(|x| x.unwrap_or((FaceId(0), 0, Frame::ROOT)))
+            .collect();
+        (limit_mesh(&self.lv, &self.pts, self.level), frames)
+    }
+}
+
+/// [`refine`] plus the [`QuadFrame`] of every quad (FRM-16 chordal error estimate).
+pub(crate) fn refine_framed(cage: &SubdCage, level: u8) -> (LimitMesh, Vec<QuadFrame>) {
+    let level = effective_level(cage, level);
+    let mut r = Refiner::new(cage);
+    while r.level() < level {
+        r.step();
+    }
+    r.limit_mesh()
+}
+
+fn limit_mesh(lv: &Level, pts: &[Point3], level: u8) -> LimitMesh {
+    let lim = lv.limit(pts);
     let quads: Vec<[u32; 4]> = lv
         .face_verts
         .chunks_exact(4)
         .map(|q| [q[0], q[1], q[2], q[3]])
         .collect();
     let positions: Vec<Point3> = lim.iter().map(|l| l[0]).collect();
-    let normals = normals(&lv, &positions, &lim);
+    let normals = normals(lv, &positions, &lim);
     LimitMesh {
         positions,
         normals,

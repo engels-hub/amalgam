@@ -595,6 +595,7 @@ dependencies = [
  "amg-jobs",
  "amg-mesh",
  "amg-testkit",
+ "base64",
  "blake3",
  "criterion 0.8.2",
  "proptest",
