@@ -4336,7 +4336,8 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
 - Request (not changed, lane D to decide): document layers cannot read the preferences, so the
   Form page's `apply` keeps `finish_output` in a process-wide static. `CmdEnv::prefs` would
   remove it.
-- Finding (not changed, lane D): `busy_feedback::dw3_the_recomputing_node_shows_the_ring_and_the_viewport_a_busy_cursor`
+- Finding (test fixed after the merge, 2026-12-07: the ring is on one node at a time and only
+  moves forward): `busy_feedback::dw3_the_recomputing_node_shows_the_ring_and_the_viewport_a_busy_cursor`
   fails now and then (1 of 40 runs on its own; also seen in AM-15 and IMP-10). `computing_node`
   maps progress 0 to node 0, so a frame drawn before the first fast node finishes shows the ring on
   it, and the test allows the ring on the slow node only.

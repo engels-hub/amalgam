@@ -502,6 +502,7 @@ fn dw3_the_recomputing_node_shows_the_ring_and_the_viewport_a_busy_cursor() {
     let mut frames = Frames::default();
     let t0 = Instant::now();
     let (mut ring_frames, mut cursor_frames, mut status_frames) = (0, 0, 0);
+    let mut ring_at = 0;
     loop {
         h.hover_at(over_viewport);
         frames.step(&mut h);
@@ -512,10 +513,18 @@ fn dw3_the_recomputing_node_shows_the_ring_and_the_viewport_a_busy_cursor() {
         let tl = h.app().timeline();
         let ring_on = |f| tl.drawn_node(f).is_some_and(|n| n.computing);
         let (r_fast1, r_slow, r_fast2) = (ring_on(fast1), ring_on(slow), ring_on(fast2));
-        assert!(
-            !r_fast1 && !r_fast2,
-            "the ring is only on the node computing"
-        );
+        // A frame can catch a fast node while it computes: the ring is on one node at a time
+        // and only moves forward.
+        let on: Vec<usize> = [r_fast1, r_slow, r_fast2]
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &r)| r.then_some(i))
+            .collect();
+        assert!(on.len() <= 1, "the ring is only on the node computing");
+        if let Some(&i) = on.first() {
+            assert!(i >= ring_at, "the ring went back from {ring_at} to {i}");
+            ring_at = i;
+        }
         if r_slow {
             ring_frames += 1;
             assert!(running);
