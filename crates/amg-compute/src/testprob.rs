@@ -21,6 +21,7 @@
 use rayon::prelude::*;
 
 use crate::grid::{BRICK_EDGE, BrickCoord, BrickGrid, BrickLayout, Fill, GridValue, TILE_EDGE};
+use crate::iter::uniform01;
 use crate::sparse::SymCsr;
 
 /// Boundary condition of [`q1_elasticity`].
@@ -340,6 +341,193 @@ pub fn q1_elasticity(nodes: u32, support: Support, nu: f64) -> (SymCsr, SymCsr, 
     (k, mass, f)
 }
 
+/// An elasticity problem on an unstructured mesh: [`unstructured_elasticity`], [`tet4_bracket`].
+#[derive(Clone, Debug)]
+pub struct UnstructuredElasticity {
+    /// Stiffness (SPD), 3 DOFs per node, row `3·node + c`; fixed DOFs as decoupled rows.
+    pub k: SymCsr,
+    /// Lumped unit body load in `−z`, 0 at the fixed nodes.
+    pub f: Vec<f64>,
+    /// Position of every node, in the numbering of `k`.
+    pub coords: Vec<[f64; 3]>,
+}
+
+/// [`q1_elasticity`] (E = 1, the `x = 0` face clamped) made unstructured (CMP-11): every node of
+/// the `nodes³` grid is moved by up to `jitter·h` along each axis (uniform; nodes on a face of
+/// the cube stay in that face), the trilinear hexahedra are integrated in the moved shape (2×2×2
+/// Gauss points), and the nodes are numbered by a random permutation, applied to rows and
+/// columns alike. Deterministic for a seed; `jitter = 0` is `q1_elasticity` renumbered.
+///
+/// # Panics
+/// If `nodes < 2`, `nu` is not in `(-1, 0.5)`, or `jitter` is not in `[0, 0.3]` (larger moves
+/// can turn an element inside out).
+pub fn unstructured_elasticity(
+    nodes: u32,
+    nu: f64,
+    jitter: f64,
+    seed: u64,
+) -> UnstructuredElasticity {
+    let m = nodes as usize;
+    assert!(
+        m >= 2,
+        "unstructured_elasticity needs at least 2 nodes per axis"
+    );
+    assert!(nu > -1.0 && nu < 0.5, "Poisson ratio must be in (-1, 0.5)");
+    assert!((0.0..=0.3).contains(&jitter), "jitter must be in [0, 0.3]");
+    let nn = m.pow(3);
+    let h = 1.0 / (m - 1) as f64;
+    let (lambda, mu) = (nu / ((1.0 + nu) * (1.0 - 2.0 * nu)), 0.5 / (1.0 + nu));
+    let ijk = move |p: usize| [p % m, (p / m) % m, p / (m * m)];
+    let mut state = seed;
+    let pos: Vec<[f64; 3]> = (0..nn)
+        .map(|p| {
+            ijk(p).map(|i| {
+                let d = jitter * (2.0 * uniform01(&mut state) - 1.0);
+                let inner = i > 0 && i < m - 1;
+                (i as f64 + if inner { d } else { 0.0 }) * h
+            })
+        })
+        .collect();
+    // Fisher–Yates: `old[new]` and its inverse.
+    let mut old: Vec<u32> = (0..nn as u32).collect();
+    for i in (1..nn).rev() {
+        let j = (uniform01(&mut state) * (i + 1) as f64) as usize;
+        old.swap(i, j.min(i));
+    }
+    let mut new = vec![0u32; nn];
+    for (i, &o) in old.iter().enumerate() {
+        new[o as usize] = i as u32;
+    }
+    let points: Vec<[[f64; 3]; 8]> = gauss_points()
+        .map(|xi| std::array::from_fn(|a| shape(a, xi).1))
+        .collect();
+    let values: Vec<[f64; 8]> = gauss_points()
+        .map(|xi| std::array::from_fn(|a| shape(a, xi).0))
+        .collect();
+    // Couplings of grid node `p` with its 27 neighbours (3×3 blocks, offset index
+    // `dx + 3·dy + 9·dz` from −1) and its share of the volume.
+    let node_blocks = |p: usize| -> ([[f64; 9]; 27], f64) {
+        let mut out = [[0.0; 9]; 27];
+        let mut volume = 0.0;
+        let at = ijk(p);
+        for a in 0..8usize {
+            let la = [a & 1, (a >> 1) & 1, a >> 2];
+            if (0..3).any(|x| at[x] < la[x] || at[x] - la[x] + 1 >= m) {
+                continue;
+            }
+            let o = [0, 1, 2].map(|x| at[x] - la[x]);
+            let corner = |b: usize| {
+                pos[o[0] + (b & 1) + m * (o[1] + ((b >> 1) & 1) + m * (o[2] + (b >> 2)))]
+            };
+            let xs: [[f64; 3]; 8] = std::array::from_fn(corner);
+            for (dn, val) in points.iter().zip(&values) {
+                // J[r][c] = ∂x_c/∂ξ_r; its inverse maps reference to physical gradients.
+                let mut j = [[0.0; 3]; 3];
+                for (g, x) in dn.iter().zip(&xs) {
+                    for r in 0..3 {
+                        for c in 0..3 {
+                            j[r][c] += g[r] * x[c];
+                        }
+                    }
+                }
+                let cof = |r: usize, c: usize| {
+                    let (r1, r2, c1, c2) = ((r + 1) % 3, (r + 2) % 3, (c + 1) % 3, (c + 2) % 3);
+                    j[r1][c1] * j[r2][c2] - j[r1][c2] * j[r2][c1]
+                };
+                let det = j[0][0] * cof(0, 0) + j[0][1] * cof(0, 1) + j[0][2] * cof(0, 2);
+                assert!(det > 0.0, "inverted element at grid node {p}");
+                let grad: [[f64; 3]; 8] = std::array::from_fn(|b| {
+                    std::array::from_fn(|c| (0..3).map(|r| cof(r, c) * dn[b][r]).sum::<f64>() / det)
+                });
+                volume += val[a] * det;
+                let ga = grad[a];
+                for (b, gb) in grad.iter().enumerate() {
+                    let slot = (b & 1) + 1 - la[0]
+                        + 3 * (((b >> 1) & 1) + 1 - la[1])
+                        + 9 * ((b >> 2) + 1 - la[2]);
+                    let dot = ga[0] * gb[0] + ga[1] * gb[1] + ga[2] * gb[2];
+                    for c in 0..3 {
+                        for d in 0..3 {
+                            let mut v = lambda * ga[c] * gb[d] + mu * ga[d] * gb[c];
+                            if c == d {
+                                v += mu * dot;
+                            }
+                            out[slot][3 * c + d] += v * det;
+                        }
+                    }
+                }
+            }
+        }
+        (out, volume)
+    };
+    let fixed = move |p: usize| p.is_multiple_of(m);
+    // Rows of the new node `i`: the couplings with new numbers ≥ i, ascending.
+    let rows: Vec<(Vec<u32>, Vec<f64>, f64)> = old
+        .par_iter()
+        .enumerate()
+        .map(|(i, &p)| {
+            let p = p as usize;
+            let (blocks, volume) = node_blocks(p);
+            let at = ijk(p);
+            let mut nbrs: Vec<(u32, usize, bool)> = (0..27usize)
+                .filter_map(|s| {
+                    let d = [s % 3, (s / 3) % 3, s / 9];
+                    let q = [0, 1, 2].map(|x| at[x] + d[x]);
+                    if q.iter().any(|&v| v == 0 || v > m) {
+                        return None;
+                    }
+                    let q = q[0] - 1 + m * (q[1] - 1 + m * (q[2] - 1));
+                    (new[q] as usize >= i).then_some((new[q], s, fixed(q)))
+                })
+                .collect();
+            nbrs.sort_unstable();
+            let (mut cols, mut vals) = (Vec::new(), Vec::new());
+            for c in 0..3 {
+                for &(q, s, q_fixed) in &nbrs {
+                    for d in 0..3 {
+                        let diagonal = q as usize == i && c == d;
+                        if q as usize == i && d < c {
+                            continue;
+                        }
+                        cols.push(3 * q + d as u32);
+                        vals.push(if !diagonal && (q_fixed || fixed(p)) {
+                            0.0
+                        } else {
+                            blocks[s][3 * c + d]
+                        });
+                    }
+                }
+            }
+            (cols, vals, if fixed(p) { 0.0 } else { -volume })
+        })
+        .collect();
+    let total = rows.iter().map(|r| r.0.len()).sum();
+    let mut row_ptr = Vec::with_capacity(3 * nn + 1);
+    row_ptr.push(0usize);
+    let (mut cols, mut vals) = (Vec::with_capacity(total), Vec::with_capacity(total));
+    let mut f = vec![0.0; 3 * nn];
+    for (i, (c, v, load)) in rows.into_iter().enumerate() {
+        // Row lengths 3b, 3b − 1, 3b − 2 for b node couplings.
+        let b = (c.len() + 3) / 9;
+        for r in 0..3 {
+            row_ptr.push(row_ptr[row_ptr.len() - 1] + 3 * b - r);
+        }
+        cols.extend(c);
+        vals.extend(v);
+        f[3 * i + 2] = load;
+    }
+    #[allow(
+        clippy::expect_used,
+        reason = "the generated pattern is valid by construction"
+    )]
+    let k = SymCsr::from_raw(3 * nn, row_ptr, cols, vals).expect("valid pattern");
+    UnstructuredElasticity {
+        k,
+        f,
+        coords: old.iter().map(|&p| pos[p as usize]).collect(),
+    }
+}
+
 /// A SIMP-like 0/1 per-cell field on `cells³` cells: `1.0` (solid) or `1 / contrast` (void),
 /// about half solid, in blobs from three random plane waves. Deterministic for a seed.
 ///
@@ -563,6 +751,164 @@ pub fn tet10_bracket(cells_per_unit: u32) -> Bracket {
     Bracket { k, f, coords }
 }
 
+/// Linear elasticity (E = 1, TET4 elements) on the L-bracket of [`tet10_bracket`] (CMP-11): the
+/// thin-walled tetrahedral part [`unstructured_elasticity`]'s solid cube is not. Voxel cells
+/// (`cells_per_unit` per unit length; the walls are half a unit thick) split into 6 Kuhn
+/// tetrahedra each, every node moved by up to `jitter·h` along each axis and numbered by a random
+/// permutation. The free end of the base plate (`x = 4`) is clamped (decoupled rows), the load
+/// is the lumped unit body load in `−z`. Deterministic for a seed.
+///
+/// # Panics
+/// If `cells_per_unit < 2`, `nu` is not in `(-1, 0.5)` or `jitter` is not in `[0, 0.15]` (larger
+/// moves can turn a tetrahedron inside out).
+pub fn tet4_bracket(
+    cells_per_unit: u32,
+    nu: f64,
+    jitter: f64,
+    seed: u64,
+) -> UnstructuredElasticity {
+    assert!(
+        cells_per_unit >= 2,
+        "tet4_bracket needs at least 2 cells per unit"
+    );
+    assert!(nu > -1.0 && nu < 0.5, "Poisson ratio must be in (-1, 0.5)");
+    assert!(
+        (0.0..=0.15).contains(&jitter),
+        "jitter must be in [0, 0.15]"
+    );
+    let s = cells_per_unit as usize;
+    let h = 1.0 / s as f64;
+    let cells = [4 * s, 2 * s, 3 * s];
+    let dims = cells.map(|c| c + 1);
+    let lattice = |p: [usize; 3]| p[0] + dims[0] * (p[1] + dims[1] * p[2]);
+    let mut tets: Vec<[u32; 4]> = Vec::new();
+    for c in (0..cells.iter().product::<usize>())
+        .map(|i| {
+            [
+                i % cells[0],
+                (i / cells[0]) % cells[1],
+                i / (cells[0] * cells[1]),
+            ]
+        })
+        .filter(|c| bracket_contains(c.map(|v| (v as f64 + 0.5) * h)))
+    {
+        for order in &KUHN {
+            let mut v = c;
+            let mut tet = [lattice(v) as u32; 4];
+            for (t, &axis) in order.iter().enumerate() {
+                v[axis] += 1;
+                tet[t + 1] = lattice(v) as u32;
+            }
+            tets.push(tet);
+        }
+    }
+    // Used lattice nodes in a random order.
+    let mut used: Vec<u32> = tets.iter().flatten().copied().collect();
+    used.par_sort_unstable();
+    used.dedup();
+    let mut state = seed;
+    for i in (1..used.len()).rev() {
+        let j = (uniform01(&mut state) * (i + 1) as f64) as usize;
+        used.swap(i, j.min(i));
+    }
+    let mut number = vec![u32::MAX; dims.iter().product()];
+    let mut fixed = Vec::with_capacity(used.len());
+    let coords: Vec<[f64; 3]> = used
+        .iter()
+        .enumerate()
+        .map(|(i, &l)| {
+            number[l as usize] = i as u32;
+            let l = l as usize;
+            let p = [
+                l % dims[0],
+                (l / dims[0]) % dims[1],
+                l / (dims[0] * dims[1]),
+            ];
+            fixed.push(p[0] == cells[0]);
+            p.map(|v| (v as f64 + jitter * (2.0 * uniform01(&mut state) - 1.0)) * h)
+        })
+        .collect();
+    for v in tets.iter_mut().flatten() {
+        *v = number[*v as usize];
+    }
+    // Upper block pattern, then the element blocks added in element order.
+    let mut pairs: Vec<(u32, u32)> = tets
+        .par_iter()
+        .flat_map_iter(|t| {
+            let t = *t;
+            (0..16).filter_map(move |k| (t[k / 4] <= t[k % 4]).then_some((t[k / 4], t[k % 4])))
+        })
+        .collect();
+    pairs.par_sort_unstable();
+    pairs.dedup();
+    let nn = coords.len();
+    let start: Vec<usize> = (0..=nn)
+        .map(|p| pairs.partition_point(|&(q, _)| (q as usize) < p))
+        .collect();
+    let mut blocks = vec![[0.0f64; 9]; pairs.len()];
+    let mut f = vec![0.0; 3 * nn];
+    let (lambda, mu) = (nu / ((1.0 + nu) * (1.0 - 2.0 * nu)), 0.5 / (1.0 + nu));
+    for t in &tets {
+        let x = t.map(|v| coords[v as usize]);
+        let e = [1, 2, 3].map(|k| [0, 1, 2].map(|c| x[k][c] - x[0][c]));
+        let cross = |a: [f64; 3], b: [f64; 3]| {
+            [0, 1, 2].map(|c| a[(c + 1) % 3] * b[(c + 2) % 3] - a[(c + 2) % 3] * b[(c + 1) % 3])
+        };
+        let n = [cross(e[1], e[2]), cross(e[2], e[0]), cross(e[0], e[1])];
+        let det: f64 = (0..3).map(|c| e[0][c] * n[0][c]).sum();
+        assert!(det.abs() > 1e-3 * h.powi(3), "degenerate tetrahedron");
+        let mut grad = [[0.0; 3]; 4];
+        for k in 0..3 {
+            for c in 0..3 {
+                grad[k + 1][c] = n[k][c] / det;
+                grad[0][c] -= n[k][c] / det;
+            }
+        }
+        let volume = det.abs() / 6.0;
+        for (a, &p) in t.iter().enumerate() {
+            if !fixed[p as usize] {
+                f[3 * p as usize + 2] -= volume / 4.0;
+            }
+            for (b, &q) in t.iter().enumerate().filter(|&(_, &q)| p <= q) {
+                let row = &pairs[start[p as usize]..start[p as usize + 1]];
+                let at = start[p as usize] + row.partition_point(|&(_, c)| c < q);
+                let dot: f64 = (0..3).map(|c| grad[a][c] * grad[b][c]).sum();
+                for c in 0..3 {
+                    for d in 0..3 {
+                        let shear = if c == d { mu * dot } else { 0.0 };
+                        blocks[at][3 * c + d] += volume
+                            * (lambda * grad[a][c] * grad[b][d]
+                                + mu * grad[a][d] * grad[b][c]
+                                + shear);
+                    }
+                }
+            }
+        }
+    }
+    let mut row_ptr = Vec::with_capacity(3 * nn + 1);
+    row_ptr.push(0usize);
+    let (mut cols, mut vals) = (Vec::new(), Vec::new());
+    for p in 0..nn {
+        for c in 0..3 {
+            for at in start[p]..start[p + 1] {
+                let q = pairs[at].1 as usize;
+                for d in if q == p { c } else { 0 }..3 {
+                    let cut = (q != p || c != d) && (fixed[p] || fixed[q]);
+                    cols.push((3 * q + d) as u32);
+                    vals.push(if cut { 0.0 } else { blocks[at][3 * c + d] });
+                }
+            }
+            row_ptr.push(cols.len());
+        }
+    }
+    #[allow(
+        clippy::expect_used,
+        reason = "the generated pattern is valid by construction"
+    )]
+    let k = SymCsr::from_raw(3 * nn, row_ptr, cols, vals).expect("valid pattern");
+    UnstructuredElasticity { k, f, coords }
+}
+
 /// How a brick of [`sphere_bricks`] relates to the band.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BrickClass {
@@ -742,6 +1088,72 @@ mod tests {
         assert!(k.same_pattern(&m));
         let (free, _, _) = q1_elasticity(4, Support::Free, 0.3);
         assert!(k.same_pattern(&free));
+    }
+
+    /// Without jitter the problem is `q1_elasticity` renumbered; with it, the rigid-body modes
+    /// stay in the null space of the rows away from the support and the volume is 1.
+    #[test]
+    fn unstructured_elasticity_is_consistent() {
+        let m = 6u32;
+        let (k, _, f) = q1_elasticity(m, Support::Clamped, 0.3);
+        let u = unstructured_elasticity(m, 0.3, 0.0, 3);
+        assert_eq!((u.k.n(), u.k.nnz()), (k.n(), k.nnz()));
+        let grid = |c: [f64; 3]| {
+            let i = c.map(|v| (v * f64::from(m - 1)).round() as usize);
+            i[0] + m as usize * (i[1] + m as usize * i[2])
+        };
+        let old: Vec<usize> = u.coords.iter().map(|&c| grid(c)).collect();
+        assert!(old.iter().enumerate().any(|(i, &o)| i != o));
+        for i in 0..k.n() {
+            for j in i..k.n() {
+                let (a, b) = (3 * old[i / 3] + i % 3, 3 * old[j / 3] + j % 3);
+                assert!((u.k.get(i, j) - k.get(a, b)).abs() < 1e-14, "({i}, {j})");
+            }
+            assert!((u.f[i] - f[3 * old[i / 3] + i % 3]).abs() < 1e-15);
+        }
+        let u = unstructured_elasticity(m, 0.3, 0.25, 3);
+        let h = 1.0 / f64::from(m - 1);
+        // Rotation about z: (−y, x, 0).
+        let x: Vec<f64> = u.coords.iter().flat_map(|c| [-c[1], c[0], 0.0]).collect();
+        let mut y = vec![0.0; x.len()];
+        u.k.spmv(&x, &mut y);
+        let mut checked = 0;
+        for (r, v) in y.iter().enumerate() {
+            if u.coords[r / 3][0] > 1.5 * h {
+                assert!(v.abs() < 1e-13, "row {r}: {v}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 3 * 100);
+        let load: f64 = u.f.iter().sum();
+        assert!(load < -0.8 && load > -1.0, "{load}");
+    }
+
+    /// The clamped bracket: rigid-body modes are in the null space of every row that does not
+    /// touch the support, the load is the volume.
+    #[test]
+    fn tet4_bracket_is_elasticity() {
+        let b = tet4_bracket(4, 0.3, 0.1, 5);
+        for mode in [
+            (|_| [1.0, 0.0, 0.0]) as fn([f64; 3]) -> [f64; 3],
+            |c| [-c[1], c[0], 0.0],
+            |c| [0.0, -c[2], c[1]],
+        ] {
+            let x: Vec<f64> = b.coords.iter().flat_map(|&c| mode(c)).collect();
+            let mut y = vec![0.0; x.len()];
+            b.k.spmv(&x, &mut y);
+            for (r, v) in y
+                .iter()
+                .enumerate()
+                .filter(|(r, _)| b.coords[r / 3][0] < 3.4)
+            {
+                assert!(v.abs() < 1e-12, "row {r}: {v}");
+            }
+        }
+        let load: f64 = b.f.iter().sum();
+        // 4·2·0.5 + 0.5·2·2.5 minus two holes of π·0.45²·0.5 (voxelised, moved nodes).
+        assert!((load + 6.5 - 0.64).abs() < 0.5, "{load}");
+        assert!(b.k.diagonal().iter().all(|&d| d > 0.0));
     }
 
     #[test]

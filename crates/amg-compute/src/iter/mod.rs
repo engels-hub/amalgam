@@ -28,13 +28,14 @@ use amg_jobs::JobCtx;
 use crate::sparse::SymCsr;
 use crate::{ComputeError, ComputeResult};
 
+pub(crate) use cpu::dot as cpu_dot;
 pub use cpu::{CpuBlockJacobi3, CpuJacobi, IdentityPreconditioner};
 pub use refine::{RefineOpts, RefineStats, refine};
 
 #[cfg(feature = "gpu")]
 pub use gpu::{
-    BlockJacobi3, Chebyshev, ChebyshevOpts, GpuCsr, GpuOperator, GpuPreconditioner, GpuSolveOpts,
-    GpuSolveStats, GpuSystem, Jacobi, pcg_gpu, solve_gpu,
+    BlockJacobi3, Chebyshev, GpuCsr, GpuOperator, GpuPreconditioner, GpuSolveOpts, GpuSolveStats,
+    GpuSystem, Jacobi, pcg_gpu, solve_gpu,
 };
 
 /// `(c1_k, c2_k)` of the Chebyshev steps on `[lo, hi]`: step 0 is `d = res / θ`, step
@@ -55,6 +56,58 @@ pub fn chebyshev_coefficients(lo: f64, hi: f64, degree: u32) -> Vec<(f64, f64)> 
         rho = next;
     }
     out
+}
+
+/// Options of the Chebyshev–Jacobi smoother (`Chebyshev` on the GPU, and the CPU cycle of
+/// `mg::CpuAmg`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChebyshevOpts {
+    /// Steps per application (applications of `A` as a smoother; `degree − 1` as a
+    /// preconditioner, which starts from 0).
+    pub degree: u32,
+    /// The interval is `[λmax / ratio, 1.1·λmax]`.
+    pub ratio: f64,
+    /// Lanczos steps for the `λmax` estimate of `D⁻¹A`.
+    pub estimate_steps: u32,
+}
+
+impl Default for ChebyshevOpts {
+    fn default() -> Self {
+        ChebyshevOpts {
+            degree: 2,
+            ratio: 30.0,
+            estimate_steps: 10,
+        }
+    }
+}
+
+/// The largest eigenvalue of the symmetric tridiagonal matrix with diagonal `alpha` and
+/// off-diagonal `beta` (`beta.len() + 1 == alpha.len()`).
+pub(crate) fn tridiagonal_max(alpha: &[f64], beta: &[f64]) -> f64 {
+    let m = alpha.len();
+    let t = faer::Mat::<f64>::from_fn(m, m, |i, j| {
+        if i == j {
+            alpha[i]
+        } else if i == j + 1 {
+            beta[j]
+        } else if j == i + 1 {
+            beta[i]
+        } else {
+            0.0
+        }
+    });
+    t.self_adjoint_eigenvalues(faer::Side::Lower)
+        .map(|ev| ev.into_iter().fold(f64::MIN, f64::max))
+        .unwrap_or(f64::NAN)
+}
+
+/// The next value of a splitmix64 stream in `[0, 1)`.
+pub(crate) fn uniform01(state: &mut u64) -> f64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
 }
 
 /// A symmetric CPU operator in f64 (`y = A·x`).
@@ -320,5 +373,12 @@ mod tests {
                 })
         };
         assert_eq!(solve(1), solve(5));
+    }
+
+    #[test]
+    fn tridiagonal_max_of_a_known_matrix() {
+        // [[2, 1], [1, 2]] has eigenvalues 1 and 3.
+        assert!((tridiagonal_max(&[2.0, 2.0], &[1.0]) - 3.0).abs() < 1e-12);
+        assert!((tridiagonal_max(&[5.0], &[]) - 5.0).abs() < 1e-12);
     }
 }

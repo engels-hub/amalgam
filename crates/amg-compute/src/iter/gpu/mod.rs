@@ -19,7 +19,7 @@ use crate::prim::Primitives;
 use crate::{ComputeError, ComputeResult};
 
 pub use csr::GpuCsr;
-pub use precond::{BlockJacobi3, Chebyshev, ChebyshevOpts, Jacobi};
+pub use precond::{BlockJacobi3, Chebyshev, Jacobi};
 
 /// GPU operator in precision `R` (f32 or f64). `apply` records work into `cx`; it does not
 /// submit.

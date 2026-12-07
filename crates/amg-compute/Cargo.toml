@@ -64,5 +64,9 @@ harness = false
 name = "multigrid"
 harness = false
 
+[[bench]]
+name = "amg"
+harness = false
+
 [lints]
 workspace = true

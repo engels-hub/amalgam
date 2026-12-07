@@ -18,9 +18,11 @@
 //!   Jacobi, Chebyshev), `pcg_cpu`, `pcg_gpu`, mixed-precision `refine` and `solve_gpu`, the
 //!   one place that picks the precision path (CMP-08).
 //! - [`mg`]: geometric multigrid for structured grids (`GridLevelOperator`, the `Gmg` V-cycle
-//!   preconditioner for MGPCG, the `Q1Poisson` reference operator) (CMP-05).
-//! - [`testprob`]: structured Q1 Poisson and elasticity problems and a TET10 bracket for tests
-//!   and benches.
+//!   preconditioner for MGPCG, the `Q1Poisson` reference operator) (CMP-05), and
+//!   smoothed-aggregation algebraic multigrid for unstructured meshes (`AmgHierarchy`, the
+//!   `Amg` V-cycle preconditioner) (CMP-11).
+//! - [`testprob`]: structured Q1 Poisson and elasticity problems, unstructured elasticity (moved
+//!   and renumbered hexahedra, a TET4 bracket) and a TET10-pattern bracket for tests and benches.
 //!
 //! Numeric kernels are written once over the WGSL alias `real`, which the prelude binds to f64
 //! on a device with `SHADER_F64` and to f32 elsewhere (ADR-004 note of 2026-11-09).

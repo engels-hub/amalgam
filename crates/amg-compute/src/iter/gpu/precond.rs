@@ -7,7 +7,7 @@ use amg_jobs::gpu::{Gpu, wgpu};
 
 use super::{BindCache, GpuOperator, GpuPreconditioner, bind, check_len, uniform, wgsl};
 use crate::gpu::{ComputeCtx, GpuVec, Kernel};
-use crate::iter::chebyshev_coefficients;
+use crate::iter::{ChebyshevOpts, chebyshev_coefficients, tridiagonal_max};
 use crate::precision::{GpuReal, Precision};
 use crate::prim::Primitives;
 use crate::{ComputeError, ComputeResult};
@@ -213,28 +213,6 @@ impl<R: GpuReal> GpuPreconditioner<R> for BlockJacobi3<R> {
     }
 }
 
-/// Options of [`Chebyshev`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ChebyshevOpts {
-    /// Steps per application (applications of `A` as a smoother; `degree − 1` as a
-    /// preconditioner, which starts from 0).
-    pub degree: u32,
-    /// The interval is `[λmax / ratio, 1.1·λmax]`.
-    pub ratio: f64,
-    /// Lanczos steps for the `λmax` estimate of `D⁻¹A`.
-    pub estimate_steps: u32,
-}
-
-impl Default for ChebyshevOpts {
-    fn default() -> Self {
-        ChebyshevOpts {
-            degree: 2,
-            ratio: 30.0,
-            estimate_steps: 10,
-        }
-    }
-}
-
 /// Chebyshev polynomial of degree `degree` in `D⁻¹A` on `[λmax/ratio, 1.1·λmax]`, `λmax` from
 /// `estimate_steps` Lanczos steps on `D^{-1/2} A D^{-1/2}`. Used as smoother (S13 p-MG, CMP-05)
 /// or preconditioner (Adams et al. 2003).
@@ -266,26 +244,6 @@ impl<R: GpuReal> std::fmt::Debug for Chebyshev<R> {
             .field("bounds", &self.bounds)
             .finish_non_exhaustive()
     }
-}
-
-/// The largest eigenvalue of the symmetric tridiagonal matrix with diagonal `alpha` and
-/// off-diagonal `beta` (`beta.len() + 1 == alpha.len()`).
-fn tridiagonal_max(alpha: &[f64], beta: &[f64]) -> f64 {
-    let m = alpha.len();
-    let t = faer::Mat::<f64>::from_fn(m, m, |i, j| {
-        if i == j {
-            alpha[i]
-        } else if i == j + 1 {
-            beta[j]
-        } else if j == i + 1 {
-            beta[i]
-        } else {
-            0.0
-        }
-    });
-    t.self_adjoint_eigenvalues(faer::Side::Lower)
-        .map(|ev| ev.into_iter().fold(f64::MIN, f64::max))
-        .unwrap_or(f64::NAN)
 }
 
 impl<R: GpuReal> Chebyshev<R> {
@@ -320,7 +278,8 @@ impl<R: GpuReal> Chebyshev<R> {
         Self::build(cx, a, opts, ctx, true)
     }
 
-    fn build(
+    /// [`Chebyshev::new`] or, with `keep`, [`Chebyshev::new_keeping_workspace`].
+    pub(crate) fn build(
         cx: &mut ComputeCtx,
         a: Arc<dyn GpuOperator<R>>,
         opts: ChebyshevOpts,
@@ -750,12 +709,5 @@ mod tests {
                 assert!(factor < 1.0, "degree {degree}, λ {lam}: {factor}");
             }
         }
-    }
-
-    #[test]
-    fn tridiagonal_max_of_a_known_matrix() {
-        // [[2, 1], [1, 2]] has eigenvalues 1 and 3.
-        assert!((tridiagonal_max(&[2.0, 2.0], &[1.0]) - 3.0).abs() < 1e-12);
-        assert!((tridiagonal_max(&[5.0], &[]) - 5.0).abs() < 1e-12);
     }
 }

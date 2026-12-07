@@ -401,3 +401,73 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
     }
 }
 ";
+
+/// CMP-11: `x += P·xc` for a prolongator in `BR × K` blocks (block CSR by fine node), one thread
+/// per fine DOF. Parameters `[fine DOFs]`.
+pub(super) const AMG_PROLONG: &str = r"
+struct Params { n: u32, p0: u32, p1: u32, p2: u32 }
+@group(0) @binding(0) var<uniform> prm: Params;
+@group(0) @binding(1) var<storage, read> row_ptr: array<u32>;
+@group(0) @binding(2) var<storage, read> cols: array<u32>;
+@group(0) @binding(3) var<storage, read> vals: array<real>;
+@group(0) @binding(4) var<storage, read> xc: array<real>;
+@group(0) @binding(5) var<storage, read_write> x: array<real>;
+override BR: u32 = 3u;
+override K: u32 = 6u;
+
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+    let i = amg_linear_id(gid, nwg);
+    if (i >= prm.n) {
+        return;
+    }
+    let node = i / BR;
+    let r = i % BR;
+    var acc = real(0);
+    let e = row_ptr[node + 1u];
+    for (var b = row_ptr[node]; b < e; b++) {
+        let v = (b * BR + r) * K;
+        let c = cols[b] * K;
+        for (var j = 0u; j < K; j++) {
+            acc += vals[v + j] * xc[c + j];
+        }
+    }
+    x[i] = x[i] + acc;
+}
+";
+
+/// CMP-11: `bc = Pᵀ·(rhs − ax)` with the blocks of [`AMG_PROLONG`], found by coarse node through
+/// `blocks` (pairs: fine node, block index); one thread per coarse DOF, a fixed summation order.
+/// Parameters `[coarse DOFs]`.
+pub(super) const AMG_RESTRICT: &str = r"
+struct Params { n: u32, p0: u32, p1: u32, p2: u32 }
+@group(0) @binding(0) var<uniform> prm: Params;
+@group(0) @binding(1) var<storage, read> coarse_ptr: array<u32>;
+@group(0) @binding(2) var<storage, read> blocks: array<u32>;
+@group(0) @binding(3) var<storage, read> vals: array<real>;
+@group(0) @binding(4) var<storage, read> rhs: array<real>;
+@group(0) @binding(5) var<storage, read> ax: array<real>;
+@group(0) @binding(6) var<storage, read_write> bc: array<real>;
+override BR: u32 = 3u;
+override K: u32 = 6u;
+
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+    let i = amg_linear_id(gid, nwg);
+    if (i >= prm.n) {
+        return;
+    }
+    let agg = i / K;
+    let c = i % K;
+    var acc = real(0);
+    let e = coarse_ptr[agg + 1u];
+    for (var s = coarse_ptr[agg]; s < e; s++) {
+        let f = blocks[2u * s] * BR;
+        let v = blocks[2u * s + 1u] * BR * K + c;
+        for (var r = 0u; r < BR; r++) {
+            acc += vals[v + r * K] * (rhs[f + r] - ax[f + r]);
+        }
+    }
+    bc[i] = acc;
+}
+";

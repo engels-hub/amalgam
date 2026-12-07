@@ -1,5 +1,5 @@
-//! Geometric multigrid for structured grids (CMP-05; S15 Interfaces, `amg_compute::mg`; design
-//! note §7.2).
+//! Multigrid (S15 Interfaces, `amg_compute::mg`): geometric for structured grids (CMP-05;
+//! design note §7.2) and algebraic for everything else (CMP-11; §7.3).
 //!
 //! - [`GridLevelOperator<R>`]: one level of a vertex-centred grid operator, matrix-free on the
 //!   GPU, that can re-discretise itself on the next coarser grid ([`coarse_nodes`]: `n → ⌈(n −
@@ -12,11 +12,17 @@
 //!   [`Gmg::update`] re-coarsens in place after a coefficient change.
 //! - [`q1_poisson_csr`]: the assembled f64 matrix of `Q1Poisson` (coarse level, CPU
 //!   reference).
+//! - [`AmgHierarchy`] and [`Amg<R>`]: smoothed aggregation from an assembled matrix and its
+//!   near-null space ([`NearNullSpace`]: rigid-body modes for elasticity), for unstructured
+//!   meshes; [`CpuAmg`] is the same cycle on the CPU.
 //!
 //! Everything numeric is generic over `R: GpuReal` (f32 or f64), so both precision paths run
 //! the same code.
 
+mod amg;
 mod assemble;
+#[cfg(feature = "gpu")]
+mod coarse;
 #[cfg(feature = "gpu")]
 mod gmg;
 #[cfg(feature = "gpu")]
@@ -24,6 +30,9 @@ mod q1;
 #[cfg(feature = "gpu")]
 mod wgsl;
 
+#[cfg(feature = "gpu")]
+pub use amg::Amg;
+pub use amg::{AmgHierarchy, AmgOpts, CpuAmg, NearNullSpace};
 pub use assemble::{coarse_nodes, q1_poisson_csr};
 #[cfg(feature = "gpu")]
 pub use gmg::Gmg;

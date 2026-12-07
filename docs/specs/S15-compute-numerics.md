@@ -465,6 +465,11 @@ pub fn grid_coords(nodes: u32, dofs: usize) -> Vec<[f64; 3]>;
 /// CMP-10: TET10-pattern L-bracket (stand-in values, SPD); `tet10_bracket(15)` = 492 705 DOF.
 pub struct Bracket { pub k: SymCsr, pub f: Vec<f64>, pub coords: Vec<[f64; 3]> }
 pub fn tet10_bracket(cells_per_unit: u32) -> Bracket;
+/// CMP-11: elasticity on unstructured meshes, x clamped on one end, random node numbering:
+/// `q1_elasticity` with nodes moved by ≤ jitter·h, and a thin-walled TET4 L-bracket.
+pub struct UnstructuredElasticity { pub k: SymCsr, pub f: Vec<f64>, pub coords: Vec<[f64; 3]> /* per node */ }
+pub fn unstructured_elasticity(nodes: u32, nu: f64, jitter: f64, seed: u64) -> UnstructuredElasticity;
+pub fn tet4_bracket(cells_per_unit: u32, nu: f64, jitter: f64, seed: u64) -> UnstructuredElasticity;
 pub fn q1_poisson(nodes: u32, coeff: Option<&DenseGrid<f32>> /* per cell */) -> (SymCsr, Vec<f64>);
 pub fn q1_elasticity(nodes: u32, support: Support, nu: f64) -> (SymCsr, SymCsr /* mass */, Vec<f64> /* load */);
 pub fn simp_field(cells: u32, contrast: f32, seed: u64) -> DenseGrid<f32>;
@@ -686,6 +691,52 @@ impl<R: GpuReal> GridLevelOperator<R> for Q1Poisson<R> {}
 /// `cpu_a` of `solve_gpu`); available without feature `gpu`.
 pub fn q1_poisson_csr(coeff: &DenseGrid<f32>, fixed: &DenseGrid<u8>, h: f64) -> ComputeResult<SymCsr>;
 
+// ───────────── amg_compute::mg, smoothed aggregation (CMP-11) ─────────────
+/// The vectors the coarse levels must represent (entries at decoupled rows are ignored).
+#[derive(Clone, Copy, Debug)]
+pub enum NearNullSpace<'a> {
+    Constant,                                         // one constant per DOF of a node (scalar problems)
+    RigidBody(&'a [[f64; 3]]),                        // 6 modes from one position per node (3 DOFs per node)
+    Vectors { values: &'a [f64] /* row-major n × count */, count: usize }, // e.g. rotated node frames
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AmgOpts {
+    pub max_coarse_dofs: usize,                       // 1_000
+    pub strength: f64,                                // 0.02: ‖A_pq‖ > θ·√(‖A_pp‖‖A_qq‖), halved per level
+    pub prolongator_damping: f64,                     // 4/3 (over λmax(D⁻¹A)); 0 = plain aggregation
+    pub pre_smooth: u32, pub post_smooth: u32,        // 2, 2 (pre ≥ 1; equal for a symmetric cycle)
+    pub smoother: ChebyshevOpts,
+}
+/// CPU setup in f64 (rayon; independent of the thread count and of the GPU precision). Rows
+/// dofs_per_node·p .. of node p, nodes in any order; fixed DOFs as decoupled rows. Does not keep
+/// `a`. Errors: `Config`, `Shape`, `InvalidMatrix` (diagonal ≤ 0), `NotPositiveDefinite` (coarsest
+/// level, e.g. an unsupported body), `Cancelled`.
+pub struct AmgHierarchy { /* prolongators, coarse matrices, coarse Cholesky */ }
+impl AmgHierarchy {
+    pub fn build(a: &SymCsr, dofs_per_node: usize, near_null: NearNullSpace<'_>, opts: &AmgOpts,
+                 ctx: &JobCtx) -> ComputeResult<Self>;
+    pub fn levels(&self) -> usize;
+    pub fn level_dofs(&self) -> Vec<usize>;
+    pub fn dofs_per_node(&self) -> usize;
+    pub fn operator_complexity(&self) -> f64;
+    pub fn opts(&self) -> &AmgOpts;
+    /// The same V-cycle in f64 on the CPU (reference; `pcg_cpu` without a GPU).
+    pub fn cpu_cycle<'a>(&'a self, fine: &'a SymCsr, ctx: &JobCtx) -> ComputeResult<CpuAmg<'a>>;
+}
+impl CpuPreconditioner for CpuAmg<'_> {}
+/// V-cycle preconditioner in precision `R`. `fine` is the operator the solve uses (usually the
+/// `GpuCsr` of `a`), so the fine matrix is on the device once. As `Gmg`: one wait per application
+/// (coarse solve), so `PcgOpts::check_every` 1; one application at a time.
+pub struct Amg<R: GpuReal = f32> { /* levels: operator, Chebyshev, block transfers; coarse factor */ }
+impl<R: GpuReal> Amg<R> {
+    pub fn new(cx: &mut ComputeCtx, fine: std::sync::Arc<dyn GpuOperator<R>>, hierarchy: &AmgHierarchy,
+               ctx: &JobCtx) -> ComputeResult<Self>;
+    pub fn level_dofs(&self) -> Vec<u64>;
+    pub fn opts(&self) -> &AmgOpts;
+    pub fn release_bindings(&self);                   // as `Gmg::release_bindings`
+}
+impl<R: GpuReal> GpuPreconditioner<R> for Amg<R> {}
+
 // ───────────── amg_compute::eigen (CMP-04; CMP-09) ─────────────
 /// Solves with (K − σB). Implemented by S13 (own constraints) or by `CholeskyShift`/`LdltShift`.
 pub trait ShiftInvert {
@@ -808,7 +859,8 @@ harness; measured numbers go into the Refinement log.
 | CMP-06 | Optional CUDA backend (`cudarc`, NVRTC at runtime) behind feature `cuda`: `VectorBackend` impl, CSR SpMV, Chebyshev, `SolverDevice::Cuda`, f32 and f64 (precision chosen by `SolverDevice::precision`); Phase 5, started only if the wgpu solver benchmarks miss their budgets (QUESTIONS #80 (b), ADR-004) | CMP-05, CMP-08 | P2 | Todo | Gate: scheduled only if CMP-08 bench 3 or CMP-05 bench 2, or the FEM-08 / GEN-03 budget benches built on them, miss their budgets on wgpu; otherwise it stays Todo. 1. Builds and tests pass with and without `cuda`; without a CUDA driver `SolverDevice::Cuda` creation returns an error, not a crash. 2. CMP-08 test 1 and CMP-05 test 1 pass on CUDA in f32 and f64. 3. Bench table CUDA vs wgpu for CMP-08 bench 3 and CMP-05 bench 2, per precision path, recorded; CUDA becomes the default only if ≥ 1.5× faster than wgpu on the same path (owner decides). |
 | CMP-09 | LOBPCG (`lobpcg<R>`): block, preconditioned, GPU operators (f32 or f64), f64 Rayleigh–Ritz on the CPU, soft locking | CMP-08, CMP-04 | P2 | Todo | 1. On `q1_elasticity(40, Clamped)`, 8 smallest eigenvalues within 1e-6 relative of CMP-04 Lanczos, on the F32 path (reference GPU, DX12) and the F64 path (f64 gate). 2. `q1_elasticity(88, Clamped)` (2 044 416 DOF), 8 modes with `BlockJacobi3`, < 120 s on the reference GPU on the F32 path; iterations recorded for both paths. 3. Deterministic over 2 runs. |
 | CMP-10 | Nested-dissection ordering: geometric ND from node coordinates (`Ordering::NestedDissection`), or METIS behind `metis` if geometric ND is not enough | CMP-03 | P2 | Done | 1. On `q1_elasticity(55)` and the S13 500 k DOF bracket, factor nnz ≥ 25 % lower than AMD. 2. Becomes the default only if factor time drops ≥ 20 %; numbers recorded either way. Only scheduled if CMP-03 test 1 misses its budget or S13 FEM-04 bench 5 does (CMP-03 missed it; owner, 2026-11-11: CMP-10 goes ahead and takes over the direct-solve targets that fit on 32 GB, with S13 500 k+ cases routed to the GPU iterative solver, FEM-08). |
-| CMP-11 | Smoothed-aggregation AMG preconditioner: CPU setup (strength of connection, aggregation, rigid-body near-null space for 3-DOF nodes), GPU V-cycle with `Chebyshev` smoothing, `GpuPreconditioner<R>` (f32 and f64) | CMP-08 | P2 | Todo | 1. Unstructured test (`q1_elasticity` with randomly perturbed nodes and a random symmetric renumbering): iterations to 1e-6 ≤ 2× `Gmg` on the unperturbed grid of equal size, on both precision paths. 2. Setup for 1 M DOF < 5 s CPU. 3. Iterations grow ≤ 1.5× from 125 k to 1 M DOF. |
+| CMP-11 | Smoothed-aggregation AMG preconditioner: CPU setup (strength of connection, aggregation, rigid-body near-null space for 3-DOF nodes), GPU V-cycle with `Chebyshev` smoothing, `GpuPreconditioner<R>` (f32 and f64) | CMP-08 | P2 | Review | 1. Unstructured test (`q1_elasticity` with randomly perturbed nodes and a random symmetric renumbering): iterations to 1e-6 ≤ 2× `Gmg` on the unperturbed grid of equal size, on both precision paths. 2. Setup for 1 M DOF < 5 s CPU. 3. Iterations grow ≤ 1.5× from 125 k to 1 M DOF. |
+| CMP-12 | AMG as the preconditioner of unstructured tetrahedral systems (follow-up of CMP-11, where it needed 25 iterations against 9 584 of `BlockJacobi3` on a 632 k DOF TET4 part): measure on S13's assembled TET10 matrices `Amg` on the whole system against S13's p-multigrid with `Amg` or Cholesky as its TET4 coarse solve; `AmgHierarchy::update` (new values on the same pattern and aggregates, for Newton steps) | CMP-11, FEM-04 | P2 | Todo | 1. Table of setup time, iterations and solve time to 1e-8 (`solve_gpu`, both paths) on the FEM-04 golden models and a 2 M DOF TET10 part for the three variants; S13 (FEM-08) picks its default from it. 2. `update` after a value change gives the iterations of a fresh `build` within 10 % in ≤ 60 % of its time. |
 
 Status values: `Todo`, `Refining`, `Ready`, `In progress (agent/branch)`, `Review`, `Done`, `Blocked (reason)`.
 
@@ -846,6 +898,7 @@ Status values: `Todo`, `Refining`, `Ready`, `In progress (agent/branch)`, `Revie
 | Modal, 8 modes incl. factorisation (CMP-04; narrowed 2026-12-03) | ≤ 40 s at 273 k DOF (guard); 499 k DOF recorded: 84.6 s (factor 37.4 s + Lanczos 45.3 s), larger models to CMP-09 / FEM-08 | FEM-07 < 60 s |
 | GPU PCG throughput, 1.03 M DOF elasticity (CMP-08) | ≥ 250 iterations/s | FEM-08 2 M DOF < 60 s |
 | MGPCG, 17 M DOF scalar Q1 (CMP-05) | < 2 s, ≤ 25 iterations at 129³ (CMP-05: 0.37–0.49 s and 11 iterations at 257³, 10 at 129³, F32 DX12; F64 Vulkan 1.13 s) | GEN-03 1 M voxels < 2 s; vision topopt 1 M voxels × 100 iterations < 5 min |
+| AMG, 1.03 M DOF unstructured elasticity (CMP-11) | CPU setup < 5 s, iterations ≤ 1.5× those at 125 k DOF (CMP-11: 3.1–3.4 s; 12 against 10; solve 0.27 s on F32 DX12) | CMP-12, FEM-08 |
 | Primitives (CMP-01) | reduce ≥ 60 %, scan ≥ 30 % of copy bandwidth; sort ≥ 1 G pairs/s | AM-13, IMP-02 |
 | Brick lookups (CMP-02) | ≥ 0.5 G trilinear samples/s | IMP-02, IMP-05 |
 | UI thread | never blocks: all waits are on job threads (`ComputeCtx::finish`, `Readback::wait`) | vision 16 ms |
@@ -1683,7 +1736,84 @@ for the golden file. `half` was already in use (CMP-07).
   ≤ 1 000-DOF level) would remove the wait if GEN-03 needs it. Open question 8: MGPCG numbers
   recorded; GEN-03 to add the H8 pair.
 
+### 2026-12-07 - CMP-11 smoothed-aggregation AMG (lane F implementation)
+- **Landed** (`crates/amg-compute`, no new dependency): `mg::{AmgHierarchy, AmgOpts, NearNullSpace,
+  CpuAmg}` and, with `gpu`, `mg::Amg<R>` (`src/mg/amg/`: block matrices, aggregation, setup, CPU
+  cycle, GPU cycle; kernels in `mg::wgsl`); `testprob::{unstructured_elasticity, tet4_bracket}`.
+  Tests: `tests/amg.rs` (11, plus 4 `#[ignore]` large cases) and unit tests in `mg::amg`,
+  `testprob`. Bench: `benches/amg.rs`.
+- **Interface:** the spec had no signatures for this WP; the block above is new. Setup and cycle
+  are two types: `AmgHierarchy` (CPU, f64, no GPU needed, one for both precision paths) and
+  `Amg<R>`, which uploads it and shares the fine operator with the solve.
+- **Setup:** the matrix in full node blocks; strength by block Frobenius norms; greedy aggregation
+  along an advancing front (the candidate touching the most aggregated nodes is the next root),
+  so the packing does not depend on the node numbering (26–28 nodes per aggregate on
+  the randomly numbered hexahedra, where a 3×3×3 block is 27); the near-null space orthonormalised per aggregate, linearly
+  dependent columns (e.g. rotations on two nodes) dropped and their coarse DOFs decoupled; one
+  damped-Jacobi smoothing with weak couplings lumped on the diagonal; Galerkin products computed
+  for the upper blocks and mirrored, so every level is exactly symmetric. Decoupled (fixed) rows
+  are cleared from the near-null space and never receive a coarse correction.
+- **Cycle:** CMP-08 `Chebyshev` on every level (the options of `GmgOpts`), coarse matrices as
+  `GpuCsr`, the prolongator in blocks with one column index per block; the restriction reads the
+  same values through an index by coarse node, so they are on the device once. The coarsest level
+  goes through the readback and Cholesky solve of `Gmg` (now shared, `mg::coarse`).
+- **Results (Done-when; RTX 5060 Ti, DX12 and Vulkan driver 617.14, Ryzen 7 5700X3D shared with
+  another worker; `pcg_gpu` to 1e-6; nodes moved by up to 0.2 h per axis, random numbering):**
+  1. Met. Against `Gmg` (default `GmgOpts`) on the undistorted grid of the same size: 33³ nodes
+     **10** against 8 iterations, 65³ (823 875 DOF) **13** against 9 (1.25× and 1.44×, bar 2×), the
+     same on DX12 F32, Vulkan F32 and Vulkan F64. WARP runs 17³. `Gmg` has no elasticity operator
+     in this crate (S14's H8 is above it), so the comparison uses a test operator:
+     `q1_elasticity` assembled on every grid, i.e. re-discretised levels.
+  2. Met. `AmgHierarchy::build` at 1 029 000 DOF: best of 3 **3.05 s** and 3.41 s in two bench runs
+     (worst single setup 3.69 s), bar 5 s; `AMG_STRICT_TIMING=1` passed. It holds about 380 MB.
+     Then on the GPU (not CPU setup, no bar): `GpuCsr::upload` 0.9–2.2 s, which any solve needs,
+     and `Amg::new` 0.76–1.2 s.
+  3. Met. 35³ nodes (128 625 DOF) **10**, 70³ (1 029 000 DOF) **12** iterations (1.2×, bar 1.5×) on
+     all three. With nodes moved by up to 0.3 h: 11 and 13 (DX12 F32).
+- **Against `BlockJacobi3`** (best of 3 solves to 1e-6; setup = CPU setup + `Amg::new`):
+
+  | Problem, path | AMG setup | AMG solve | `BlockJacobi3` solve |
+  |---|---|---|---|
+  | Cube, 1 029 k DOF, F32 DX12 | 3.05 + 0.86 s | 12 it, 0.27 s | 917 it, 1.62 s |
+  | Cube, 1 029 k DOF, F64 Vulkan | 3.41 + 1.17 s | 12 it, 0.46 s | 917 it, 2.53 s |
+  | TET4 bracket, 632 k DOF, F32 DX12 | 1.38 + 0.66 s | 25 it, 0.26 s | 9 584 it, 6.41 s |
+  | TET4 bracket, 632 k DOF, F64 Vulkan | 1.41 + 0.56 s | 23 it, 0.36 s | 4 334 it, 4.26 s |
+
+  On the solid cube, the best case for block Jacobi, one solve including the setup is slower with
+  AMG; it pays off from the third right-hand side. On the thin-walled tetrahedral part it is
+  2.8× (F32) and 1.8× (F64) faster including the setup. No default of `amg-fem` or `amg-topopt` was changed;
+  the follow-up is the new **CMP-12**. These are TET4 systems; TET10 was not measured (S13 has
+  no assembly yet).
+- **Options measured:** `strength` 0.02 against 0: 25 and 38 iterations on the 632 k DOF bracket, 12
+  and 14 on the 1 M DOF cube (CPU cycle). `max_coarse_dofs` 5 000 (coarsest level 2 490 DOF) against 1 000
+  (72 DOF): 11 and 12 iterations, 0.26 and 0.27 s, so the `Gmg` default stays.
+- **Other tests:** GPU cycle against `CpuAmg` (1e-3 f32, 1e-9 f64), symmetry and positivity,
+  `solve_gpu` to 1e-8 against Cholesky on the bracket with a bit-identical rerun, coarse levels
+  reproduce the rigid-body modes, setup bit-identical for 1 and 5 threads, rotated node frames
+  through `Vectors`, per-axis supports with separate and degenerate parts, scalar Poisson,
+  diagonal and small matrices, errors, cancel.
+- **Limits:** every node has the same number of DOFs, so S13's reduced systems (constrained
+  components dropped) keep those DOFs as decoupled rows, or the caller renumbers. A changed matrix
+  needs a new `build` (CMP-12). A free body has a singular coarsest level (`NotPositiveDefinite`).
+- **Busy feedback:** `AmgHierarchy::build` (3 s at 1 M DOF) and `Amg::new` (about 1 s) report
+  progress per level and check cancel through their `JobCtx`; between two checks the setup runs up to about
+  1 s at 1 M DOF (one sparse product). No UI code in this WP; callers run both in their solve job.
+- **Gates:** `cargo fmt -p amg-compute --check`; `cargo clippy -p amg-compute --all-targets
+  --all-features -- -D warnings` (also `--lib --tests --no-default-features`); `cargo clippy
+  --workspace --all-targets -- -D warnings`; `cargo nextest run -p amg-compute` on DX12 and on
+  the f64 gate (237 passed, 11 skipped each: the `#[ignore]` cases); `tests/amg.rs` and
+  `tests/multigrid.rs` on WARP; the 4 large AMG cases in release on DX12 and Vulkan; `cargo nextest run
+  -p amg-topopt` (123 passed: its GPU solver runs on the `Gmg` whose coarse solve moved).
+
 ## Interface changes
+### 2026-12-07: from CMP-11 (lane F; applied, additive)
+- **`amg-compute::iter` (CMP-08 code, same lane):** `ChebyshevOpts` is defined in `iter` instead of
+  the GPU-only `iter::gpu` (same public path, now also without feature `gpu`, because `AmgOpts`
+  holds it); crate-private `tridiagonal_max` moved with it, new crate-private `uniform01` and
+  `cpu_dot`, `Chebyshev::build` is `pub(crate)`. No behaviour change.
+- **`amg-compute::mg` (CMP-05 code):** the readback and write-back around `Gmg`'s coarse solve moved to
+  `mg::coarse::CoarseExchange`, shared with `Amg`. The same steps in the same order; the CMP-05
+  and `amg-topopt` tests pass unchanged. No change to other crates or lanes.
 ### 2026-12-04: from GEN-03 (lane F; applied, additive)
 Reason: S14 GEN-03 Done-when 3 (8 M voxels in ≤ 1.5 GB of device memory). Measured on the 8 M
 voxel model (RTX 5060 Ti, DX12, f32): 1.99 GB allocated before, 1.25 GB after.

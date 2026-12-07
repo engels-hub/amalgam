@@ -1,16 +1,15 @@
 //! `Gmg<R>`: the geometric-multigrid V-cycle over a `GridLevelOperator` hierarchy, used as the
 //! preconditioner of `pcg_gpu` (MGPCG).
 
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use amg_jobs::JobCtx;
-use amg_jobs::gpu::{Gpu, GpuError, wgpu};
+use amg_jobs::gpu::{Gpu, wgpu};
 
 use super::assemble::{coarse_nodes, node_coords};
+use super::coarse::CoarseExchange;
 use super::{GmgOpts, GridLevelOperator, uniform8, wgsl};
-use crate::gpu::{ComputeCtx, GpuVec, Kernel, count_buffer};
+use crate::gpu::{ComputeCtx, GpuVec, Kernel};
 use crate::iter::gpu::{BindCache, bind, check_len, uniform};
 use crate::iter::{Chebyshev, GpuOperator, GpuPreconditioner};
 use crate::precision::GpuReal;
@@ -19,12 +18,6 @@ use crate::{ComputeError, ComputeResult};
 
 /// Levels at most (a 2³²-node axis needs 32 coarsenings).
 const MAX_LEVELS: usize = 32;
-/// Longest single wait for the coarse residual: bounds how late device loss is noticed.
-const WAIT_SLICE: Duration = Duration::from_millis(5);
-
-const PENDING: u8 = 0;
-const MAPPED: u8 = 1;
-const FAILED: u8 = 2;
 
 /// Restriction and prolongation between level `l` and `l + 1`.
 struct Transfer {
@@ -41,10 +34,7 @@ struct Transfer {
 struct Coarse<R: GpuReal> {
     chol: Cholesky,
     matrix: SymCsr,
-    /// `MAP_READ` copy of the coarse right-hand side.
-    staging: wgpu::Buffer,
-    host: Vec<f64>,
-    out: Vec<R>,
+    exchange: CoarseExchange<R>,
 }
 
 /// V-cycle preconditioner in precision `R` on a hierarchy of structured-grid levels
@@ -321,63 +311,7 @@ impl<R: GpuReal> Gmg<R> {
     fn coarse_solve(&self, cx: &mut ComputeCtx, b: &GpuVec<R>, x: &GpuVec<R>) -> ComputeResult<()> {
         let mut guard = self.coarse.lock().unwrap_or_else(PoisonError::into_inner);
         let c = &mut *guard;
-        let n = c.host.len();
-        if n == 0 {
-            return Ok(());
-        }
-        let bytes = (n * size_of::<R>()) as u64;
-        cx.copy_buffer(b.buffer(), 0, &c.staging, 0, bytes);
-        cx.submit();
-        let gpu = cx.gpu_arc();
-        let flag = Arc::new(AtomicU8::new(PENDING));
-        {
-            // On a device lost since the last poll, mapping raises a validation error (a panic
-            // in the default handler); the scope discards it and the poll below reports the loss.
-            let _scope = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
-            let done = Arc::clone(&flag);
-            c.staging.map_async(wgpu::MapMode::Read, ..bytes, move |r| {
-                done.store(if r.is_ok() { MAPPED } else { FAILED }, Ordering::Release);
-            });
-        }
-        let submission = cx.last_submission();
-        loop {
-            match flag.load(Ordering::Acquire) {
-                MAPPED => break,
-                FAILED => {
-                    gpu.poll()?;
-                    return Err(GpuError::Map(wgpu::BufferAsyncError).into());
-                }
-                _ => {}
-            }
-            gpu.poll()?;
-            if flag.load(Ordering::Acquire) != PENDING {
-                continue;
-            }
-            match gpu.device().poll(wgpu::PollType::Wait {
-                submission_index: submission.clone(),
-                timeout: Some(WAIT_SLICE),
-            }) {
-                Ok(_) | Err(wgpu::PollError::Timeout) => {}
-                Err(e) => return Err(GpuError::Poll(e.to_string()).into()),
-            }
-        }
-        {
-            let view = c
-                .staging
-                .get_mapped_range(..bytes)
-                .map_err(|_| GpuError::Map(wgpu::BufferAsyncError))?;
-            let vals: &[R] = bytemuck::cast_slice(&view);
-            for (h, v) in c.host.iter_mut().zip(vals) {
-                *h = v.to_f64();
-            }
-        }
-        c.staging.unmap();
-        c.chol.solve_in_place(&mut c.host);
-        for (o, &h) in c.out.iter_mut().zip(&c.host) {
-            *o = R::from_f64(h);
-        }
-        x.write(&gpu, 0, &c.out);
-        Ok(())
+        c.exchange.solve(cx, &c.chol, b, x)
     }
 }
 
@@ -534,19 +468,10 @@ impl<R: GpuReal> Coarse<R> {
         let fopts = FactorOpts::for_mesh(&node_coords(op.nodes()), op.dofs_per_node() as usize);
         let sym = SymbolicFactor::analyze(&matrix, &fopts)?;
         let chol = Cholesky::factor(&sym, &matrix, ctx)?;
-        count_buffer();
-        let staging = cx.gpu().device().create_buffer(&wgpu::BufferDescriptor {
-            label: Some("gmg coarse readback"),
-            size: ((n * size_of::<R>()) as u64).max(4).next_multiple_of(4),
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         Ok(Coarse {
             chol,
             matrix,
-            staging,
-            host: vec![0.0; n],
-            out: vec![R::from_f64(0.0); n],
+            exchange: CoarseExchange::new(cx.gpu(), "gmg coarse readback", n),
         })
     }
 
@@ -562,11 +487,11 @@ impl<R: GpuReal> Coarse<R> {
         let sym = if matrix.same_pattern(&self.matrix) {
             Arc::clone(self.chol.symbolic())
         } else {
-            if matrix.n() != self.host.len() {
+            if matrix.n() != self.matrix.n() {
                 return Err(ComputeError::Shape(format!(
                     "Gmg::update: the coarsest level assembled {} rows, built with {}",
                     matrix.n(),
-                    self.host.len()
+                    self.matrix.n()
                 )));
             }
             let fopts = FactorOpts::for_mesh(&node_coords(op.nodes()), op.dofs_per_node() as usize);
