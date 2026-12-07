@@ -30,6 +30,9 @@
 //! - **As-built Joint and Rigid Group** ([`as_built`], ASM-05): Fusion's dialogs for a joint
 //!   between components where they already are (nothing moves) and for components that move
 //!   as one; both also edit their timeline nodes.
+//! - **Motion Link, Drive Joints and Motion Study** ([`motion`], [`study`], ASM-06): Fusion's
+//!   dialogs for joints that move together, for setting joint values (one pending move) and
+//!   for keyed motions over steps; studies are listed in the browser folder "Motion Studies".
 //!
 //! [`Document::set_active_component`]: amg_doc::Document::set_active_component
 
@@ -39,10 +42,12 @@ mod browser;
 pub mod drag;
 pub mod glyphs;
 pub mod joint;
+pub mod motion;
 pub mod moving;
 pub mod position;
 pub mod snap;
 mod state;
+pub mod study;
 
 use amg_doc::DesignMode;
 
@@ -53,10 +58,14 @@ pub use as_built::{
 pub use drag::{DRAG_CMD, DRAG_LABEL, DragTool};
 pub use glyphs::JointGlyph;
 pub use joint::{JOINT_CMD, JOINT_ORIGIN_CMD, JointOriginTool, JointTab, JointTool};
+pub use motion::{
+    DRIVE_CMD, DRIVE_LABEL, DriveJointsTool, JointEntry, JointList, MOTION_LINK_CMD, MotionLinkTool,
+};
 pub use moving::{MOVE_CMD, MoveMode, MoveTool};
 pub use position::{PositionPanel, PositionPrompt, guard_tool_start, position_labels};
 pub use snap::{Snap, SnapPicker};
 pub use state::{AssemblyLayer, Clip, LAYER_ID, OutOfDateFn};
+pub use study::{LoopMode, MOTION_STUDY_CMD, MotionStudyTool, USE_FRAME_LABEL};
 
 use crate::app::{AppCx, CmdEnv};
 use crate::command::{CmdAction, CmdId, CommandDef, Enablement, Enabler};
@@ -100,6 +109,12 @@ pub mod cmd {
     pub const AS_BUILT_JOINT: CmdId = super::as_built::AS_BUILT_JOINT_CMD;
     /// Rigid Group (ASM-05).
     pub const RIGID_GROUP: CmdId = super::as_built::RIGID_GROUP_CMD;
+    /// Motion Link (ASM-06).
+    pub const MOTION_LINK: CmdId = super::motion::MOTION_LINK_CMD;
+    /// Drive Joints (ASM-06).
+    pub const DRIVE_JOINTS: CmdId = super::motion::DRIVE_CMD;
+    /// Motion Study (ASM-06).
+    pub const MOTION_STUDY: CmdId = super::study::MOTION_STUDY_CMD;
 
     /// The selection and browser commands of ASM-10 (Move and Revert are separate).
     pub const ALL: [CmdId; 9] = [
@@ -539,6 +554,44 @@ pub fn register(r: &mut Registrar<'_>) {
         .with_keywords(&["assembly", "component", "rigid", "group", "lock"])
         .in_group(GroupId("design.solid.assemble"), 40),
     );
+    r.command(
+        CommandDef::new(
+            MOTION_LINK_CMD.0,
+            "Motion Link",
+            CmdAction::StartTool(motion::start_motion_link),
+        )
+        .with_icon(crate::icons::cmd::ASSEMBLY_MOTION_LINK)
+        .with_enabler(Enabler::When(motion::can_move_joints))
+        .with_tooltip("Link the motion of two joints: gears, rack and pinion, screw")
+        .with_keywords(&[
+            "assembly", "joint", "motion", "link", "gear", "ratio", "rack", "screw",
+        ])
+        .in_group(GroupId("design.solid.assemble"), 50),
+    );
+    r.command(
+        CommandDef::new(
+            DRIVE_CMD.0,
+            DRIVE_LABEL,
+            CmdAction::StartTool(motion::start_drive),
+        )
+        .with_icon(crate::icons::cmd::ASSEMBLY_DRIVE_JOINTS)
+        .with_enabler(Enabler::When(motion::can_move_joints))
+        .with_tooltip("Set a joint to an angle or a distance; the mechanism follows")
+        .with_keywords(&["assembly", "joint", "motion", "drive", "angle", "position"])
+        .in_group(GroupId("design.solid.assemble"), 60),
+    );
+    r.command(
+        CommandDef::new(
+            MOTION_STUDY_CMD.0,
+            "Motion Study",
+            CmdAction::StartTool(study::start_motion_study),
+        )
+        .with_icon(crate::icons::cmd::ASSEMBLY_MOTION_STUDY)
+        .with_enabler(Enabler::When(motion::can_move_joints))
+        .with_tooltip("Move joints through values over steps and play the mechanism")
+        .with_keywords(&["assembly", "joint", "motion", "study", "animate", "play"])
+        .in_group(GroupId("design.solid.assemble"), 70),
+    );
     for (kind, display_name, icon, start) in [
         (
             amg_features::assembly::AS_BUILT_JOINT_KIND,
@@ -552,6 +605,12 @@ pub fn register(r: &mut Registrar<'_>) {
             "Rigid Group",
             crate::icons::cmd::ASSEMBLY_RIGID_GROUP,
             as_built::start_rigid_group,
+        ),
+        (
+            amg_features::assembly::MOTION_LINK_KIND,
+            "Motion Link",
+            crate::icons::cmd::ASSEMBLY_MOTION_LINK,
+            motion::start_motion_link,
         ),
         (
             amg_features::assembly::JOINT_KIND,

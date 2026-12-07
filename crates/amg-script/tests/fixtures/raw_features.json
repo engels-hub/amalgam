@@ -227,6 +227,21 @@
         "z_hint": null
       }
     },
+    "assembly.motion_link": {
+      "a": 8,
+      "a_value": "Rotation",
+      "b": 15,
+      "b_value": "Rotation",
+      "ratio_a": {
+        "Inline": "360 deg"
+      },
+      "ratio_b": {
+        "Inline": "180 deg"
+      },
+      "reverse": false,
+      "v_a0": 0.0,
+      "v_b0": 0.0
+    },
     "assembly.rigid_group": {
       "members": [
         [

@@ -29,7 +29,10 @@ mod rows;
 mod solve;
 mod stage;
 
-pub use drag::{AsmDrag, ContactCheck, DragFrame, DragTarget, Stop, items_in_order};
+pub use drag::{
+    AsmDrag, ContactCheck, DragFrame, DragTarget, Drive, MAX_TURN, Stop, items_in_order,
+    move_command,
+};
 pub use solve::{AsmDiagnostic, AsmIssue, AsmSolution, AsmStats, SolveOptions, solve_assembly};
 pub(crate) use stage::run_stage;
 pub use stage::{StageOutput, assembly_stage};
@@ -282,6 +285,28 @@ pub enum AsmError {
     /// Cancelled.
     #[error("cancelled")]
     Cancelled,
+    /// A motion study cannot be played as it is defined (ASM-06): what is wrong, in words.
+    #[error("{0}")]
+    Study(String),
+}
+
+impl From<amg_core::Cancelled> for AsmError {
+    fn from(_: amg_core::Cancelled) -> AsmError {
+        AsmError::Cancelled
+    }
+}
+
+impl amg_core::Diagnostic for AsmError {
+    fn severity(&self) -> amg_core::Severity {
+        match self {
+            AsmError::Cancelled => amg_core::Severity::Info,
+            _ => amg_core::Severity::Error,
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        matches!(self, AsmError::Cancelled)
+    }
 }
 
 /// The value `sel` of `values`, 0 if missing.

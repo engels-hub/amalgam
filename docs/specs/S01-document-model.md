@@ -2393,3 +2393,13 @@ additions), implemented by lane G. Flagged for lane E review; all additive, exis
 - No other change: Form bodies stay body-level for references (`naming::resolve` still returns
   `Unsupported`), and `cache::estimate_bytes` does not count cages (small; derived meshes live
   in the `amg-features::form` export cache).
+
+### 2026-12-07 - ASM-06 landed (lane E, S06 motion) - additive, `amg_doc::joints`
+- `AsmDrag` is `Clone` and gains `for_joint`, `drive_to`, `drive_steps`, `release_drives`,
+  `unknowns`, `joints`, `joint_state`, `moved` and `finish_driven`; new `Drive`, `MAX_TURN`,
+  `move_command`, `Stop::Blocked(FeatureId, ValueSel)`, `AsmError::Study(String)`,
+  `impl From<amg_core::Cancelled>` and `impl amg_core::Diagnostic` for `AsmError`.
+- Behaviour: `AsmDrag::drive` (no caller before ASM-06 outside tests) now ramps to its target,
+  counts turns and stops at limits instead of jumping. The recompute stage and viewport drags are
+  unchanged. No command, event, key or format change.
+- Details: S06 Refinement log 2026-12-07 (ASM-06).

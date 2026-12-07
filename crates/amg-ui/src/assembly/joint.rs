@@ -151,7 +151,7 @@ pub(super) fn axis_label(a: JointAxis) -> &'static str {
     }
 }
 
-fn dim_of(v: ValueSel) -> Dimension {
+pub(super) fn dim_of(v: ValueSel) -> Dimension {
     if v.is_angle() {
         Dimension::ANGLE
     } else {
@@ -174,7 +174,7 @@ pub(super) struct ExprField {
 }
 
 impl ExprField {
-    fn new(text: &str, dim: Dimension) -> ExprField {
+    pub(super) fn new(text: &str, dim: Dimension) -> ExprField {
         ExprField {
             text: text.to_owned(),
             param: None,
@@ -182,7 +182,7 @@ impl ExprField {
         }
     }
 
-    fn of(e: &Expr, dim: Dimension, params: &ParamTable) -> ExprField {
+    pub(super) fn of(e: &Expr, dim: Dimension, params: &ParamTable) -> ExprField {
         match e {
             Expr::Inline(src) => ExprField {
                 text: src.0.clone(),
@@ -206,7 +206,7 @@ impl ExprField {
     }
 
     /// The expression a preview evaluates (always the text).
-    fn preview(&self) -> Expr {
+    pub(super) fn preview(&self) -> Expr {
         inline(self.text.trim())
     }
 
@@ -229,7 +229,7 @@ impl ExprField {
             .map_err(|e| e.to_string())
     }
 
-    fn ui(
+    pub(super) fn ui(
         &mut self,
         ui: &mut egui::Ui,
         label: &str,

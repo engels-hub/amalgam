@@ -31,11 +31,20 @@
 //! - [`RigidGroupFeature`] (`assembly.rigid_group` v1): occurrences that keep their captured
 //!   relative transforms (one rigid cluster in the solver). Built by [`rigid_group`].
 //!
+//! ASM-06 adds motion:
+//!
+//! - [`MotionLinkFeature`] (`assembly.motion_link` v1): ties two joint values by a ratio
+//!   (gears, rack and pinion, screws). Built by [`motion_link`].
+//! - [`motion`]: motion studies (`assembly.motion_study` extension records) and the jobs that
+//!   play them and drive joints.
+//!
 //! Call [`link`] from a binary or test so the registrations are linked in.
 
 mod asbuilt;
 mod bodies;
 mod joint;
+mod link;
+pub mod motion;
 mod origin;
 
 pub use amg_doc::joints::{JointAxis, JointKind, ValueSel};
@@ -48,6 +57,7 @@ pub use bodies::{
     components_from_bodies, move_bodies,
 };
 pub use joint::{JOINT_KIND, JOINT_ORIGIN_KIND, JointFeature, JointOriginFeature, LimitSpec};
+pub use link::{MOTION_LINK_KIND, MotionLinkFeature, motion_link};
 pub use origin::{
     Align, AxisPos, Frame, JointOrigin, OriginAt, keypoints, origin_frame, origin_frame_in,
 };

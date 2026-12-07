@@ -369,14 +369,34 @@ pub enum DragTarget { Point(Point3), Pose(Transform) }
 #[derive(Clone, Debug)]
 pub struct DragFrame { pub placements: Arc<Placements>, pub stopped: Option<Stop>, pub dof: u32 }
 #[derive(Clone, Debug, PartialEq)]
-pub enum Stop { Limit(FeatureId, ValueSel), Contact(OccPath, OccPath) }
+pub enum Stop { Limit(FeatureId, ValueSel), Contact(OccPath, OccPath),
+                Blocked(FeatureId, ValueSel) /* ASM-06: the mechanism cannot take a driven value further */ }
+pub type Drive = (FeatureId, ValueSel, f64);          // ASM-06: value and target, rad or mm
+pub const MAX_TURN: f64;                              // ASM-06: largest turn of one sub-step, 10°
+/// ASM-06: `SetPendingPositions` (History) or `PlaceOccurrences` (Direct).
+pub fn move_command(mode: DesignMode, moves: Vec<(OccurrenceId, Transform)>,
+                    joint_states: Vec<(FeatureId, JointState)>) -> Command;
 impl AsmDrag {
     /// `grabbed` is a path from the root; `grab` the picked world point.
     pub fn start(design: &Design, eval: &Evaluated, grabbed: &[OccurrenceId], grab: Point3)
         -> Result<AsmDrag, AsmError>;
     pub fn update(&mut self, target: DragTarget) -> DragFrame;
+    /// ASM-06: the session of `joint`'s mechanism, for driving (`AsmDrag: Clone`).
+    pub fn for_joint(design: &Design, eval: &Evaluated, joint: FeatureId) -> Result<AsmDrag, AsmError>;
     /// ASM-06: drive one joint value to `to` (rad or mm).
     pub fn drive(&mut self, joint: FeatureId, value: ValueSel, to: f64) -> DragFrame;
+    /// ASM-06: drives several values together in sub-steps (turns are counted, limits and dead
+    /// centres stop it); `tick(fraction)` returns false to cancel.
+    pub fn drive_to(&mut self, targets: &[Drive], tick: &mut dyn FnMut(f32) -> bool)
+        -> Result<DragFrame, AsmError>;
+    pub fn drive_steps(&self, targets: &[Drive]) -> u32;   // the cost of `drive_to`
+    pub fn release_drives(&mut self);                      // earlier targets are no longer held
+    pub fn unknowns(&self) -> usize;
+    pub fn joints(&self) -> impl Iterator<Item = FeatureId> + '_;
+    pub fn joint_state(&self, joint: FeatureId) -> Option<JointState>;
+    /// ASM-06: what a commit of the current frame stores.
+    pub fn moved(&self) -> (Vec<(OccurrenceId, Transform)>, Vec<(FeatureId, JointState)>);
+    pub fn finish_driven(self) -> Command;                 // like `finish`, without rest values
     /// ASM-07: stop at contact.
     pub fn set_contact(&mut self, check: Option<Arc<dyn ContactCheck>>);
     /// Applies rest values and returns the commit: `SetPendingPositions` in History mode,
@@ -460,6 +480,10 @@ pub fn rigid_group(design: &Design, eval: &Evaluated, context: ComponentId, memb
 pub struct MotionLinkFeature { pub a: FeatureId, pub a_value: ValueSel, pub b: FeatureId, pub b_value: ValueSel,
                                pub ratio_a: Expr, pub ratio_b: Expr, pub reverse: bool,
                                pub v_a0: f64, pub v_b0: f64 }
+pub const MOTION_LINK_KIND: &str = "assembly.motion_link";
+/// The link as the displayed positions are, 360 deg / 10 mm per side (ASM-06).
+pub fn motion_link(design: &Design, eval: &Evaluated, a: (FeatureId, ValueSel), b: (FeatureId, ValueSel))
+    -> Result<MotionLinkFeature, AsmPrepError>;
 /// "assembly.bodies_to_components" v1 (ASM-09). `transform` maps the body from its old
 /// component space into `to`'s, captured by the builder (`world(to)⁻¹ · world(old)`), so the
 /// body moves with its new component afterwards and occurrence moves recompute nothing.
@@ -495,7 +519,28 @@ pub mod motion {           // ASM-06; ExtRecord kind "assembly.motion_study", v1
     pub struct MotionStudy { pub name: String, pub steps: u32, pub tracks: Vec<Track> }
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
     pub struct Track { pub joint: FeatureId, pub value: ValueSel, pub keys: Vec<(f64 /*step*/, Expr)> }
-    pub struct Playback { pub frames: Vec<Arc<amg_doc::Placements>>, pub stops: Vec<(u32, amg_doc::joints::Stop)> }
+    impl MotionStudy {
+        pub fn new(name: impl Into<String>) -> MotionStudy;                    // 100 steps, no track
+        pub fn validate(&self) -> Result<(), String>;
+        pub fn evaluate(&self, design: &Design) -> Result<Vec<EvalTrack>, String>;
+        pub fn to_record(&self) -> ExtRecord;
+        pub fn from_record(r: &ExtRecord) -> Result<MotionStudy, serde_json::Error>;
+        pub fn add_command(&self) -> Command;                                  // AddExt
+        pub fn command(&self, key: ExtKey) -> Command;                         // SetExt
+    }
+    pub fn delete_command(key: ExtKey) -> Command;
+    pub fn studies(d: &Design) -> Vec<(ExtKey, Result<MotionStudy, serde_json::Error>)>;
+    pub fn joint_value(design: &Design, eval: &Evaluated, joint: FeatureId, sel: ValueSel) -> Option<f64>;
+    /// `steps + 1` frames; `stops`: the steps that stopped short of their values.
+    pub struct Playback { pub frames: Vec<Arc<amg_doc::Placements>>, pub stops: Vec<(u32, amg_doc::joints::Stop)> /* .. */ }
+    impl Playback {
+        pub fn command(&self, frame: usize) -> Option<Command>;                // "use this frame"
+        pub fn joint_state(&self, frame: usize, joint: FeatureId) -> Option<&JointState>;
+        pub fn stop(&self, step: u32) -> Option<&amg_doc::joints::Stop>;
+    }
+    /// Drives a session as a job and gives it back with its frame.
+    pub fn drive(jobs: &JobSystem, session: AsmDrag, targets: Vec<Drive>)
+        -> JobHandle<(AsmDrag, DragFrame), AsmError>;
     pub fn play(jobs: &JobSystem, design: DesignSnapshot, eval: Arc<Evaluated>, study: MotionStudy,
                 contact: Option<Arc<dyn ContactCheck>>) -> JobHandle<Playback, AsmError>;
 }
@@ -561,7 +606,7 @@ pub fn link() {}
 | ASM-11 | Joint tools UI: Joint dialog (type, two origin picks with keypoint hover snapping, align fields, limits tab, animate preview), Joint Origin dialog, edit joint, joint glyph overlay (RND-07) | ASM-03, ASM-02, UI-05, UI-06, RND-07 | P1 | Done | 1. Kittest: pick the pin's circular edge, then the hole's → preview snaps; OK gives `AddFeature` + `SetOccurrenceTransforms` in one undo entry and leaves nothing pending. 2. Hover keypoints update within one frame. 3. Each joint shows one glyph at its origin with the type icon (overlay count test). 4. Editing a joint's type from revolute to slider keeps its origins. |
 | ASM-12 | Joint-aware drag in the viewport: drag tool on `AsmDrag`, rest value on release, limit/stop feedback, DOF arrows on glyphs, scene placement overlay during drag; release gives a pending move | ASM-04, ASM-11 | P1 | Done | 1. Kittest on the 4-bar: dragging the coupler moves crank and rocker consistently (positions vs ASM-04 golden within 1e-9) and commits one `SetPendingPositions` undo entry holding every occurrence that moved and the joint states; Capture Position then stores the same values (1e-12); Revert restores the pre-drag placements. 2. A revolute with limits 0..90° stops at 90° and the status bar says why. 3. A joint with `rest` returns to it on release. 4. No recompute runs during the drag (counter); UI frame < 16 ms. |
 | ASM-05 | As-built joints, rigid groups: features `assembly.as_built_joint` (captured frame) and `assembly.rigid_group`, rigid-cluster substitution, dialogs | ASM-04, ASM-11 | P1 | Done | 1. An as-built revolute between two occurrences changes no placement on creation (1e-12), then a drag rotates about the picked axis only. 2. A rigid group of 3 occurrences moves as one (relative transforms unchanged within 1e-12); `AsmStats::clusters` shows the substitution. 3. A rigid group that contradicts a rigid joint reports `Overconstrained`. |
-| ASM-06 | Motion links, drive joints, motion study: `assembly.motion_link`, link residual, Drive Joints tool, `motion::MotionStudy` ExtRecord, playback job, Motion Study panel with "use this frame" (pending move) | ASM-04, ASM-12 | P2 | Todo | 1. Gear pair linked 2:1 driven through 5 turns: phase error < 1e-9 rad. 2. Rack and pinion (revolute ↔ slider, 360° ↔ 2π·10 mm) tracks within 1e-9 mm. 3. Drive Joints sets 45° exactly and commits one `SetPendingPositions` undo entry; a motion-study "use this frame" does the same for that frame. 4. 4-bar motion study, 360 steps: playback job < 200 ms; frames equal the ASM-04 golden values. 5. A study survives save/load and undo. |
+| ASM-06 | Motion links, drive joints, motion study: `assembly.motion_link`, link residual, Drive Joints tool, `motion::MotionStudy` ExtRecord, playback job, Motion Study panel with "use this frame" (pending move) | ASM-04, ASM-12 | P2 | Review | 1. Gear pair linked 2:1 driven through 5 turns: phase error < 1e-9 rad. 2. Rack and pinion (revolute ↔ slider, 360° ↔ 2π·10 mm) tracks within 1e-9 mm. 3. Drive Joints sets 45° exactly and commits one `SetPendingPositions` undo entry; a motion-study "use this frame" does the same for that frame. 4. 4-bar motion study, 360 steps: playback job < 200 ms; frames equal the ASM-04 golden values. 5. A study survives save/load and undo. |
 | ASM-07 | Contact sets: `contact::ContactConfig` ExtRecord (Off/Sets/All), `prepare` job (BREP-08 tessellation, BVHs), `MeshContact: ContactCheck`, bisection stop in `AsmDrag` and playback, Contact Sets UI | ASM-04, ASM-12, MESH-03, BREP-08 | P2 | Todo | 1. A pin on a slider joint driven into a blind hole stops at the bottom within the tessellation deviation + 1e-3 mm. 2. With mode Off nothing stops. 3. Touching faces (within tolerance) do not count as contact. 4. Drag frame with one contact pair of 2 × 100 k triangles: p95 < 8 ms. 5. `All` on 20 occurrences tests only pairs whose boxes overlap (counter) and stops correctly. |
 | ASM-08 | Linked external designs | DOC-07 | P3 | Todo | Refine before Phase 6: reference by document UUID + path hint, update/break-link semantics, naming through `BodyNaming::for_import`, interaction with SOL-16 (derive). |
 
@@ -1377,6 +1422,78 @@ blocks > 16 ms):
   hits the Windows command-line length limit in this checkout). OCCT tests not run (nothing here
   needs bodies; the `assembly.joint` refactor only moved code into shared helpers).
 
+### 2026-12-07 - ASM-06 (motion links, Drive Joints, motion studies, lane E; status Review)
+- **Landed in `amg-doc::joints`** (`drag.rs`; the link residual itself came with ASM-04):
+  - `AsmDrag::drive_to` drives several joint values together. It ramps them in sub-steps of at most
+    10° / 0.2·L (a linked joint counts too), so turns are counted; a target beyond its own limits is
+    clamped to them (`Stop::Limit`), and a sub-step that cannot be met (another joint's limit, a
+    linked limit, a dead centre, a contact) is bisected, so the mechanism goes as far as it can and
+    every joint still holds. `Stop::Blocked` names the value when no limit or contact is the cause.
+    A value that was reached is stored as exactly its target. `drive` is now a wrapper over it.
+  - `AsmDrag::{for_joint, joint_state, joints, unknowns, drive_steps, release_drives, moved,
+    finish_driven}`, `move_command`, `AsmError::Study`.
+- **Landed in `amg-features::assembly`:**
+  - `link.rs`: `assembly.motion_link` v1 (the Interfaces shape): v_b = k·v_a + c, with k from the two
+    amounts (model parameters) and c from the values captured when the link was made, so creating a
+    link moves nothing. Both joints must be in the link's component. The same joint with two of its
+    values is a screw. Builder `motion_link`.
+  - `motion.rs`: `MotionStudy` (`ExtRecord` `assembly.motion_study` v1, whole-record replace as for
+    section analyses), `play` (one job for all `steps + 1` frames, warm-started step by step,
+    progress, cancel), `Playback::command` ("use this frame"), `drive` (a long drive as a job).
+- **Landed in `amg-ui::assembly`** (own pictograms, ASSEMBLE panel, S-key search):
+  - **Motion Link** (also the editor of its timeline node): two joints by a click on their glyphs or
+    from a list, the linked value for joints with several, an amount per joint, Reverse, Animate.
+  - **Drive Joints:** joint, a field and a slider per value, live preview in the placement overlay
+    without a recompute. The values the user set are driven; the joint's other values follow, and a
+    value tied by a link (a screw) lets go when its partner is set. The dialog says which limit or
+    joint stopped it. OK = one undo entry.
+  - **Motion Study:** tracks with points (step, expression), a graph per track (click: go to the
+    step, double click: add a point), step slider, Play / Pause, speed, Once / Loop / Back and Forth,
+    "Use this Frame" (one pending move; the dialog stays open). OK saves the study as one undo entry.
+    Browser folder "Motion Studies": edit, rename, delete.
+- **Decisions and deviations:**
+  - Rest values do not apply to a driven joint or a used frame (`finish_driven`): they would undo
+    what was just set. They still apply after a viewport drag.
+  - "Motion Study panel" is a tool dialog, not a docked panel, like the other assembly tools.
+  - Playing starts at the positions on screen. After "Use this Frame", an undo or an edit the frames
+    are computed again.
+  - The tools do not ask the position guard: they need no captured positions.
+- **Busy feedback (owner rule):** every study is computed by a job with a progress bar and a stop
+  button; the UI thread only reads finished frames. A drive runs on the UI thread only when it is
+  short (sub-steps x unknowns³ ≤ 260 000 and ≤ 100 sub-steps): 440° of the 4-bar takes 5 ms, 15 to
+  19 ms when it is blocked on the way; anything longer is a job. Longest UI frame in the kittests: 1.7 ms during a
+  drive of 100 000 turns, 2.3 ms during a 10 000-step study (which took 1.0 to 1.1 s).
+- **Leftovers:**
+  1. Renaming a parameter does not rewrite expressions in study records (`rename_param` rewrites
+     parameters only). The study then says which expression fails.
+  2. Contact (`play`'s `contact`) reverts the whole step; bisecting to the contact is ASM-07. The UI
+     passes no contact check yet.
+  3. Joints between the inner parts of a moved sub-assembly and its outside are not solved in a
+     frame, only by the recompute after the commit (as in a drag).
+  4. A link between joints of different components is refused.
+- **Tests and numbers** (`amg-features/tests/assembly_motion.rs`, 12; `amg-ui/tests/assembly_motion.rs`,
+  11 kittests; unit tests for tracks, the player and row keys):
+  1. `dw1_a_gear_pair_linked_2_to_1_stays_in_phase_over_five_turns`: worst angle / phase error
+     1.8e-15 rad (budget 1e-9).
+  2. `dw2_a_rack_and_pinion_tracks_2_pi_r_per_turn`: worst slide error 1.4e-14 mm over two turns
+     (budget 1e-9), off axis 0.
+  3. `dw3_drive_joints_sets_45_degrees_exactly_in_one_pending_move` (typed "45 deg", OK): the stored
+     value is bit-equal to π/4, one undo entry "Drive Joints" = [`SetPendingPositions`], no recompute
+     during the preview, undo restores. `dw3_use_this_frame_commits_one_pending_move_for_that_frame`
+     (4-bar, step 90 of 360): one undo entry = [`SetPendingPositions`] with the three transforms of
+     the shown frame (bit-equal) and the crank at exactly π/2.
+  4. `dw4_a_four_bar_study_of_360_steps_matches_the_golden_within_the_budget`: playback job median
+     40 ms, max 46 ms (budget 200 ms, asserted under `AMG_STRICT_TIMING=1`); 36 golden rows, worst
+     rocker error 2.4e-11 rad; worst placement entry against the closed form 2.9e-13.
+  5. `dw5_a_study_survives_save_load_and_undo`.
+  Also: screw link, links as parameters, refused links, own / linked limits, dead centre, rest
+  values, two independent mechanisms, stops and contacts in a playback, cancel, glyph picks, link
+  preview and edit, player modes, stop buttons, browser rows.
+  `cargo nextest run -p amg-doc`: 325 passed, 2 skipped; `-p amg-features`: 742 passed, 1 skipped;
+  `-p amg-ui --features testing`: 763 passed, 2 skipped (existing tests, goldens and snapshots
+  unchanged); `-p amg-script --test features`: 8 passed (new `assembly.motion_link` fixture). `cargo
+  clippy --workspace --all-targets -- -D warnings` and `cargo fmt -p <crate> --check` clean.
+
 ## Interface changes
 Changes this spec needs in S01 (lane E; the ASM-13 ones are copied to S01, 2026-11-10; to be copied into S01's Interface changes by the
 owning agent; all additive except where marked):
@@ -1457,6 +1574,15 @@ owning agent; all additive except where marked):
     `AsmPrepError::Invalid(String)`.
   - `amg-ui` framework (lane D, S11): `icons::cmd::ASSEMBLY_AS_BUILT_JOINT`,
     `ASSEMBLY_RIGID_GROUP` (two generated pictograms).
+- **2026-12-07, ASM-06** (additive; recorded in S01 and S11 Interface changes the same day):
+  - `amg-doc` (S01): `AsmDrag::{for_joint, drive_to, drive_steps, release_drives, unknowns, joints,
+    joint_state, moved, finish_driven}`, `AsmDrag: Clone`, `Drive`, `MAX_TURN`, `move_command`,
+    `Stop::Blocked`, `AsmError::Study`, `From<amg_core::Cancelled>` and `amg_core::Diagnostic` for
+    `AsmError`. `Stop` is matched exhaustively by callers: one new arm in `amg-ui::assembly::drag`.
+  - `amg-features::assembly` (lane E): `MotionLinkFeature`, `MOTION_LINK_KIND`, `motion_link`,
+    `motion`.
+  - `amg-ui` framework (lane D, S11): `icons::cmd::ASSEMBLY_{DRIVE_JOINTS, MOTION_LINK,
+    MOTION_STUDY}` (three generated pictograms).
 Requests this spec makes of other specs are listed under Interfaces → "Needed from other specs".
 
 ### 2026-11-30 - UI-24 command icons (S11, lane D)

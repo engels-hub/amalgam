@@ -310,6 +310,16 @@ icon("assembly-as-built-joint", COMP(2, 12, 8, RES), COMP(10, 4, 8), circle(10, 
      P("M15 19h6M18 16v6", 'stroke-width="2"'))
 icon("assembly-rigid-group", poly([(1.5, 1.5), (22.5, 1.5), (22.5, 22.5), (1.5, 22.5)], DASH), COMP(4, 11, 6, RES),
      COMP(13, 9, 6), COMP(8, 20, 5, RES), line(10, 12, 13, 12, THIN), line(10, 17, 10, 18, THIN))
+# ASM-06: Motion Link (two joints tied by a belt, turning together), Drive Joints (a link swung
+# about its joint to a new angle) and Motion Study (a joint value over steps, with a play mark).
+icon("assembly-motion-link", circle(7, 15, 5, RES), dot(7, 15, 1.3), circle(18, 8, 3), dot(18, 8, 1),
+     line(4.4, 10.7, 16.4, 5.5, DASH), line(9.6, 19.3, 19.6, 10.6, DASH),
+     P("M2 7a8 8 0 0 1 5-3.5", ""), head(4.5, 4.6, 7.3, 3.4, 2.2))
+icon("assembly-drive-joints", circle(5, 19, 2.6), dot(5, 19, 1.1), line(7.6, 19, 21, 19, DASH),
+     poly([(5.7, 15.3), (14, 4.2), (17.2, 6.6), (8.4, 17.6)], RES), P("M18.5 16a14 14 0 0 0-2.6-6.2", ""),
+     head(17.4, 12, 15.7, 9.4, 2.4))
+icon("assembly-motion-study", P("M3 3v18h18"), P("M3 17c4 0 4-9 8-9s4 5 9 2"), dot(11, 8, 1.6),
+     poly([(13, 13.5), (13, 19), (18, 16.25)], RES))
 
 # ============================ construct ===================================================
 # Base vocabulary: plane = filled parallelogram, axis = line with dash-dot, point = dot.

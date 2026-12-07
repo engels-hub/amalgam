@@ -4341,3 +4341,10 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
   fails now and then (1 of 40 runs on its own; also seen in AM-15 and IMP-10). `computing_node`
   maps progress 0 to node 0, so a frame drawn before the first fast node finishes shows the ring on
   it, and the test allows the ring on the slow node only.
+
+### 2026-12-07 - ASM-06 (lane E, S06 Motion Link / Drive Joints / Motion Study) - additive
+- `icons::cmd::ASSEMBLY_SET` gains `ASSEMBLY_DRIVE_JOINTS`, `ASSEMBLY_MOTION_LINK` and
+  `ASSEMBLY_MOTION_STUDY` (assets `assets/icons/cmd/assembly-{drive-joints, motion-link,
+  motion-study}.svg`, generator lines in `gen_cmd_icons.py`; only these files were written).
+- No other framework change: the three tools, the timeline info and the "Motion Studies" browser
+  folder use the existing registrar calls.

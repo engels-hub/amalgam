@@ -27,9 +27,9 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use amg_core::{Dimension, Point3, Vec3};
+use amg_core::{Point3, Vec3};
 use amg_doc::joints::{
-    AsmDrag, AsmError, AsmItem, DragTarget, JointEval, JointState, Stop, ValueSel,
+    AsmDrag, AsmError, AsmItem, DragTarget, JointEval, JointState, Limits, Stop, ValueSel,
 };
 use amg_doc::{Command, ComponentId, Evaluated, FeatureId, OccPath, OccurrenceId, Placements};
 
@@ -233,14 +233,14 @@ impl DragTool {
                 value: ValueSel::Rotation,
                 text: format!("Stopped: {} touches {}", self.name(a), self.name(b)),
             }),
-            None => None,
+            // Only a driven value is blocked ([`AsmDrag::drive_to`]), not a pulled point.
+            Some(Stop::Blocked(..)) | None => None,
         };
         self.stopped = frame.stopped;
         self.placements = Some(frame.placements);
         self.dirty = true;
     }
 
-    /// "Stopped: Joint2 reached its maximum rotation (90 deg)".
     /// The name of the last occurrence of `path`.
     fn name(&self, path: &[OccurrenceId]) -> String {
         path.last()
@@ -248,15 +248,15 @@ impl DragTool {
             .unwrap_or_default()
     }
 
+    /// "Stopped: Joint2 reached its maximum rotation (90 deg)".
     fn limit_text(&self, p: &Placements, f: FeatureId, sel: ValueSel) -> String {
         let label = self
             .labels
             .get(&f)
             .cloned()
             .unwrap_or_else(|| format!("Joint {}", f.0));
-        let what = value_name(sel);
         let Some((j, value)) = joint_value(&self.evaluated, &self.seeds, p, f, sel) else {
-            return format!("Stopped: {label} reached a {what} limit");
+            return limit_message(&label, sel, None, &self.units);
         };
         let limits = j
             .limits
@@ -264,19 +264,7 @@ impl DragTool {
             .find(|(s, _)| *s == sel)
             .map(|(_, l)| *l)
             .unwrap_or_default();
-        let ends = [("minimum", limits.min), ("maximum", limits.max)];
-        let (end, bound) = ends
-            .iter()
-            .filter_map(|(n, b)| b.map(|b| (*n, b)))
-            .min_by(|x, y| (x.1 - value).abs().total_cmp(&(y.1 - value).abs()))
-            .unwrap_or(("limit", value));
-        let dim = if sel.is_angle() {
-            Dimension::ANGLE
-        } else {
-            Dimension::LENGTH
-        };
-        let shown = crate::manip::field_text(bound, dim, &self.units);
-        format!("Stopped: {label} reached its {end} {what} ({shown})")
+        limit_message(&label, sel, Some((limits, value)), &self.units)
     }
 
     /// The status text: why it stopped, or why it cannot move, or how to use it.
@@ -360,8 +348,30 @@ impl DragTool {
     }
 }
 
+/// "Stopped: Joint2 reached its maximum rotation (90 deg)": the end of the limits nearest to
+/// the value. `at` is the limits and the value where it stopped, if known.
+pub(super) fn limit_message(
+    label: &str,
+    sel: ValueSel,
+    at: Option<(Limits, f64)>,
+    units: &amg_doc::UnitPrefs,
+) -> String {
+    let what = value_name(sel);
+    let Some((limits, value)) = at else {
+        return format!("Stopped: {label} reached a {what} limit");
+    };
+    let ends = [("minimum", limits.min), ("maximum", limits.max)];
+    let (end, bound) = ends
+        .iter()
+        .filter_map(|(n, b)| b.map(|b| (*n, b)))
+        .min_by(|x, y| (x.1 - value).abs().total_cmp(&(y.1 - value).abs()))
+        .unwrap_or(("limit", value));
+    let shown = crate::manip::field_text(bound, super::joint::dim_of(sel), units);
+    format!("Stopped: {label} reached its {end} {what} ({shown})")
+}
+
 /// The display name of an occurrence: its name, else its component's.
-fn occurrence_name(env: &CmdEnv<'_>, o: OccurrenceId) -> String {
+pub(super) fn occurrence_name(env: &CmdEnv<'_>, o: OccurrenceId) -> String {
     env.design.occurrence(o).map_or_else(
         || format!("Component {}", o.0),
         |d| {
@@ -373,7 +383,7 @@ fn occurrence_name(env: &CmdEnv<'_>, o: OccurrenceId) -> String {
 }
 
 /// Lower-case name of a joint value.
-fn value_name(sel: ValueSel) -> &'static str {
+pub(super) fn value_name(sel: ValueSel) -> &'static str {
     match sel {
         ValueSel::Rotation => "rotation",
         ValueSel::Slide => "slide",
@@ -412,7 +422,7 @@ fn joint_value(
 }
 
 /// The timeline label of every node ("Joint2").
-fn node_labels(
+pub(super) fn node_labels(
     design: &amg_doc::Design,
     registry: &crate::UiRegistry,
 ) -> HashMap<FeatureId, String> {

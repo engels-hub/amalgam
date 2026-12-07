@@ -6,7 +6,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use amg_core::Transform;
-use amg_doc::{ComponentId, Design, DesignMode, Evaluated, OccurrenceId, Placements, Revision};
+use amg_doc::{
+    ComponentId, Design, DesignMode, Evaluated, ExtKey, OccurrenceId, Placements, Revision,
+};
 
 use crate::app::AppCx;
 use crate::layer::{DocLayer, LayerOut};
@@ -48,6 +50,8 @@ pub struct AssemblyLayer {
     /// the ones they were last found in.
     glyph_placements: Option<Arc<Placements>>,
     glyphs_placed: Option<Arc<Placements>>,
+    /// The saved motion study the next Motion Study tool opens (ASM-06).
+    pending_study: Option<ExtKey>,
 }
 
 impl Default for AssemblyLayer {
@@ -64,6 +68,7 @@ impl Default for AssemblyLayer {
             glyphs_seen: None,
             glyph_placements: None,
             glyphs_placed: None,
+            pending_study: None,
         }
     }
 }
@@ -123,6 +128,16 @@ impl AssemblyLayer {
             self.glyphs_placed = Some(Arc::clone(placements));
         }
         super::glyphs::draw_glyphs(out, &self.glyphs);
+    }
+
+    /// The next Motion Study tool edits the study under `key` (ASM-06).
+    pub(super) fn request_study(&mut self, key: ExtKey) {
+        self.pending_study = Some(key);
+    }
+
+    /// The study to edit, once.
+    pub(super) fn take_study(&mut self) -> Option<ExtKey> {
+        self.pending_study.take()
     }
 
     /// The Position panel is open.

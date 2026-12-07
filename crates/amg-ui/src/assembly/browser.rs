@@ -8,7 +8,7 @@ use amg_doc::{BodyId, ComponentId, DocEvent, FeatureId, OccurrenceId};
 
 use super::actions::{self, Destination};
 use super::state::AssemblyLayer;
-use super::{icon_ids, labels};
+use super::{icon_ids, labels, study};
 use crate::app::{AppCx, CmdEnv};
 use crate::browser::{
     BrowserAnchor, BrowserNode, BrowserProvider, NodeKey, RowDecoration, RowItem, RowItemKind,
@@ -56,7 +56,7 @@ fn component_of(env: &CmdEnv<'_>, row: Row) -> Option<ComponentId> {
     }
 }
 
-/// The assembly provider: no nodes of its own.
+/// The assembly provider: the "Motion Studies" folder (ASM-06) and the row decoration.
 #[derive(Debug)]
 pub(super) struct AssemblyRows;
 
@@ -65,11 +65,38 @@ impl BrowserProvider for AssemblyRows {
         "assembly"
     }
 
-    fn affected_by(&self, _ev: &DocEvent) -> bool {
-        false
+    fn affected_by(&self, ev: &DocEvent) -> bool {
+        study::affects_rows(ev)
     }
 
-    fn build(&self, _env: &CmdEnv<'_>, _anchor: &BrowserAnchor, _out: &mut Vec<BrowserNode>) {}
+    fn build(&self, env: &CmdEnv<'_>, anchor: &BrowserAnchor, out: &mut Vec<BrowserNode>) {
+        if *anchor == BrowserAnchor::Root {
+            out.extend(study::folder(env));
+        }
+    }
+
+    fn rename(&self, node: &NodeKey, name: &str, cx: &mut AppCx<'_>) {
+        if let Some(k) = study::key_of_row(node) {
+            study::rename(cx, k, name);
+        }
+    }
+
+    fn double_click(&self, node: &NodeKey, cx: &mut AppCx<'_>) {
+        if let Some(k) = study::key_of_row(node) {
+            study::edit(cx, k);
+        }
+    }
+
+    fn context_menu(&self, node: &NodeKey, ui: &mut egui::Ui, cx: &mut AppCx<'_>) {
+        let Some(k) = study::key_of_row(node) else {
+            return;
+        };
+        if entry(ui, study::labels::EDIT) {
+            study::edit(cx, k);
+        } else if entry(ui, labels::DELETE) {
+            study::delete(cx, k);
+        }
+    }
 
     fn decorate(&self, env: &CmdEnv<'_>, node: &BrowserNode, out: &mut RowDecoration) {
         let Some(row) = parse(&node.key) else {
