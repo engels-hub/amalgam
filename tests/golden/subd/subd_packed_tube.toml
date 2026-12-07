@@ -1,0 +1,18 @@
+# SubD → B-rep conversion of subd_packed_tube (S09 FRM-06). Written by `AMG_BLESS=1`.
+
+[patches]
+patches = 2
+ev_patches = 0
+extraordinary_vertices = 0
+max_g1_angle_ev = 0.0
+max_deviation_ev = 0.0
+
+[brep]
+solids = 0
+faces = 2
+edges = 6
+vertices = 4
+volume = 0.0
+area = 1699.895594982234
+bbox_min = [-9.023689370621836, -9.023689370621826, -0.0000001]
+bbox_max = [9.023689370621828, 9.023689370621826, 30.000000100000037]

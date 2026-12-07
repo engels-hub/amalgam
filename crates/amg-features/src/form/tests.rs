@@ -571,7 +571,11 @@ mod brep_naming {
 
     /// A 30 mm box form, 3 × 3 quads per side, all 12 cube edges infinitely sharp.
     fn creased_box() -> SubdCage {
-        let n = 3;
+        creased_box_of(3)
+    }
+
+    /// As [`creased_box`], `n × n` quads of 10 mm per side.
+    fn creased_box_of(n: u32) -> SubdCage {
         let (lat, faces) = lattice_box(n);
         let mut b = CageBuilder::new(SubdOptions::default());
         for c in &lat {
@@ -700,6 +704,224 @@ mod brep_naming {
             "the same fillet topology"
         );
         golden("subd_to_brep_fillet_after_edit", &after);
+    }
+
+    fn packed() -> BrepOpts {
+        BrepOpts {
+            packed: true,
+            ..BrepOpts::default()
+        }
+    }
+
+    fn volume(s: &amg_brep::Shape) -> f64 {
+        default_kernel().mass_props(s).unwrap().volume
+    }
+
+    /// `cage` with every side bulged and its cube edges curved.
+    fn bulged(cage: &SubdCage, size: f64) -> SubdCage {
+        let c = Point3::splat(0.5 * size);
+        let moved: Vec<_> = cage
+            .vertices()
+            .map(|v| {
+                let d = cage.position(v) - c;
+                let r = (d.length() / size).powi(2);
+                (v, c + d * (1.25 - 0.35 * r))
+            })
+            .collect();
+        cage.with_positions(&moved).unwrap()
+    }
+
+    /// A fillet on the edge nearest `near` of the converted `cage`: the volume it removed, the
+    /// solid and the fillet's health, or why it failed.
+    fn try_fillet(
+        cage: &SubdCage,
+        o: BrepOpts,
+        near: [f64; 3],
+        radius: &str,
+    ) -> Result<(f64, amg_brep::Shape, Health), String> {
+        let mut fx = Fixture::new();
+        crate::solid::link();
+        let f = fx.add(FormFeature::new(cage.clone()));
+        fx.add(FormConvertFeature::brep(body(f), o));
+        fx.recompute();
+        let before = volume(&shape(&fx, body(f)));
+        let e = pick_edge(&fx, body(f), near);
+        let fil = fx.add(Fillet::constant(vec![e], radius));
+        fx.recompute();
+        match fx.health(fil) {
+            Health::Error(d) => Err(d.message),
+            h => {
+                let s = shape(&fx, body(f));
+                let check = default_kernel().check(&s, &amg_brep::CheckOpts::default());
+                assert!(check.valid, "{check:?}");
+                Ok((before - volume(&s), s, h))
+            }
+        }
+    }
+
+    /// FRM-11 Done-when 4: a 3 mm fillet (and larger ones) along a box-form edge works on the
+    /// packed solid, in one kernel call. The unpacked solid is tried too; where it works, both
+    /// remove the same volume (the table in the S09 refinement log has its outcomes).
+    #[test]
+    fn packed_fillet_along_a_box_form_edge() {
+        let cases = [
+            ("box 3", creased_box(), [15.0, 0.0, 30.0]),
+            ("box 6", creased_box_of(6), [29.0, 0.0, 60.0]),
+            (
+                "bulged 6",
+                bulged(&creased_box_of(6), 60.0),
+                [29.0, -2.2, 62.2],
+            ),
+        ];
+        for (name, cage, near) in &cases {
+            for radius in ["3 mm", "8 mm", "12 mm"] {
+                let pack = try_fillet(cage, packed(), *near, radius);
+                let (v, s, h) = pack.unwrap_or_else(|e| panic!("{name} {radius} packed: {e}"));
+                assert_eq!(h, Health::Ok, "{name} {radius}: the direct fillet");
+                assert_eq!(s.count(SubKind::Face), 7, "{name} {radius}");
+                match try_fillet(cage, BrepOpts::default(), *near, radius) {
+                    Ok((v1, s1, h1)) => {
+                        eprintln!(
+                            "{name} {radius}: packed {v} mm3; unpacked {v1} mm3, {} faces, {h1:?}",
+                            s1.count(SubKind::Face)
+                        );
+                        assert!((v - v1).abs() <= 1e-4 * v, "{name} {radius}: {v} vs {v1}");
+                    }
+                    Err(e) => eprintln!("{name} {radius}: packed {v} mm3; unpacked fails: {e}"),
+                }
+                if (*name, radius) == ("bulged 6", "3 mm") {
+                    golden("subd_packed_fillet", &s);
+                }
+            }
+        }
+    }
+
+    /// The warnings of a feature.
+    fn warnings(h: &Health) -> Vec<String> {
+        match h {
+            Health::Ok => Vec::new(),
+            Health::Warning(d) => d.iter().map(|d| d.message.clone()).collect(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A 3 mm fillet on the top edge at y = 30 of the converted `from`, then the form edited to
+    /// `to`: the fillet's health and the match of its edge (`None` when it is lost).
+    fn fillet_after_edit(
+        from: &SubdCage,
+        to: &SubdCage,
+        o: BrepOpts,
+    ) -> (Health, Option<MatchQuality>) {
+        let mut fx = Fixture::new();
+        crate::solid::link();
+        let f = fx.add(FormFeature::new(from.clone()));
+        let conv = fx.add(FormConvertFeature::brep(body(f), o));
+        fx.recompute();
+        let merged = warnings(&fx.health(conv));
+        assert_eq!(merged.len(), usize::from(o.packed), "{merged:?}");
+        assert!(merged.iter().all(|w| w.contains("merged")), "{merged:?}");
+        let e = pick_edge(&fx, body(f), [15.0, 30.0, 30.0]);
+        assert!(format!("{:?}", e.name).contains(FORM_FACE_ROLE));
+        let fil = fx.add(Fillet::constant(vec![e], "3 mm"));
+        fx.recompute();
+        assert_eq!(fx.health(fil), Health::Ok);
+        fx.edit(f, FormFeature::new(to.clone()));
+        fx.recompute();
+        let record = &fx.doc.evaluated().node(fil).unwrap().resolutions[0];
+        let quality = record.result.as_ref().ok().map(|r| r[0].quality);
+        (fx.health(fil), quality)
+    }
+
+    /// Names of packed faces (note §7.6). Moving vertices keeps them. A crease that regroups the
+    /// cage faces can change them: the edge is found by its shape when its old name is gone, and
+    /// the fillet fails when the name now belongs to another face. The unpacked conversion keeps
+    /// the reference in every case.
+    #[test]
+    fn packed_names_survive_moves_but_not_every_topology_edit() {
+        let plain = creased_box();
+        let moved: Vec<_> = plain
+            .vertices()
+            .filter(|&v| plain.position(v).z.abs() < 1e-9)
+            .map(|v| (v, plain.position(v) - Vec3::new(0.0, 0.0, 6.0)))
+            .collect();
+        let moved = plain.with_positions(&moved).unwrap();
+        // A crease across the top at y = 20: the filleted edge's side of it gets a new lowest
+        // face, the other side keeps the name.
+        let across: Vec<_> = plain
+            .edges()
+            .filter(|&e| {
+                plain.edge_vertices(e).iter().all(|&v| {
+                    let p = plain.position(v);
+                    (p.z - 30.0).abs() < 1e-9 && (p.y - 20.0).abs() < 1e-9
+                })
+            })
+            .collect();
+        assert_eq!(across.len(), 3);
+        let creased = plain
+            .with_edge_sharpness(&across, SHARPNESS_INFINITE)
+            .unwrap();
+        for (from, to) in [(&plain, &moved), (&plain, &creased), (&creased, &plain)] {
+            let (h, q) = fillet_after_edit(from, to, BrepOpts::default());
+            assert_eq!((h, q), (Health::Ok, Some(MatchQuality::Exact)));
+        }
+        let (h, q) = fillet_after_edit(&plain, &moved, packed());
+        assert_eq!((h, q), (Health::Ok, Some(MatchQuality::Exact)));
+        let (h, q) = fillet_after_edit(&creased, &plain, packed());
+        assert_eq!(q, Some(MatchQuality::FingerprintOnly), "{h:?}");
+        assert!(!warnings(&h).is_empty());
+        let (h, q) = fillet_after_edit(&plain, &creased, packed());
+        assert_eq!(q, None);
+        assert!(matches!(h, Health::Error(_)), "{h:?}");
+    }
+
+    /// Closed strips (two faces that share two edges) and faces with several neighbours along a
+    /// side convert to a solid whose faces and edges all have different names. An unpacked
+    /// conversion has no packed warning.
+    #[test]
+    fn packed_closed_strips_have_unique_names() {
+        let (around, tube) = (12u32, 6u32);
+        let mut pos = Vec::new();
+        for i in 0..around {
+            for j in 0..tube {
+                let a = std::f64::consts::TAU * f64::from(i) / f64::from(around);
+                let b = std::f64::consts::TAU * f64::from(j) / f64::from(tube);
+                let r = 20.0 + 6.0 * b.cos();
+                pos.push(Point3::new(r * a.cos(), r * a.sin(), 6.0 * b.sin()));
+            }
+        }
+        let at = |i: u32, j: u32| (i % around) * tube + j % tube;
+        let faces: Vec<Vec<u32>> = (0..around)
+            .flat_map(|i| (0..tube).map(move |j| (i, j)))
+            .map(|(i, j)| vec![at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)])
+            .collect();
+        let torus =
+            SubdCage::from_polygons(&pos, &faces, SubdOptions::default(), &Tolerance::DEFAULT)
+                .unwrap();
+        for (name, cage, want) in [("torus", torus, 4), ("c1", c1(), 34)] {
+            let mut fx = Fixture::new();
+            let f = fx.add(FormFeature::new(cage));
+            let conv = fx.add(FormConvertFeature::brep(body(f), packed()));
+            fx.recompute();
+            assert_eq!(warnings(&fx.health(conv)).len(), 1, "{name}");
+            let s = shape(&fx, body(f));
+            assert_eq!(s.count(SubKind::Face), want, "{name}");
+            let ev: &amg_doc::Evaluated = fx.doc.evaluated();
+            for (kind, sub) in [
+                (TopoKind::Face, SubKind::Face),
+                (TopoKind::Edge, SubKind::Edge),
+            ] {
+                let names: std::collections::HashSet<String> = (0..s.count(sub))
+                    .map(|i| {
+                        let r = topo_ref_at(ev, default_kernel(), body(f), kind, i).unwrap();
+                        format!("{:?}", r.name)
+                    })
+                    .collect();
+                assert_eq!(names.len(), s.count(sub) as usize, "{name}: {kind:?} names");
+            }
+            fx.edit(conv, FormConvertFeature::brep(body(f), BrepOpts::default()));
+            fx.recompute();
+            assert_eq!(fx.health(conv), Health::Ok, "{name} unpacked");
+        }
     }
 
     /// Topology and volume of `s` against `tests/golden/subd/<case>.toml` (`AMG_BLESS=1`

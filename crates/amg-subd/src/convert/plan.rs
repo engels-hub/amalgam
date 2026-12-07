@@ -131,6 +131,17 @@ pub(crate) struct Domain {
     pub own_level: u8,
 }
 
+impl Domain {
+    /// Depth of the patch table's quadtree in the domain (0: a single polynomial).
+    pub fn depth(&self) -> u8 {
+        self.leaves
+            .iter()
+            .map(|(_, s)| level_of(*s))
+            .max()
+            .unwrap_or(0)
+    }
+}
+
 /// The domains around one extraordinary point.
 #[derive(Clone, Debug)]
 pub(crate) struct Group {

@@ -5,7 +5,8 @@ use amg_core::{Point3, Vec3};
 use amg_nurbs::{Grid, KnotVector, NurbsSurface, NurbsSurface3};
 
 use super::ExtraordinaryMode;
-use super::plan::Domain;
+use super::pack::{Grid as PatchGrid, GridMap};
+use super::plan::{Domain, Plan};
 use crate::error::SubdError;
 use crate::eval::{PatchTable, SurfaceEval};
 
@@ -44,7 +45,7 @@ pub(crate) fn build(
     let exact = |st: [f64; 2]| table.eval(d.map.face, d.map.root_sub, d.map.uv(st));
     let h = if d.ev.is_some() { d.map.h } else { 0.0 };
     let (us, vs) = knot_lines(d, h);
-    let (ku, kv) = (flatten(&us, h), flatten(&vs, h));
+    let (ku, kv) = (flatten(&us, h, 1.0), flatten(&vs, h, 1.0));
     // Bézier net of every cell but the corner cell.
     let nets: Vec<Vec<Option<Net>>> = (0..us.len() - 1)
         .map(|a| {
@@ -58,8 +59,92 @@ pub(crate) fn build(
         })
         .collect();
     let (nu, nv) = (ku.len() - 4, kv.len() - 4);
-    let cu: Vec<(usize, [f64; 4])> = (0..nu).map(|i| dual(&ku, &us, i, h > 0.0)).collect();
-    let cv: Vec<(usize, [f64; 4])> = (0..nv).map(|j| dual(&kv, &vs, j, h > 0.0)).collect();
+    let mut poles = control_points((&ku, &kv), (&us, &vs), &nets, h > 0.0);
+    if h > 0.0 {
+        let o = d.map.uv([0.0, 0.0]);
+        let axis = |st: [f64; 2]| {
+            let q = d.map.uv(st);
+            [q[0] - o[0], q[1] - o[1]]
+        };
+        let axes = [axis([1.0, 0.0]), axis([0.0, 1.0])];
+        corner(&exact, &mut poles, (&ku, &kv), nv, h, axes, mode)?;
+    }
+    Ok(Built {
+        surface: surface(&ku, &kv, nu, nv, poles)?,
+    })
+}
+
+/// Builds the surface of a packed grid on `[0, w] × [0, h]`, one unit square per cage quad:
+/// the cells of all its domains on one pair of knot vectors with simple interior knots.
+pub(crate) fn build_grid(
+    table: &PatchTable,
+    plan: &Plan,
+    g: &PatchGrid,
+    map: &GridMap,
+) -> Result<Built, SubdError> {
+    let rows = g.size[1];
+    let mut lines = [Vec::new(), Vec::new()];
+    for (c, (cell, m)) in g.cells.iter().zip(&map.cells).enumerate() {
+        let at = [(c / rows) as f64, (c % rows) as f64];
+        for (lo, s) in &plan.domains[cell.domain].leaves {
+            for q in [m.local(*lo), m.local([lo[0] + s, lo[1] + s])] {
+                lines[0].push(at[0] + q[0]);
+                lines[1].push(at[1] + q[1]);
+            }
+        }
+    }
+    for l in &mut lines {
+        // Whole numbers plus dyadic fractions: exact in f64.
+        l.sort_by(f64::total_cmp);
+        l.dedup();
+    }
+    let [us, vs] = lines;
+    let (ku, kv) = (
+        flatten(&us, 0.0, g.size[0] as f64),
+        flatten(&vs, 0.0, rows as f64),
+    );
+    let span = |l: &[f64], a: usize| {
+        let cell = l[a].floor();
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a cell index"
+        )]
+        (cell as usize, [l[a] - cell, l[a + 1] - cell])
+    };
+    let nets: Vec<Vec<Option<Net>>> = (0..us.len() - 1)
+        .map(|a| {
+            let (i, u) = span(&us, a);
+            (0..vs.len() - 1)
+                .map(|b| {
+                    let (j, v) = span(&vs, b);
+                    let m = &map.cells[i * rows + j];
+                    Some(cell_net(
+                        |st| table.eval(m.face, m.root_sub, m.uv(st)).point,
+                        u,
+                        v,
+                    ))
+                })
+                .collect()
+        })
+        .collect();
+    let poles = control_points((&ku, &kv), (&us, &vs), &nets, false);
+    Ok(Built {
+        surface: surface(&ku, &kv, ku.len() - 4, kv.len() - 4, poles)?,
+    })
+}
+
+/// The B-spline control points (`u` major) over the cells' Bézier nets; those that only the
+/// missing corner cell determines stay zero.
+fn control_points(
+    (ku, kv): (&[f64], &[f64]),
+    (us, vs): (&[f64], &[f64]),
+    nets: &[Vec<Option<Net>>],
+    corner: bool,
+) -> Vec<Point3> {
+    let (nu, nv) = (ku.len() - 4, kv.len() - 4);
+    let cu: Vec<(usize, [f64; 4])> = (0..nu).map(|i| dual(ku, us, i, corner)).collect();
+    let cv: Vec<(usize, [f64; 4])> = (0..nv).map(|j| dual(kv, vs, j, corner)).collect();
     let mut poles = vec![Point3::ZERO; nu * nv];
     for (i, (a, wu)) in cu.iter().enumerate() {
         for (j, (b, wv)) in cv.iter().enumerate() {
@@ -74,18 +159,7 @@ pub(crate) fn build(
             }
         }
     }
-    if h > 0.0 {
-        let o = d.map.uv([0.0, 0.0]);
-        let axis = |st: [f64; 2]| {
-            let q = d.map.uv(st);
-            [q[0] - o[0], q[1] - o[1]]
-        };
-        let axes = [axis([1.0, 0.0]), axis([0.0, 1.0])];
-        corner(&exact, &mut poles, (&ku, &kv), nv, h, axes, mode)?;
-    }
-    Ok(Built {
-        surface: surface(&ku, &kv, nu, nv, poles)?,
-    })
+    poles
 }
 
 /// Knot lines in u and v: every leaf boundary, the corner cell's lines when `h > 0` (and none
@@ -113,8 +187,8 @@ fn knot_lines(d: &Domain, h: f64) -> (Vec<f64>, Vec<f64>) {
     (us, vs)
 }
 
-/// Clamped cubic knot vector over `lines` (simple interior knots, `h` doubled).
-fn flatten(lines: &[f64], h: f64) -> Vec<f64> {
+/// Clamped cubic knot vector over `lines` from 0 to `end` (simple interior knots, `h` doubled).
+fn flatten(lines: &[f64], h: f64, end: f64) -> Vec<f64> {
     let mut k = vec![0.0; 4];
     for &x in &lines[1..lines.len() - 1] {
         k.push(x);
@@ -123,7 +197,7 @@ fn flatten(lines: &[f64], h: f64) -> Vec<f64> {
             k.push(x);
         }
     }
-    k.extend([1.0; 4]);
+    k.extend([end; 4]);
     k
 }
 

@@ -6,7 +6,7 @@ use amg_nurbs::NurbsSurface3;
 use rayon::prelude::*;
 
 use super::build::Built;
-use super::plan::{CORNER, Cross, Plan, cross};
+use super::plan::{CORNER, Cross, DomainMap, Plan, cross};
 use super::{ConversionReport, DEVIATION_BUDGET_EV, G1_BUDGET_EV};
 use crate::cage::SubdCage;
 use crate::eval::PatchTable;
@@ -17,6 +17,42 @@ const SIDE_SAMPLES: usize = 9;
 const DEV_SAMPLES: usize = 16;
 /// Fraction of a budget a vertex group must stay under before its corner cell is final.
 const MARGIN: f64 = 0.8;
+
+/// Where a domain lies on the output patches.
+pub(crate) struct Placed<'a> {
+    pub surface: &'a NurbsSurface3,
+    /// In a packed patch: its index, the domain turned into the grid's frame, and its cell.
+    pub grid: Option<(usize, DomainMap, [f64; 2])>,
+}
+
+impl<'a> Placed<'a> {
+    /// A domain with its own patch.
+    pub fn own(b: &'a Built) -> Placed<'a> {
+        Placed {
+            surface: &b.surface,
+            grid: None,
+        }
+    }
+
+    /// Parameter on [`Placed::surface`] of the point `st` of domain `m`.
+    fn param(&self, m: &DomainMap, st: [f64; 2]) -> [f64; 2] {
+        match &self.grid {
+            None => st,
+            Some((_, turned, cell)) => {
+                let q = turned.local(m.uv(st));
+                [cell[0] + q[0], cell[1] + q[1]]
+            }
+        }
+    }
+
+    /// Both domains are in the same packed patch.
+    fn joined(&self, other: &Placed<'_>) -> bool {
+        match (&self.grid, &other.grid) {
+            (Some(a), Some(b)) => a.0 == b.0,
+            _ => false,
+        }
+    }
+}
 
 /// One G1 sample: normal angle (rad), position gap (mm), at an extraordinary corner side.
 #[derive(Copy, Clone, Debug)]
@@ -41,11 +77,12 @@ fn side_point(k: usize, t: f64) -> [f64; 2] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
 }
 
-/// G1 samples of side `k` of domain `di` (empty for a boundary or infinitely sharp side).
+/// G1 samples of side `k` of domain `di` (empty for a boundary or infinitely sharp side, and
+/// inside a packed patch).
 fn side_samples(
     cage: &SubdCage,
     plan: &Plan,
-    built: &[&Built],
+    placed: &[Placed<'_>],
     di: usize,
     k: usize,
 ) -> Vec<SideSample> {
@@ -67,10 +104,13 @@ fn side_samples(
         let Some(dj) = plan.locate(face, sub, uv2, exclude) else {
             continue;
         };
+        if placed[di].joined(&placed[dj]) {
+            return Vec::new();
+        }
         let other = &plan.domains[dj];
         let st2 = other.map.local(uv2);
-        let (p1, n1) = point_normal(&built[di].surface, st);
-        let (p2, n2) = point_normal(&built[dj].surface, st2);
+        let (p1, n1) = point_normal(placed[di].surface, placed[di].param(m, st));
+        let (p2, n2) = point_normal(placed[dj].surface, placed[dj].param(&other.map, st2));
         let angle = match (n1, n2) {
             (Some(a), Some(b)) => a.cross(b).length().atan2(a.dot(b)),
             _ => std::f64::consts::PI,
@@ -90,9 +130,9 @@ fn side_samples(
 }
 
 /// Deviation of domain `di` from the limit surface, mm.
-fn deviation(table: &PatchTable, plan: &Plan, built: &[&Built], di: usize) -> f64 {
+fn deviation(table: &PatchTable, plan: &Plan, placed: &[Placed<'_>], di: usize) -> f64 {
     let d = &plan.domains[di];
-    let s = &built[di].surface;
+    let at = &placed[di];
     let h = if d.ev.is_some() { d.map.h } else { 0.0 };
     let mut worst = 0.0f64;
     for i in 0..DEV_SAMPLES {
@@ -101,7 +141,8 @@ fn deviation(table: &PatchTable, plan: &Plan, built: &[&Built], di: usize) -> f6
                 i as f64 / (DEV_SAMPLES - 1) as f64,
                 j as f64 / (DEV_SAMPLES - 1) as f64,
             ];
-            let p = s.eval(st[0], st[1]);
+            let q = at.param(&d.map, st);
+            let p = at.surface.eval(q[0], q[1]);
             let uv = d.map.uv(st);
             let dev = if st[0] < h && st[1] < h {
                 project(table, d.map.face, d.map.root_sub, uv, p)
@@ -163,7 +204,7 @@ pub(crate) fn check_groups(
     cage: &SubdCage,
     table: &PatchTable,
     plan: &Plan,
-    built: &[&Built],
+    placed: &[Placed<'_>],
     diag: f64,
     groups: &[usize],
 ) -> Vec<GroupCheck> {
@@ -176,10 +217,10 @@ pub(crate) fn check_groups(
                 .map(|&di| {
                     let angle = [0, 3]
                         .iter()
-                        .flat_map(|&k| side_samples(cage, plan, built, di, k))
+                        .flat_map(|&k| side_samples(cage, plan, placed, di, k))
                         .map(|s| s.angle)
                         .fold(0.0, f64::max);
-                    (di, angle, deviation(table, plan, built, di))
+                    (di, angle, deviation(table, plan, placed, di))
                 })
                 .collect();
             let fails = measured.iter().any(|&(_, angle, dev)| {
@@ -194,12 +235,12 @@ pub(crate) fn check_groups(
         .collect()
 }
 
-/// The full report.
+/// The full report, with one patch per domain (a packed conversion sets its own counts).
 pub(crate) fn report(
     cage: &SubdCage,
     table: &PatchTable,
     plan: &Plan,
-    built: &[&Built],
+    placed: &[Placed<'_>],
     diag: f64,
     devs: &[Option<f64>],
 ) -> ConversionReport {
@@ -207,15 +248,16 @@ pub(crate) fn report(
         .into_par_iter()
         .with_min_len(8)
         .map(|di| {
-            let dev = devs[di].unwrap_or_else(|| deviation(table, plan, built, di));
+            let dev = devs[di].unwrap_or_else(|| deviation(table, plan, placed, di));
             let sides = (0..4)
-                .flat_map(|k| side_samples(cage, plan, built, di, k))
+                .flat_map(|k| side_samples(cage, plan, placed, di, k))
                 .collect();
             (dev, plan.domains[di].ev.is_some(), sides)
         })
         .collect();
     let mut r = ConversionReport {
         patches: plan.domains.len(),
+        packed_patches: 0,
         extraordinary_vertices: plan.groups.len(),
         max_deviation: 0.0,
         max_g1_angle_ev: 0.0,
