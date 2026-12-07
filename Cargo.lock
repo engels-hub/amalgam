@@ -668,6 +668,7 @@ dependencies = [
  "amg-mesh",
  "amg-render",
  "amg-sketch",
+ "amg-subd",
  "amg-testkit",
  "amg-ui",
  "criterion 0.8.2",

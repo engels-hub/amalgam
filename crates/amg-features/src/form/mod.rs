@@ -10,6 +10,7 @@
 //!   tolerance through [`mesh_for_export`]; `Brep` through `amg_subd::convert::to_brep`, faces
 //!   named `FormFace#<face tag>` ([`FORM_FACE_ROLE`]) so references into the B-rep survive
 //!   form edits elsewhere.
+//! - The generic dialog of `form.convert` (Solid > Modify > Convert Form, FRM-17).
 //! - [`mesh_for_export`]: a Form body as a watertight mesh, cached by (cage hash, tolerance),
 //!   for `form.convert`, S12 export and S16 build items.
 //! - [`input_form`] and [`FormFeatureError`]: what the Form features share.
@@ -22,6 +23,7 @@
 mod base;
 mod convert;
 mod create;
+mod dialog;
 mod export;
 #[cfg(test)]
 mod tests;

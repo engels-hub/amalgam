@@ -96,9 +96,11 @@ Full detail in `docs/notes/subd-modeling.md`. Short version:
   `contextual: Some(ContextId("form.edit"))` in Design, groups CREATE / MODIFY / SYMMETRY /
   UTILITIES / FINISH, the Form `BodyTessellator`, `FeatureUiInfo` for `form.create` with
   `EditAction::StartTool` (re-enters the form) and for `form.convert` with `GenericDialog`.
-- The control frame (cage edges, vertices) is drawn as RND-07 overlays by the active tool.
+- The control frame (cage edges, vertices) is drawn as RND-07 overlays by the session's document
+  layer (`FormLayer`), so it stays while any Form tool runs.
 - Picking of cage elements is tool-internal (note §6); no new `EntityFilter` bits.
-- No framework change is needed.
+- One additive framework hook: per-body tessellators, for the Box display (S11 Interface
+  changes 2026-12-07).
 
 ## Interfaces
 Types from `amg-core` (S00): `Point3`, `Vec3`, `Dir3`, `Plane`, `Transform`, `Aabb3`, `Ray3`,
@@ -506,15 +508,51 @@ pub fn link() {}
 
 ```rust
 // ===== amg_ui::form (FRM-17, FRM-02, FRM-03, FRM-04, FRM-05, FRM-18) =====
-pub const FORM_CONTEXT: amg_ui::ContextId = amg_ui::ContextId("form.edit");
+pub const FORM_CONTEXT: ContextId = ContextId("form.edit");
+pub const FORM_TAB: TabId = TabId("form");
+pub const CREATE_FORM_CMD: CmdId = CmdId("form.create_form");      // Design > Solid > Create
+pub const FINISH_FORM_CMD: CmdId = CmdId("form.finish");
+pub const FORM_SELECT_CMD: CmdId = CmdId("form.select");           // the session's base tool
+pub const DISPLAY_BOX_CMD: CmdId = CmdId("form.display_box");                  // Ctrl+1
+pub const DISPLAY_FRAME_CMD: CmdId = CmdId("form.display_control_frame");      // Ctrl+2
+pub const DISPLAY_SMOOTH_CMD: CmdId = CmdId("form.display_smooth");            // Ctrl+3
+/// Toolbar groups of the FORM tab; FRM-02/03/04/05/18 register their commands here.
+pub mod groups { pub const CREATE, MODIFY, SYMMETRY, UTILITIES, FINISH: GroupId; }  // "design.form.*"
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub enum FormDisplay { Box, ControlFrame, #[default] Smooth }      // Ctrl+1/2/3
+pub enum FormDisplay { Box, ControlFrame, #[default] Smooth }      // + label()
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum FinishOutput { #[default] Brep, Subd }                    // preference; Brep default decided, QUESTIONS #101
-/// `BodyGeom::Form` → display mesh: Preview level 1, Normal level 2, Fine level 3; per-quad
-/// root `FaceId` as the render sub-id.
+
+/// The open form of a document (`app.doc_layer::<FormLayer>()`, `cx.doc_layer::<FormLayer>()`).
+pub struct FormLayer { /* … */ }
+impl FormLayer {
+    pub fn session(&self) -> Option<&FormSession>;
+    pub fn is_busy(&self) -> bool;                                 // open, or about to be
+    pub fn display(&self) -> FormDisplay;
+    pub fn set_display(&mut self, d: FormDisplay);
+    pub fn request_open(&mut self, id: FeatureId);                 // these act at the next frame
+    pub fn request_finish(&mut self);
+    pub fn request_cancel(&mut self);
+}
+pub struct FormSession { pub feature: FeatureId, pub body: BodyId, pub created: bool, /* … */ }
+impl FormSession { pub fn is_rolled_back(&self) -> bool; }
+pub fn starter_cage() -> Result<SubdCage, SubdError>;              // until FRM-02
+
+/// `BodyGeom::Form` → limit-surface mesh: Preview level 1, Normal level 2, Fine level 3. The face
+/// sub-id is the root `FaceId`, the edge sub-id the cage `EdgeId` (ids of deleted elements have
+/// empty ranges).
 pub struct FormTessellator;
+/// `BodyGeom::Form` → the flat control cage, same sub-ids (Box display).
+pub struct CageTessellator;
 impl amg_ui::scene::BodyTessellator for FormTessellator { /* … */ }
+impl amg_ui::scene::BodyTessellator for CageTessellator { /* … */ }
+pub mod display {
+    pub const fn refine_level(q: DisplayQuality) -> u8;
+    pub fn control_frame(out: &mut OverlayList, cage: &SubdCage, world: &Transform, edges: bool);
+    pub mod colors { pub const EDGE, CREASE, VERTEX: [f32; 4]; }
+}
+pub mod prefs { pub const FINISH_OUTPUT: &str; pub fn finish_output() -> FinishOutput; }  // [form] finish_output
 pub fn register(r: &mut amg_ui::module::Registrar<'_>);
 // inventory::submit! { amg_ui::module::UiModule { id: "form", register: crate::form::register } }
 ```
@@ -545,7 +583,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 | FRM-01 | Control cage + uniform refinement: `SubdCage` (n-gon half-edge, stable ids, sharpness/freeze tags, validation, `AMGS` encoding, blake3 hash, `CageBuilder`), `SubdOptions`, Catmull–Clark refinement with OpenSubdiv rules (smooth/crease/corner/dart, semi-sharp Uniform and Chaikin, both boundary modes, both triangle rules), limit masks, `refine`, `limit_of_vertices`; `osd-oracle` fixture tool + committed fixtures | MESH-01 | P2 | Done | 1. On the fixture set (note §2: every rule, sharpness 0.5/1.5/2.5, Chaikin on/off, both boundary modes, both triangle rules, valence 3/5/6/8, pentagons), refined points at levels 1–3 and limit points match the committed OpenSubdiv fixtures within 1e-12 × bbox diagonal. 2. `AMGS` round trip is bit-exact and the hash is equal across runs and 1/4/16 threads; a corrupted byte fails decode with `Encoding`. 3. `from_polygons` rejects non-manifold and inconsistently oriented input with the offending element (proptest, 512 cases). 4. Ids are never reused across 1 000 random edits (proptest). 5. `refine` of C2 at level 3 < 20 ms. |
 | FRM-15 | Exact evaluation and stencils: `PatchTable` (feature-adaptive, bicubic B-spline regular patches incl. boundary/crease phantom rules, Gregory end caps, `eval` with 2nd derivatives, `closest_point`, `ray_cast`), `StencilTable` (`apply`, `apply_partial`) | FRM-01 | P2 | Done | 1. *(Amended by the coordinator 2026-12-06, pending the owner, QUESTIONS #113.)* `PatchTable::eval` at the refined vertex parameters equals `refine` limit points within 1e-9 × diagonal (levels 1–4, fixture set), excluding vertices whose OpenSubdiv limit mask is inexact (next to a still-decaying semi-sharp edge, darts), whose count is recorded; on regular faces it equals the analytic bicubic B-spline within 1e-12. *(Original: `PatchTable::eval` at the refined vertex parameters equals `refine` limit points within 1e-9 × diagonal (levels 1–4, fixture set); on regular faces it equals the analytic bicubic B-spline within 1e-12.)* 2. Near extraordinary vertices (valence 3, 5, 8), eval differs from Stam's exact evaluation (test-only implementation) by ≤ 1e-6 × diagonal at isolation level 6. 3. `closest_point` of 10 k random points within 5 mm of C2 agrees with dense-sampling brute force within 1e-6 mm. 4. `StencilTable::apply` equals `refine` within 1e-12 × diagonal; `apply_partial` after moving 10 vertices equals a full `apply`. 5. `apply` on C2 at level 3 < 2 ms (8 cores); stencil build < 100 ms. |
 | FRM-16 | Form bodies in the timeline: swap `amg-doc` `SubdMesh` stub, body codec arm (`AMGS`), `SubdMesh` caches, `to_mesh`/`to_mesh_tol`, `amg-features::form` base (`input_form`, errors), `FormFeature` (`form.create`), `FormConvertFeature` with `ConvertTarget::Mesh`, `mesh_for_export` cache | FRM-15, DOC-05, MESH-16 | P2 | Done | 1. A `form.create` with C1 is undoable (undo/redo restores the exact cage hash), round-trips through `design.json` bit-exactly and survives `.amg` save/load with an equal cage hash. 2. Ten successive cage edits give ten undo steps, each restoring the previous hash. 3. `form.convert` (Mesh, chord 0.01 mm) on closed C1 gives a closed, oriented, manifold mesh (MESH-02 report clean) whose max distance to the limit surface (FRM-15 `closest_point` on 10 k samples) is ≤ 0.01 mm. 4. A second `mesh_for_export` call with the same inputs returns the same `Arc` in < 1 ms. 5. `cargo nextest run -p amg-doc` still passes. |
-| FRM-17 | Form environment shell in `amg-ui::form`: Create Form (creates the node, enters `form.edit`), FORM contextual tab and groups, Finish Form (commit, exit, add/update `form.convert` per `FinishOutput`), re-enter via timeline edit (`EditAction::StartTool`), display modes box/control frame/smooth, control-frame overlays, `FormTessellator` | FRM-16, UI-02, UI-05, UI-20, RND-07 | P2 | Todo | 1. Kittest: Create Form shows the FORM tab and hides it after Finish; Esc cancels and leaves no node. 2. Finish with `FinishOutput::Brep` adds exactly one `form.convert` after the form node; re-entering and finishing again does not add a second. 3. Ctrl+1/2/3 switch display modes (snapshot test on WARP for each). 4. A C2 body displays at Normal quality without a UI frame > 16 ms (tessellation on a job, latest-wins). 5. Display sub-ids map back to the right root `FaceId` (PickMap round trip for every face of C1). |
+| FRM-17 | Form environment shell in `amg-ui::form`: Create Form (creates the node, enters `form.edit`), FORM contextual tab and groups, Finish Form (commit, exit, add/update `form.convert` per `FinishOutput`), re-enter via timeline edit (`EditAction::StartTool`), display modes box/control frame/smooth, control-frame overlays, `FormTessellator` | FRM-16, UI-02, UI-05, UI-20, RND-07 | P2 | Review | 1. Kittest: Create Form shows the FORM tab and hides it after Finish; Esc cancels and leaves no node. 2. Finish with `FinishOutput::Brep` adds exactly one `form.convert` after the form node; re-entering and finishing again does not add a second. 3. Ctrl+1/2/3 switch display modes (snapshot test on WARP for each). 4. A C2 body displays at Normal quality without a UI frame > 16 ms (tessellation on a job, latest-wins). 5. Display sub-ids map back to the right root `FaceId` (PickMap round trip for every face of C1). |
 | FRM-02 | Form primitives: box, plane, cylinder, sphere, torus, quadball, face, pipe with Fusion's parameters and primitive symmetry; their dialogs (generic UI-05 dialogs in the FORM tab, live preview) | FRM-17 | P2 | Todo | 1. Each primitive builds a valid cage for face counts 1..=16 per direction (closed for box, cylinder with caps, sphere, torus, quadball). 2. Golden tests per primitive (volume and area of the level-4 limit mesh, bbox, vertex/face counts), e.g. sphere r = 10 mm: limit-surface radius within 1.5 % at 8×4 faces. 3. Mirror symmetry of a box primitive yields a symmetry map covering every vertex. 4. Kittest: each dialog creates its primitive with preview, OK and Cancel. |
 | FRM-03 | Edit Form tool: tool-internal picking of vertices/edges/faces (filter), selection modes (loop, ring, face loop, grow/shrink, range; Fusion shortcuts), UI-06 triad (translate, planar, rotate, scale; world/view/local frame), soft modification (`SoftFalloff`), Freeze/Unfreeze, Alt-drag hook (FRM-04 `extrude`), live preview through stencils, one `EditFeature` per drag | FRM-15, FRM-17, UI-06 | P2 | Todo | 1. Kittest: pick each element type on C1 by a scripted click; loop/ring/grow/shrink select the expected id sets on a 6×6 box (table test, 12 cases). 2. Dragging a face by a scripted world delta moves its vertices by exactly that delta (1e-9 mm); frozen vertices never move. 3. Distance falloff: displacement is 1 at the selection and 0 at ≥ radius (property test). 4. Drag preview on C2 (2 000 faces, Normal quality): p95 UI-thread frame time ≤ 16 ms over a 200-frame scripted drag; on C3 updates run on a job and the UI never blocks > 16 ms. 5. One drag = one undo step. |
 | FRM-04 | Topology tools I: `insert_edge` (simple/exact), `insert_point`, `subdivide` (simple/exact), `delete` (vertices/edges/faces), `extrude` (Alt-drag, keep creases); tools in `amg-ui::form` | FRM-03 | P2 | Todo | 1. Every op keeps the cage valid (proptest: 1 000 random op sequences on primitives, validation after each). 2. `Exact` insert edge and subdivide keep the limit surface: max distance before/after ≤ 1e-9 × diagonal on 10 k samples (for edges away from extraordinary vertices) and ≤ 1e-3 × diagonal next to them, reported. 3. Deleting a face of a closed box leaves one boundary loop with 4 edges. 4. Kittest per tool, each one undo step. |
@@ -985,6 +1023,64 @@ Reference cages (built in `amg-subd` tests): **C1** 6×6×6 box form with 8 crea
   - Face role indices are `u32`, so `face_tag` is truncated for `FaceId ≥ 2^24` (`u32::MAX`
     is used then, and names would collide). That is far above the cage sizes we have.
 
+### 2026-12-07 - FRM-17 implemented (lane C, branch `engels-hub/frm-17`)
+- **Landed in `amg-ui::form`** (`form.rs`, `form/{display, session, tool, prefs}.rs`):
+  - Create Form (Design > Solid > Create, dropdown) adds a `form.create` node and opens it. The
+    FORM tab shows while the context `form.edit` is active, with the groups CREATE, MODIFY,
+    SYMMETRY, UTILITIES (the display modes) and FINISH FORM.
+  - Editing a form node from the timeline (`EditAction::StartTool`) rolls the marker back to just
+    after it, as one undo entry "Edit Form". Nothing downstream recomputes while the cage changes.
+  - Finish Form is one undo entry: the `form.convert` node if one is needed, and the marker back
+    where it was. With `FinishOutput::Brep` it adds nothing when the body already has a replacing
+    `form.convert` (whose target the user may have changed) or when a later form edits the body.
+    A conversion that keeps the Form body stays before the new one.
+  - Esc undoes the entry while nothing has changed. After an edit it keeps the form open with a
+    notice. The session also ends when its node is deleted or suppressed or its entry is undone.
+    Saving in a rolled-back session writes the marker Finish Form would restore.
+  - `FormTessellator` (limit points and normals of `eval::refine`, one normal per side at
+    infinitely sharp creases, one limit curve per cage edge) and `CageTessellator` (Box display).
+  - Preferences page "Form": `[form] finish_output = "brep" | "subd"`.
+- **Landed in `amg-features::form`:** the generic dialog "Convert Form" for `form.convert`
+  (Design > Solid > Modify): body, B-rep or mesh, star points, tolerance, output.
+- **Done-when evidence** (`amg-ui/tests/form_environment.rs`, debug profile):
+  1. `create_form_shows_the_form_tab_and_finish_hides_it`,
+     `esc_cancels_create_form_and_leaves_no_node` (no undo entry is left either).
+  2. `finish_adds_one_convert_also_after_re_entering` (re-entered, edited and finished twice).
+     With the kernel (`--features testing,occt`),
+     `finishing_a_c2_form_gives_a_solid_without_blocking_a_frame` gets one healthy solid, also
+     after an edit.
+  3. `ctrl_1_2_3_switch_the_display_mode`; `gpu_display_mode_snapshots` compares the app's own
+     viewport on WARP with `tests/snapshots/form_{box, control_frame, smooth}.png`.
+  4. `a_c2_form_is_displayed_from_jobs_without_blocking_a_frame`: ten C2 edits and seven mode
+     changes at Normal quality, 57 frames, p50 0.63 ms, max **7.2 ms**, none over 16 ms. With the
+     job threads held, 3 of 4 queued tessellations are superseded and the last mode is shown.
+     These are UI-thread times with the harness's null scene backend, so without GPU uploads.
+  5. `every_face_of_c1_round_trips_through_the_pick_map`: all 216 faces and 432 edges, in Box and
+     Smooth display; every triangle belongs to the face its sub-id names.
+- **Busy feedback:** C2 tessellation takes 6 / 11 / 37 ms (Preview / Normal / Fine) in the "Display
+  body" job. Finish Form on C2 takes **6.5-6.7 s** until the solid is shown (conversion and its
+  tessellation, debug profile). It runs in the recompute job; the status-bar activity showed in
+  940 of 961 frames and the longest frame was 5.5 ms.
+- **Deviations / clarifications:**
+  - A new form starts with a 20 mm box, because `form.create` refuses an empty cage and FRM-02's
+    primitives do not exist yet (QUESTIONS #115).
+  - The control frame is drawn by the document layer, not by the active tool, so it stays while
+    other tools run.
+  - The display mode applies to the open form. Elsewhere Form bodies are shown smooth.
+  - The Box display needed one additive framework hook (S11 Interface changes 2026-12-07).
+  - At a dart (a crease that ends inside the surface) the displayed limit point depends on the
+    refinement level, by about 0.2 mm on C1's 10 mm faces: OpenSubdiv's limit mask, see
+    QUESTIONS #113.
+- **Leftovers:**
+  - CREATE, MODIFY and SYMMETRY are empty until FRM-02, FRM-03, FRM-04, FRM-05 and FRM-18. Create
+    Form should then open an empty form (QUESTIONS #115).
+  - Picking cage elements is FRM-03; the session's base tool picks nothing.
+  - Direct modeling has no timeline, so Create Form is disabled there.
+  - Convert Form's tolerance is a constant: `ConvertTarget::Mesh` stores a number, so parameters
+    cannot drive it.
+  - `finish_output` is read from a process-wide static, because layers cannot read the
+    preferences (request to lane D in S11).
+
 ## Interface changes
 - 2026-12-05 (FRM-01, additive, `amg-subd` only): `SubdCage::{id_counters, contains_vertex,
   contains_edge, contains_face, face_edges, find_edge, vertex_faces}` and the half-edge
@@ -1016,3 +1112,10 @@ Reference cages (built in `amg-subd` tests): **C1** 6×6×6 box form with 8 crea
   dev-dependency `toml` (workspace). `amg-features::form`: `FormConvertFeature::brep`,
   `FORM_FACE_ROLE`; `ConvertTarget::Brep` works (same serde shape). No change to `amg-brep`,
   `amg-core`, `amg-jobs`, `amg-doc` or the `amg-ui` framework.
+- 2026-12-07 (FRM-17, additive): `amg-ui::form` as in the Interfaces block; `amg-ui` depends on
+  `amg-subd` (workspace crate). `amg-features::form`: a generic dialog for `form.convert`
+  ("Convert Form"), so its raw fixture is removed from
+  `amg-script/tests/fixtures/raw_features.json`. `amg-ui` framework (lane D, logged in S11):
+  `scene::BodyTessellators`, `SceneAdapter::{set_body_tessellators, body_tessellators}`,
+  `LayerOut::body_tessellators` and the Form icons. No change to `amg-render`, `amg-doc`,
+  `amg-subd`, `amg-core` or `amg-jobs`.
