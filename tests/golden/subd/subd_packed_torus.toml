@@ -1,0 +1,18 @@
+# SubD → B-rep conversion of subd_packed_torus (S09 FRM-06). Written by `AMG_BLESS=1`.
+
+[patches]
+patches = 4
+ev_patches = 0
+extraordinary_vertices = 0
+max_g1_angle_ev = 0.0
+max_deviation_ev = 0.0
+
+[brep]
+solids = 1
+faces = 4
+edges = 8
+vertices = 4
+volume = 8967.039069516546
+area = 3679.3920345127226
+bbox_min = [-23.883545131536994, -23.88354513153701, -4.979646171760525]
+bbox_max = [23.883545131536994, 23.88354513153699, 4.979646171760557]

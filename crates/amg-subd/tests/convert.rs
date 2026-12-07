@@ -1,4 +1,4 @@
-//! S09 FRM-06: SubD → NURBS B-rep conversion.
+//! S09 FRM-06 and FRM-11: SubD → NURBS B-rep conversion, one face per cage quad and packed.
 //!
 //! Patch-level Done-when items (G1, deviation) run everywhere; the B-rep items (`check`,
 //! closed solid, volume, the C2 budget) need an OCCT backend (`--features amg-brep/occt`) and
@@ -13,14 +13,17 @@
 
 mod common;
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use amg_core::Vec3;
 use amg_jobs::JobCtx;
+use amg_nurbs::UV;
 use amg_subd::convert::{
     BrepOpts, ConversionReport, DEVIATION_BUDGET_EV, DEVIATION_BUDGET_REGULAR, ExtraordinaryMode,
-    G1_BUDGET_EV, G1_BUDGET_REGULAR, to_patches,
+    G1_BUDGET_EV, G1_BUDGET_REGULAR, PatchSurface, to_patches,
 };
-use amg_subd::{SubdCage, SubdMesh};
+use amg_subd::{EdgeId, FaceId, SHARPNESS_INFINITE, SubdCage, SubdMesh, VertId};
 use common::*;
 
 /// Every cage of the Done-when list (C1 and the primitives built from polygons; C2 has its
@@ -161,6 +164,229 @@ fn to_patches_cancels() {
     assert!(matches!(r, Err(amg_subd::SubdError::Cancelled(_))), "{r:?}");
 }
 
+// ---- packed output (FRM-11) --------------------------------------------------------------
+
+fn packed() -> BrepOpts {
+    BrepOpts {
+        packed: true,
+        ..BrepOpts::default()
+    }
+}
+
+fn patches(cage: &SubdCage, o: &BrepOpts) -> (Vec<PatchSurface>, ConversionReport) {
+    let m = SubdMesh::new(Arc::new(cage.clone()));
+    to_patches(&m, o, &JobCtx::detached()).unwrap()
+}
+
+/// The cages of [`cages`], the box of FRM-11 Done-when 1 and C2.
+fn packed_cages() -> Vec<(&'static str, SubdCage)> {
+    let mut all = cages();
+    all.push(("box6", prim_box(6, 60.0)));
+    all.push(("c2", c2()));
+    all
+}
+
+/// Every cage: the packed patches cover each unpacked patch once, a merged grid has no crease
+/// and no extraordinary vertex inside and never borders itself, its tag is its lowest face's,
+/// and the surfaces equal the unpacked ones (Done-when 2, patch level). Patches that did not
+/// merge are bit-identical.
+#[test]
+fn packed_patches_are_the_same_surface_on_larger_faces() {
+    for (name, cage) in packed_cages() {
+        let (single, r1) = patches(&cage, &BrepOpts::default());
+        let (pack, r2) = patches(&cage, &packed());
+        assert_budgets(name, &r2);
+        assert_eq!(r2.patches, pack.len());
+        assert!(single.iter().all(|p| p.grid_size() == [1, 1]));
+        let by_tag: HashMap<(u32, u8), &PatchSurface> =
+            single.iter().map(|p| ((p.face.0, p.sub), p)).collect();
+        let mut covered = 0;
+        let mut worst = 0.0f64;
+        for p in &pack {
+            let [w, h] = p.grid_size();
+            let faces = p.root_faces();
+            assert_eq!(faces.len(), w * h);
+            covered += faces.len();
+            if w * h == 1 {
+                let q = by_tag[&(p.face.0, p.sub)];
+                assert_eq!(p.surface, q.surface, "{name}: {:?} is unchanged", p.face);
+                assert_eq!(p.edge_tags, q.edge_tags);
+                continue;
+            }
+            assert_eq!((Some(&p.face), p.sub), (faces.iter().min(), 0));
+            assert!(!p.extraordinary);
+            let inside: HashSet<FaceId> = faces.iter().copied().collect();
+            assert_eq!(inside.len(), w * h, "{name}: each face once");
+            let verts: HashSet<VertId> =
+                faces.iter().flat_map(|&f| cage.face_vertices(f)).collect();
+            assert_eq!(verts.len(), (w + 1) * (h + 1), "{name}: borders itself");
+            let edges: HashSet<EdgeId> = faces.iter().flat_map(|&f| cage.face_edges(f)).collect();
+            let joined = edges.iter().filter(|&&e| {
+                let both = cage
+                    .edge_faces(e)
+                    .iter()
+                    .all(|f| f.is_some_and(|f| inside.contains(&f)));
+                assert!(!both || cage.edge_sharpness(e) == 0.0, "{name}: {e:?}");
+                both
+            });
+            assert_eq!(
+                joined.count(),
+                (w - 1) * h + w * (h - 1),
+                "{name}: {w} x {h}"
+            );
+            // Simple interior knots.
+            for d in [UV::U, UV::V] {
+                let k = p.surface.knots(d).as_slice();
+                assert!(
+                    k[4..k.len() - 4].windows(2).all(|x| x[0] < x[1]),
+                    "{name}: {k:?}"
+                );
+            }
+            let n = 8;
+            for i in 0..=n * w {
+                for j in 0..=n * h {
+                    let st = [i, j].map(|x| x as f64 / n as f64);
+                    let (f, sub, uv) = p.table_at(st);
+                    let q = by_tag[&(f.0, sub)].surface.eval(uv[0], uv[1]);
+                    worst = worst.max((p.surface.eval(st[0], st[1]) - q).length());
+                }
+            }
+        }
+        eprintln!(
+            "{name}: {} patches, {} packed, distance {worst:e} mm, deviation {:e} / {:e}, \
+             regular G1 {:e}",
+            single.len(),
+            pack.len(),
+            r1.max_deviation_regular,
+            r2.max_deviation_regular,
+            r2.max_g1_angle_regular,
+        );
+        assert_eq!(covered, single.len(), "{name}: every patch once");
+        assert!(worst <= 1e-9, "{name}: {worst:e} mm");
+        assert_eq!(r1.max_deviation_ev.to_bits(), r2.max_deviation_ev.to_bits());
+    }
+}
+
+/// The expected faces of simple forms: FRM-11 Done-when 1, and closed strips in two halves.
+#[test]
+fn packed_face_counts() {
+    let sizes = |cage: SubdCage| {
+        let mut s: Vec<[usize; 2]> = patches(&cage, &packed())
+            .0
+            .iter()
+            .map(|p| p.grid_size())
+            .map(|[a, b]| [a.max(b), a.min(b)])
+            .collect();
+        s.sort_unstable();
+        s.reverse();
+        s
+    };
+    let b = sizes(prim_box(6, 60.0));
+    eprintln!("box 6: {} faces {b:?}", b.len());
+    assert!(b.len() <= 48, "{}", b.len());
+    assert_eq!(b.iter().filter(|s| **s == [1, 1]).count(), 24, "{b:?}");
+    assert_eq!(sizes(prim_plane(6, 4, 60.0)), [[6, 4]]);
+    assert_eq!(sizes(prim_cylinder(8, 3, 10.0, 30.0, false)), [[4, 3]; 2]);
+    assert_eq!(sizes(prim_torus(12, 6, 20.0, 6.0)), [[6, 3]; 4]);
+}
+
+/// KH-12 knot operations as a cross-check: a packed patch cut at its cage lines gives back the
+/// Bézier patches of the unpacked conversion.
+#[test]
+fn packed_patches_split_into_the_unpacked_ones() {
+    let cage = prim_box(6, 60.0);
+    let (single, _) = patches(&cage, &BrepOpts::default());
+    for p in patches(&cage, &packed()).0 {
+        let [w, h] = p.grid_size();
+        if w * h == 1 {
+            continue;
+        }
+        let strips = p.surface.bezier_strips(UV::U);
+        assert_eq!(strips.len(), w);
+        for (i, s) in strips.iter().enumerate() {
+            let cells = s.bezier_strips(UV::V);
+            assert_eq!(cells.len(), h);
+            for (j, c) in cells.iter().enumerate() {
+                assert_eq!((c.poles().nu(), c.poles().nv()), (4, 4));
+                let face = p.root_faces()[i * h + j];
+                let q = single.iter().find(|q| q.face == face).unwrap();
+                // The cell may be turned against the cage face: compare the sets of poles.
+                for a in c.poles().as_slice() {
+                    let d = q.surface.poles().as_slice().iter();
+                    let d = d.map(|b| (*a - *b).length()).fold(f64::INFINITY, f64::min);
+                    assert!(d < 1e-11, "{face:?}: {d:e}");
+                }
+            }
+        }
+    }
+}
+
+/// Done-when 3: the same faces and surfaces on every run and thread count, and the same faces
+/// after vertices move.
+#[test]
+fn packed_grids_are_deterministic() {
+    for (name, cage) in packed_cages() {
+        let run = |threads: usize, cage: &SubdCage| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            pool.install(|| patches(cage, &packed()).0)
+        };
+        let grids = |p: &[PatchSurface]| -> Vec<([usize; 2], Vec<FaceId>)> {
+            p.iter().map(|p| (p.grid_size(), p.root_faces())).collect()
+        };
+        let first = run(1, &cage);
+        for threads in [1, 3, 8] {
+            let again = run(threads, &cage);
+            assert_eq!(grids(&first), grids(&again), "{name}: {threads} threads");
+            assert!(
+                first
+                    .iter()
+                    .zip(&again)
+                    .all(|(a, b)| a.surface == b.surface),
+                "{name}: {threads} threads"
+            );
+        }
+        let moved: Vec<_> = cage
+            .vertices()
+            .map(|v| {
+                (
+                    v,
+                    cage.position(v) * 1.1 + Vec3::new(0.0, 0.2 * cage.position(v).x, 1.0),
+                )
+            })
+            .collect();
+        let moved = cage.with_positions(&moved).unwrap();
+        assert_eq!(grids(&first), grids(&run(4, &moved)), "{name}: moved");
+    }
+}
+
+/// Creases end a grid: a crease across the middle of a plane gives two faces, semi-sharp ones
+/// keep the finely divided faces beside them apart from the plain ones.
+#[test]
+fn packed_grids_end_at_creases() {
+    let cage = prim_plane(6, 4, 60.0);
+    assert_eq!(patches(&cage, &packed()).0.len(), 1);
+    // The edges between two faces whose vertices have the plane's middle x.
+    let mid: Vec<EdgeId> = cage
+        .edges()
+        .filter(|&e| {
+            cage.edge_vertices(e)
+                .iter()
+                .all(|&v| (cage.position(v).x - 30.0).abs() < 1e-9)
+        })
+        .collect();
+    assert_eq!(mid.len(), 4);
+    for (sharp, want) in [(SHARPNESS_INFINITE, 2), (1.5, 4)] {
+        let c = cage.with_edge_sharpness(&mid, sharp).unwrap();
+        let (p, r) = patches(&c, &packed());
+        let sizes: Vec<_> = p.iter().map(|p| p.grid_size()).collect();
+        assert_eq!(p.len(), want, "sharpness {sharp}: {sizes:?}");
+        assert_budgets("creased plane", &r);
+    }
+}
+
 // ---- B-rep (OCCT) ------------------------------------------------------------------------
 
 mod brep {
@@ -287,6 +513,64 @@ mod brep {
         );
         assert!(r.is_err(), "cancelled");
         assert!(t.elapsed() < Duration::from_secs(10));
+    }
+
+    /// FRM-11 Done-when 1 and 2: every cage packed gives a valid solid (or open shell) with one
+    /// face per packed patch and the volume of the unpacked one within 1e-6, also where a face
+    /// meets several neighbours along one side and where a strip closes (cylinder, torus).
+    /// Face and edge tags are complete and unique. Goldens `subd_packed_<name>`.
+    #[test]
+    fn subd_packed_to_brep() {
+        let Some(k) = kernel() else { return };
+        for (name, cage) in packed_cages() {
+            let closed = cage.is_closed();
+            let m = SubdMesh::new(Arc::new(cage));
+            let run = |o: &BrepOpts| {
+                let t = Instant::now();
+                let (res, rep) = to_brep(&m, &k, o, &JobCtx::detached()).unwrap();
+                (res, rep, t.elapsed())
+            };
+            let (one, rep1, t1) = run(&BrepOpts::default());
+            let (res, rep, t2) = run(&packed());
+            let s = &res.shape;
+            let c = k.check(s, &CheckOpts::default());
+            assert!(c.valid, "{name}: check {c:?}");
+            let props = |s: &Shape| {
+                let p = k.mass_props(s).unwrap();
+                if closed { p.volume } else { p.area }
+            };
+            let (a, b) = (props(&one.shape), props(s));
+            let rel = (a - b).abs() / a.abs();
+            eprintln!(
+                "{name}: {} faces {} edges in {t1:?}; packed {} faces {} edges in {t2:?}; \
+                 volume or area {a} vs {b} (rel {rel:e})",
+                rep1.patches,
+                one.shape.count(SubKind::Edge),
+                rep.patches,
+                s.count(SubKind::Edge),
+            );
+            assert!(rel <= 1e-6, "{name}: {a} vs {b}");
+            assert_eq!(s.count(SubKind::Face) as usize, rep.patches, "{name}");
+            assert_eq!(
+                s.kind() == ShapeKind::Solid,
+                closed,
+                "{name}: {:?}",
+                s.kind()
+            );
+            for kind in [SubKind::Face, SubKind::Edge] {
+                let tags: Vec<u64> = res
+                    .history
+                    .tags
+                    .iter()
+                    .filter(|(o, _)| o.kind == kind)
+                    .map(|(_, t)| t.0)
+                    .collect();
+                let distinct: HashSet<u64> = tags.iter().copied().collect();
+                assert_eq!(tags.len(), s.count(kind) as usize, "{name}: {kind:?} tags");
+                assert_eq!(distinct.len(), tags.len(), "{name}: distinct {kind:?} tags");
+            }
+            golden::check(&format!("subd_packed_{name}"), &k, s, &rep);
+        }
     }
 
     /// Golden metrics (`tests/golden/subd/<case>.toml`); `AMG_BLESS=1` writes them.

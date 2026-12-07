@@ -30,7 +30,7 @@ pub const DEFAULT_CHORD_TOL: f64 = 0.01;
 pub enum ConvertTarget {
     /// A NURBS B-rep ([`amg_subd::convert::to_brep`], FRM-06): one face per cage quad (n per
     /// n-gon), G1 at extraordinary vertices; a closed form gives a solid, an open one an open
-    /// surface body. Packed output (FRM-11) is not available yet (`packed` is ignored).
+    /// surface body. With `packed` (FRM-11), grids of regular quads become one face each.
     Brep(BrepOpts),
     /// A closed triangle mesh of the limit surface within `chord_tol` mm
     /// ([`amg_subd::SubdMesh::to_mesh_tol`]).
@@ -55,7 +55,10 @@ impl Default for ConvertTarget {
 ///
 /// B-rep face names: `FormFace#<face tag>` per face (see [`FORM_FACE_ROLE`]); edges and
 /// vertices are named from their faces, so a fillet on a converted edge keeps its reference
-/// while the form is edited elsewhere.
+/// while the form is edited elsewhere. A packed face has the name of its lowest cage face.
+/// Moving vertices keeps the packed faces, but a change of the cage's faces or creases can
+/// regroup them: a reference whose name is gone then matches by geometry, one whose name moved
+/// to another face is lost (the feature warns about this).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FormConvertFeature {
@@ -160,6 +163,9 @@ fn brep(
     if let Some(w) = accuracy_warning(&report) {
         out.warnings.push(warning(w));
     }
+    if report.packed_patches > 0 {
+        out.warnings.push(warning(PACKED_WARNING.to_owned()));
+    }
     // Names: one fixed role per face from its face tag (history operand = patch index).
     let operands: Vec<(u16, OperandNaming<'_>)> = (0..report.patches)
         .map(|i| {
@@ -185,6 +191,10 @@ fn brep(
     let naming = finish_naming(b, k, &res.shape, out)?;
     Ok((res.shape, naming))
 }
+
+/// The packed faces' naming limit (note §7.6).
+const PACKED_WARNING: &str = "regular faces are merged: if the form's faces or creases change, \
+     later features may not find their faces and edges again";
 
 /// A warning when the conversion misses one of its accuracy budgets (S09 FRM-06).
 fn accuracy_warning(r: &ConversionReport) -> Option<String> {

@@ -1,0 +1,18 @@
+# SubD → B-rep conversion of subd_packed_plane (S09 FRM-06). Written by `AMG_BLESS=1`.
+
+[patches]
+patches = 1
+ev_patches = 0
+extraordinary_vertices = 0
+max_g1_angle_ev = 0.0
+max_deviation_ev = 0.0
+
+[brep]
+solids = 0
+faces = 1
+edges = 4
+vertices = 4
+volume = 0.0
+area = 3621.75004387556
+bbox_min = [-0.00000010000000266453525, -0.00000010000000177635683, -2.5754453179214596]
+bbox_max = [60.000000100000086, 60.00000010000001, 3.8425356863637843]

@@ -19,6 +19,7 @@ use crate::mesh::OutputMode;
 const BODY: &str = "body";
 const TARGET: &str = "target";
 const STAR_POINTS: &str = "star_points";
+const PACKED: &str = "packed";
 const TOLERANCE: &str = "tolerance";
 const OUTPUT: &str = "output";
 
@@ -85,6 +86,13 @@ fn schema() -> &'static DialogSchema {
             [(SMOOTH, "Smooth (G1)"), (APPROXIMATE, "Approximate")],
         );
         star.visible_if = target_is(BREP);
+        let mut packed = FieldSpec::new(PACKED, "Merge regular faces", FieldKind::Bool);
+        packed.tooltip = Some(
+            "Fewer, larger faces: one for each grid of faces without creases or star points. \
+             Adding or removing form faces or creases can change which faces are merged."
+                .into(),
+        );
+        packed.visible_if = target_is(BREP);
         let mut tol = FieldSpec::new(
             TOLERANCE,
             "Tolerance",
@@ -106,17 +114,17 @@ fn schema() -> &'static DialogSchema {
             kind: "form.convert",
             title: "Convert Form".into(),
             help: Some("form.convert"),
-            fields: vec![body, target, star, tol, output],
+            fields: vec![body, target, star, packed, tol, output],
         }
     })
 }
 
 fn values(body: Option<BodyId>, target: ConvertTarget, output: OutputMode) -> FieldValues {
-    let (kind, star, tol) = match target {
-        ConvertTarget::Brep(o) => (BREP, o.extraordinary, DEFAULT_CHORD_TOL),
-        ConvertTarget::Mesh { chord_tol } => (MESH, ExtraordinaryMode::G1, chord_tol),
+    let (kind, brep, tol) = match target {
+        ConvertTarget::Brep(o) => (BREP, o, DEFAULT_CHORD_TOL),
+        ConvertTarget::Mesh { chord_tol } => (MESH, BrepOpts::default(), chord_tol),
     };
-    let star = match star {
+    let star = match brep.extraordinary {
         ExtraordinaryMode::G1 => SMOOTH,
         ExtraordinaryMode::Approximate => APPROXIMATE,
     };
@@ -131,6 +139,7 @@ fn values(body: Option<BodyId>, target: ConvertTarget, output: OutputMode) -> Fi
         )
         .with(TARGET, FieldValue::Choice(kind))
         .with(STAR_POINTS, FieldValue::Choice(star))
+        .with(PACKED, FieldValue::Bool(brep.packed))
         .with(TOLERANCE, FieldValue::expr(&format!("{tol} mm")))
         .with(OUTPUT, FieldValue::Choice(output))
 }
@@ -226,6 +235,10 @@ fn build(v: &FieldValues, old: Option<&dyn Feature>) -> Result<FeatureBox, Field
             } else {
                 ExtraordinaryMode::G1
             },
+            packed: v.flag(PACKED).unwrap_or_else(|e| {
+                errs.0.push(e);
+                false
+            }),
             ..old
         })
     };
@@ -310,6 +323,14 @@ mod tests {
             let v = read(&f, doc.design()).unwrap();
             assert_eq!(build_one(&v, Some(&f)), f);
         }
+        // The "Merge regular faces" checkbox, off by default.
+        let packed = BrepOpts {
+            packed: true,
+            ..BrepOpts::default()
+        };
+        let f = FormConvertFeature::brep(B, packed);
+        assert_eq!(build_one(&read(&f, doc.design()).unwrap(), None), f);
+        assert!(!BrepOpts::default().packed);
     }
 
     #[test]

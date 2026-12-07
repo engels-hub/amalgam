@@ -240,12 +240,14 @@ so G1 holds exactly.
 
 ### 7.6 Packed output (FRM-11)
 Merges rectangular grids of regular quads (no creases, no extraordinary vertices inside) into
-one B-spline surface with simple interior knots (C2), using `amg-nurbs` knot ops (KH-12). This
-cuts face count (a 6×6×6 box form goes from 216 faces to 42: per side three regular grids
-plus the four corner faces at the valence-3 vertices) and helps
-OCCT fillets and shells. Grid detection is greedy, largest rectangle first, deterministic by
-`FaceId` order. Face tags then name the grid by its lowest root `FaceId`, with a warning that
-references into a packed face resolve by fingerprint after a topology edit.
+one B-spline surface with simple interior knots (C2). This cuts the face count (a 6×6×6 box form
+goes from 216 faces to 34, 24 of them the corner faces at the valence-3 vertices). Grid detection is
+greedy, largest rectangle first, deterministic by `FaceId` order. A closed strip is cut in two
+halves, so no face borders itself.
+
+Face tags name the grid by its lowest root `FaceId`. Moving vertices keeps the names. An edit of the
+cage's faces or creases can regroup the grids, so `form.convert` warns: a reference whose old name
+is gone resolves by fingerprint, one whose name moved to another face is lost (S09 log, FRM-11).
 
 ## 8. Linear-solve tools (FRM-07, FRM-12)
 

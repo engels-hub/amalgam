@@ -1,0 +1,18 @@
+# SubD → B-rep conversion of subd_packed_box6 (S09 FRM-06). Written by `AMG_BLESS=1`.
+
+[patches]
+patches = 34
+ev_patches = 24
+extraordinary_vertices = 8
+max_g1_angle_ev = 0.000000000004322091594786552
+max_deviation_ev = 0.0005381210200808363
+
+[brep]
+solids = 1
+faces = 34
+edges = 88
+vertices = 56
+volume = 210294.8429372618
+area = 19666.060234605768
+bbox_min = [-0.00000010000000064142115, -0.00000010000000318336292, -0.00000010000000318336292]
+bbox_max = [60.0000001000001, 60.0000001000001, 60.0000001000001]

@@ -372,10 +372,12 @@ pub mod convert {
     #[derive(Copy, Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
     pub enum ExtraordinaryMode { #[default] G1, Approximate }
     #[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-    pub struct BrepOpts { pub extraordinary: ExtraordinaryMode, pub packed: bool /* FRM-11 */, pub sew_tol: f64 }
+    pub struct BrepOpts { pub extraordinary: ExtraordinaryMode, pub packed: bool /* FRM-11: one face per grid of regular quads */, pub sew_tol: f64 }
     impl Default for BrepOpts { fn default() -> Self; }   // G1, unpacked, sew_tol 1e-6 mm
     /// One output patch. `sub`: n-gon sub-domain `j` (quads 0); a split domain is
     /// `SPLIT_SUB_BASE + 4·sub + child`. `edge_tags` per side, CCW from `(0,0)`.
+    /// Packed (FRM-11): `surface` is on `[0, w] × [0, h]` (one unit square per cage quad), `face`
+    /// is the lowest root face, `sub` 0, a side's tag that of its lowest cage edge.
     #[derive(Clone, Debug)]
     pub struct PatchSurface { pub surface: NurbsSurface3, pub face: FaceId, pub sub: u8,
                               pub edge_tags: [amg_brep::geom::Tag; 4],
@@ -384,12 +386,17 @@ pub mod convert {
         /// `PatchTable` sub-domain and parameter of patch parameter `st` (exact outside the
         /// corner cell).
         pub fn table_uv(&self, st: [f64; 2]) -> (u8, [f64; 2]);
+        /// The same with the root face, which varies over a packed patch (FRM-11).
+        pub fn table_at(&self, st: [f64; 2]) -> (FaceId, u8, [f64; 2]);
+        pub fn grid_size(&self) -> [usize; 2];      // cage quads along u, v; [1, 1] unless packed
+        pub fn root_faces(&self) -> Vec<FaceId>;    // column by column (v fastest)
         /// Size of the G1 corner cell `[0, h]²` in patch parameters (`None`: exact patch).
         pub fn corner_cell(&self) -> Option<f64>;
     }
     #[derive(Clone, Debug, PartialEq)]
     pub struct ConversionReport {
-        pub patches: usize, pub extraordinary_vertices: usize,
+        pub patches: usize, pub packed_patches: usize /* of two or more quads, FRM-11 */,
+        pub extraordinary_vertices: usize,
         pub max_deviation: f64 /* mm, to the limit surface */,
         pub max_g1_angle_ev: f64 /* rad */, pub max_g1_angle_regular: f64,
         pub max_deviation_regular: f64, pub max_deviation_ev: f64 /* mm */,
@@ -470,7 +477,7 @@ amg_doc::register_feature!(FormFeature, "form.create", version = 1);
 
 #[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ConvertTarget {
-    Brep(amg_subd::convert::BrepOpts),        // FRM-06 (packed: FRM-11, `packed` ignored until then)
+    Brep(amg_subd::convert::BrepOpts),        // FRM-06; `packed`: FRM-11
     Mesh { chord_tol: f64 /* mm, default 0.01 */ }, // FRM-16
 }
 impl Default for ConvertTarget { fn default() -> Self; }   // Mesh { chord_tol: DEFAULT_CHORD_TOL } (FRM-16)
@@ -590,7 +597,7 @@ the reference machine (vision doc), release build. Golden tests live in `tests/g
 | FRM-18 | Topology tools II: `bridge` (segments, twist), `fill_hole` (reduced star, fill star, collapse), `erase_and_fill`, `weld_vertices`, `unweld_edges`, `merge_edges`, `bevel_edges`, `slide_edges`; tools in `amg-ui::form` | FRM-04 | P2 | Todo | 1. Validity proptest as FRM-04. 2. Bridging the open ends of two cylinders (8 faces around) gives a closed cage with 8 × segments new faces; twist ±1 rotates the matching by one edge. 3. `fill_hole` on an n-gon boundary (n = 3..12) closes it; reduced star creates no vertex of valence > 5 for even n. 4. Weld then unweld restores the original topology (hash equal up to new ids). 5. Kittest per tool, each one undo step. |
 | FRM-05 | Crease / uncrease (infinite and semi-sharp value), vertex corners; symmetry: mirror and circular internal (`set_internal`, `propagate`), mirror and circular duplicate, clear, isolate; symmetry display and tool integration | FRM-03 | P2 | Todo | 1. A creased edge loop on a box gives a limit surface with a G0 (not G1) crease: normal angle across it > 10° on the fixture, and the crease fixtures still match OpenSubdiv (FRM-01 tolerance). 2. With mirror internal symmetry, any random drag (proptest, 256 cases) leaves the cage mirror-symmetric within 1e-12 mm; on-plane vertices stay on the plane. 3. Circular symmetry with 6 segments: same property. 4. Mirror duplicate of a half box welds along the plane into a closed cage with no duplicate vertices. 5. Kittest: crease, uncrease, each symmetry command. |
 | FRM-06 | SubD → NURBS B-rep (unpacked): `to_patches` (one patch per cage quad, n patches per n-gon, a quad with two or more extraordinary vertices split in 4; regular quads exact bicubic, extraordinary-vertex quads G1 with double knot, `Approximate` mode), `to_brep` (`make_face` + tags, `sew` with history, `make_solid`), `ConversionReport`, `FormConvertFeature` with `ConvertTarget::Brep`, B-rep naming from tags (DOC-06 `NamingBuilder::from_history`) | FRM-16, BREP-03, BREP-10, KH-07, DOC-06 | P2 | Done | 1. On C1, C2 and every closed primitive the result passes `check` (BRepCheck) and is a closed solid; open primitives give a valid open shell. 2. G1: across every shared non-crease edge, normal angle ≤ 1e-6 rad on regular edges and ≤ 0.5° on edges at extraordinary vertices (9 samples per edge). 3. Deviation from the limit surface: ≤ 1e-9 mm on regular patches, ≤ 0.1 % of the bbox diagonal on extraordinary-vertex patches (16×16 samples per face), reported in `ConversionReport`. 4. Solid volume equals the level-5 limit-mesh volume within 0.1 %. 5. A fillet on a converted edge keeps its reference after a form edit that moves vertices elsewhere (golden naming test). 6. C2 (2 000 faces) converts in < 5 s as a cancellable job with progress. Golden tests `subd_to_brep_*`. |
-| FRM-11 | Packed conversion: greedy rectangular grids of regular quads → one B-spline surface each (C2 interior knots, KH-12 knot ops), tags by lowest root `FaceId`, fingerprint warning | FRM-06, KH-12 | P2 | Todo | 1. A 6×6×6 box form (no creases) converts to ≤ 48 faces packed (216 unpacked) and passes `check`. 2. Packed and unpacked solids of C1/C2 have equal volume within 1e-6 relative and max distance between them ≤ 1e-9 mm on regular regions. 3. Grid choice is deterministic (same face set across runs). 4. A 3 mm fillet (S20 chain) along a box-form edge succeeds on the packed result; the unpacked result is tried too and both outcomes are reported (input for open question 6). |
+| FRM-11 | Packed conversion: greedy rectangular grids of regular quads → one B-spline surface each (C2 interior knots, KH-12 knot ops), tags by lowest root `FaceId`, fingerprint warning | FRM-06, KH-12 | P2 | Review | 1. A 6×6×6 box form (no creases) converts to ≤ 48 faces packed (216 unpacked) and passes `check`. 2. Packed and unpacked solids of C1/C2 have equal volume within 1e-6 relative and max distance between them ≤ 1e-9 mm on regular regions. 3. Grid choice is deterministic (same face set across runs). 4. A 3 mm fillet (S20 chain) along a box-form edge succeeds on the packed result; the unpacked result is tried too and both outcomes are reported (input for open question 6). |
 | FRM-12 | Thicken: offset along limit normals, interpolating offset cage (`fit` solve, `faer`), boundary bridge (sharp/soft), closed-cage inner shell; Thicken tool | FRM-04, FRM-15 | P2 | Todo | 1. Thickening an open 8×8 plane form by 2 mm gives a closed valid cage; measured thickness of the level-4 limit mesh (MESH-11 or closest-point sampling) is 2 ± 0.05 mm away from the boundary strip. 2. A closed sphere form thickened by −1 mm gives two oppositely oriented shells, inner radius within 1 % of r − 1. 3. Converts through FRM-06 to a valid solid. 4. Kittest: Thicken tool, one undo step. |
 | FRM-07 | Pull to target body (mesh via `MeshSpatial`, solid via fine tessellation), interpolate, flatten (picked or fitted plane); tools | FRM-04, FRM-15 | P3 | Todo | 1. Pulling all vertices of an 8×8×8 box form onto a r = 20 mm sphere mesh (3 iterations): limit points of the pulled vertices lie ≤ 0.01 mm from the sphere. 2. `interpolate` makes the limit surface pass through the targets within 1e-6 mm. 3. `flatten` on a face region: limit points of the region within 1e-6 mm of the plane. 4. Kittest per tool. |
 | FRM-13 | Match (boundary to a sketch curve or B-rep edge, position/tangent) and Repair body (validation report, fix zero-length edges and flipped faces); tools | FRM-07 | P3 | Todo | 1. Matching a plane form's boundary to a circle edge: boundary limit curve within 0.01 mm of the circle at 64 samples; tangent mode: normal angle to the target face ≤ 0.5°. 2. Repair fixes every injected defect of a 20-case table (or reports it). 3. Kittest per tool. |
@@ -649,7 +656,9 @@ Reference cages (built in `amg-subd` tests): **C1** 6×6×6 box form with 8 crea
    only (option (a)). A `.tsm` reader becomes a new WP only if sample files turn up.
 6. Packed conversion as the default once FRM-11 lands? Decide from FRM-11's fillet results;
    unpacked stays the default until then (Rhino's default is packed, Fusion's conversion gives
-   one face per T-spline face region).
+   one face per T-spline face region). **FRM-11 results (2026-12-07):** fillets work equally on
+   both, packed is faster and has far fewer faces, unpacked keeps references through crease
+   edits. Recommendation: keep unpacked as the default; the owner decides (QUESTIONS #116).
 
 ## Refinement log
 ### 2026-11-08 - S09-refine (lane C refinement)
@@ -1081,6 +1090,84 @@ Reference cages (built in `amg-subd` tests): **C1** 6×6×6 box form with 8 crea
   - `finish_output` is read from a process-wide static, because layers cannot read the
     preferences (request to lane D in S11).
 
+### 2026-12-07 - FRM-11 implemented (lane C, branch `engels-hub/frm-11`)
+- **Landed in `amg-subd::convert`** (new `pack.rs`; `build::build_grid`):
+  - A grid cell is a whole cage quad without an extraordinary corner. Two cells join across an
+    edge of sharpness 0, if both have the same patch-table depth. So creases (also semi-sharp
+    ones), boundaries, n-gons and extraordinary vertices end a grid, and the finely divided faces
+    beside a semi-sharp crease form their own strips instead of adding knots to a whole grid.
+  - Greedy choice: most cells first, then the squarer grid, then the lowest face. It uses only the
+    topology, the creases and the face order, not positions or threads.
+  - No vertex occurs twice in a grid, and a closed strip of `n` quads gives grids of at most
+    `⌈n/2⌉`. A cylinder therefore becomes two faces with two ordinary edges, and a torus four
+    faces. No face has an OCCT seam edge or borders itself.
+  - The merged surface is built as FRM-06's exact patches are: Bézier nets from the patch table,
+    control points from blossoms, here on one pair of knot vectors with simple knots at the cage
+    edges. Its domain is `[0, w] × [0, h]`.
+  - T-junctions: `sew` cuts a long side where a neighbour ends (the mechanism FRM-06 uses for
+    n-gons). Each output edge gets the tag of the lowest cage edge it runs along.
+  - Patches that merge with nothing, and everything without `packed`, are bit-identical to FRM-06.
+- **Landed in `amg-features::form`:** `form.convert` honours `BrepOpts::packed`, with a warning when
+  faces were merged, and the Convert Form dialog has the checkbox "Merge regular faces" (off by
+  default). Finish Form still converts unpacked.
+- **Done-when evidence** (`amg-subd/tests/convert.rs`, `amg-features` `form::tests`):
+  1. `packed_face_counts`, `brep::subd_packed_to_brep`: the 6×6×6 box form gives **34 faces** (216
+     unpacked; budget 48) and passes `check` as a solid.
+  2. `brep::subd_packed_to_brep`, `packed_patches_are_the_same_surface_on_larger_faces`:
+
+     | | Faces unpacked | Faces packed | Volume difference (relative) | Max distance on merged patches |
+     |---|---|---|---|---|
+     | C1 | 216 | 34 | 1.3e-14 | 1.3e-12 mm |
+     | C2 | 2 078 | 155 | 3.9e-14 | 1.2e-12 mm |
+
+     The distance is measured at equal surface parameters, 8 steps per cage quad, so it is an upper
+     bound. The other FRM-06 cages (open and closed) pass the same test, with goldens
+     `subd_packed_*.toml`. `packed_patches_split_into_the_unpacked_ones` cuts the packed surfaces
+     with KH-12's `bezier_strips` and gets the unpacked control points back within 1e-11 mm.
+  3. `packed_grids_are_deterministic`: the same grids and bit-identical surfaces on repeated runs
+     with 1, 3 and 8 threads, for 12 cages; the same grids after all vertices move.
+  4. `brep_naming::packed_fillet_along_a_box_form_edge` (occt, `solid.fillet` on the S20 chain,
+     tangent chain on). All 12 cube edges are creased, 10 mm quads; "bulged" has curved sides and
+     edges. Golden `subd_packed_fillet.toml`.
+
+     | Form | Radius | Packed | Unpacked |
+     |---|---|---|---|
+     | 3×3×3 box, 6×6×6 box | 3, 8 mm | direct | direct |
+     | 3×3×3 box, 6×6×6 box | 12 mm | direct | only after 4 failed attempts (`unify_same_domain`) |
+     | bulged 6×6×6 box | 3, 8, 12 mm | direct | direct |
+
+     Both remove the same volume within 1e-5 relative. The result has 7 faces packed, against 57
+     (3×3×3) or 222 (6×6×6) unpacked; the `unify_same_domain` fallback also ends with 7.
+- **Measured** (`cargo bench -p amg-subd --features amg-brep/occt --bench convert`, release,
+  `RAYON_NUM_THREADS=8`, shared dev machine): C2 `to_brep` **186 ms packed, 1.36 s unpacked**. C2
+  `to_patches` 68 ms packed, 37 ms unpacked. A 20 184-face box form: 270 ms and 256 ms.
+- **Recommendation for open question 6:** keep unpacked as the default.
+  - For packed: C2 converts 7 times faster and has 13 times fewer faces, and large fillets on flat
+    sides need no fallback.
+  - For unpacked: references survive crease edits (next item), and every fillet that worked
+    packed also worked unpacked, so packing is not needed to make fillets succeed.
+- **Naming limit** (`brep_naming::packed_names_survive_moves_but_not_every_topology_edit`). Note §7.6
+  said that references into packed faces resolve by fingerprint after a topology edit. That holds
+  only when the old name is gone, for example when a crease is removed: the edge is found with a
+  `FingerprintOnly` warning. When a new crease splits a packed face, the old name stays on the part
+  with the lowest face. An edge of the other part is then `NotFound` and its fillet fails, because
+  the DOC-06 resolver does not guess while both named faces exist. Unpacked, all these edits
+  resolve `Exact`. The note and the warning text are corrected.
+- **Busy feedback:** the packing runs inside the recompute job like the rest of `form.convert`
+  (progress message "Merging regular faces"). It adds about 31 ms to `to_patches` on C2 and 14 ms
+  on the 20 184-face box.
+- **Deviations / clarifications:**
+  - KH-12's operations are used as the test oracle, not in the construction: surfaces have no knot
+    removal, and the blossoms give the simple-knot form directly.
+  - The note expected 42 faces for the box (grids per side). Without creases the grids also run
+    across the rounded cube edges, hence 34.
+- **Leftovers (other lanes):**
+  - BREP / KH: one OCCT `MakeFillet` call on C1's crease, which ends at darts, did not return
+    within 25 s at 2 mm unpacked and at 3 mm packed (tangent chain off). Through `solid.fillet` the
+    packed case was stopped after 9 minutes. The attempt deadline cannot interrupt the call.
+  - SOL-20: with the tangent chain on, the pick on C1 grows past the end of the crease onto a smooth
+    edge, so the fillet fails as invalid on both outputs.
+
 ## Interface changes
 - 2026-12-05 (FRM-01, additive, `amg-subd` only): `SubdCage::{id_counters, contains_vertex,
   contains_edge, contains_face, face_edges, find_edge, vertex_faces}` and the half-edge
@@ -1119,3 +1206,7 @@ Reference cages (built in `amg-subd` tests): **C1** 6×6×6 box form with 8 crea
   `scene::BodyTessellators`, `SceneAdapter::{set_body_tessellators, body_tessellators}`,
   `LayerOut::body_tessellators` and the Form icons. No change to `amg-render`, `amg-doc`,
   `amg-subd`, `amg-core` or `amg-jobs`.
+- 2026-12-07 (FRM-11, additive): `amg-subd`: `PatchSurface::{table_at, grid_size, root_faces}`,
+  `ConversionReport::packed_patches`; `BrepOpts::packed` takes effect (same serde shape).
+  `amg-features::form`: the field "Merge regular faces" in the Convert Form dialog. No other crate
+  changed, no new dependency.
