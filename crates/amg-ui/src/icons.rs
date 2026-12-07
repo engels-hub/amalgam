@@ -383,6 +383,7 @@ command_icons! {
         CONSTRUCT_AXIS = "construct-axis",
         CONSTRUCT_PLANE = "construct-plane",
         CONSTRUCT_POINT = "construct-point",
+        FORM_CONVERT = "form-convert",
         IMPLICIT_COMBINE = "implicit-combine",
         IMPLICIT_CONNECT = "implicit-connect",
         IMPLICIT_FROM_BODY = "implicit-from-body",
@@ -429,6 +430,15 @@ command_icons! {
         SOLID_TORUS = "solid-torus",
         SOLID_UNSTITCH = "solid-unstitch",
         SOLID_WEB = "solid-web",
+    }
+    /// `form` (FRM-17).
+    FORM_SET {
+        FORM_CREATE_FORM = "form-create-form",
+        FORM_DISPLAY_BOX = "form-display-box",
+        FORM_DISPLAY_CONTROL_FRAME = "form-display-control-frame",
+        FORM_DISPLAY_SMOOTH = "form-display-smooth",
+        FORM_FINISH = "form-finish",
+        FORM_SELECT = "form-select",
     }
     /// `sketch`.
     SKETCH_SET {

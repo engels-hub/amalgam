@@ -212,6 +212,40 @@ pub type BodyFields = BTreeMap<BodyId, BodyField>;
 /// over a [`BodyFields`] overlay.
 pub type BodyShadings = BTreeMap<BodyId, amg_render::Shading>;
 
+/// Per-body tessellators that replace the registered one while set (additive, S09 FRM-17: the
+/// open form shown as its control cage). One that does not handle the body's geometry is
+/// ignored. Equality is identity: use the same `Arc` every frame.
+#[derive(Clone, Default)]
+pub struct BodyTessellators(pub BTreeMap<BodyId, Arc<dyn BodyTessellator>>);
+
+impl std::fmt::Debug for BodyTessellators {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
+}
+
+impl PartialEq for BodyTessellators {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self
+                .0
+                .iter()
+                .zip(&other.0)
+                .all(|((a, s), (b, t))| a == b && same_tessellator(Some(s), Some(t)))
+    }
+}
+
+fn same_tessellator(
+    a: Option<&Arc<dyn BodyTessellator>>,
+    b: Option<&Arc<dyn BodyTessellator>>,
+) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => std::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b)),
+        _ => false,
+    }
+}
+
 /// Per-body base colours (linear RGB) that replace the material colour while set, keeping the
 /// body's opacity (additive, INS-10: "Display component colours"). Bodies not listed keep
 /// their material; a [`BodyView::tint`] wins over it.
@@ -699,6 +733,8 @@ struct Core {
     fields: Option<Arc<BodyFields>>,
     /// Per-body shading of committed bodies (INS-05).
     shadings: Option<Arc<BodyShadings>>,
+    /// Per-body tessellators (FRM-17).
+    body_tessellators: Option<Arc<BodyTessellators>>,
     /// Opacity and ghost overrides of committed bodies (UI-31).
     display: Option<Arc<DisplayOverrides>>,
     /// Fields in the backend, by upload id.
@@ -740,12 +776,22 @@ impl Core {
             .unwrap_or(self.quality)
     }
 
+    /// The tessellator of body `id`: its own (FRM-17), else the registered one.
+    fn tessellator(&self, id: BodyId, geom: &BodyGeom) -> Option<Arc<dyn BodyTessellator>> {
+        self.body_tessellators
+            .as_ref()
+            .and_then(|m| m.0.get(&id))
+            .filter(|t| t.handles(geom))
+            .cloned()
+            .or_else(|| tess::find(&self.tessellators, geom))
+    }
+
     fn spawn(&mut self, set: Set, id: BodyId, e: &mut Entry, jobs: &JobSystem) {
         if let Some(old) = e.pending.take() {
             old.cancel();
             self.stats.superseded += 1;
         }
-        let Some(t) = tess::find(&self.tessellators, &e.geom) else {
+        let Some(t) = self.tessellator(id, &e.geom) else {
             if matches!(e.geom, BodyGeom::Solid(_)) && !self.warned_solid {
                 self.warned_solid = true;
                 tracing::warn!(
@@ -1130,6 +1176,7 @@ impl SceneAdapter {
                 tints: None,
                 fields: None,
                 shadings: None,
+                body_tessellators: None,
                 display: None,
                 live_fields: BTreeMap::new(),
                 next_field: 0,
@@ -1523,6 +1570,37 @@ impl SceneAdapter {
         self.core.shadings.as_ref()
     }
 
+    /// Sets or clears the per-body tessellators (additive, FRM-17; see [`BodyTessellators`]).
+    /// Bodies whose tessellator changes are tessellated again in jobs, latest-wins like a
+    /// geometry change: the old mesh stays drawn until the new one arrives.
+    pub fn set_body_tessellators(
+        &mut self,
+        tessellators: Option<Arc<BodyTessellators>>,
+        jobs: &JobSystem,
+    ) {
+        let own = |m: &Option<Arc<BodyTessellators>>, id: BodyId| {
+            m.as_ref().and_then(|m| m.0.get(&id).cloned())
+        };
+        let old = std::mem::replace(&mut self.core.body_tessellators, tessellators);
+        for (set, map) in [
+            (Set::Model, &mut self.bodies),
+            (Set::Preview, &mut self.preview),
+        ] {
+            for (&id, e) in map {
+                let (a, b) = (own(&old, id), own(&self.core.body_tessellators, id));
+                if !same_tessellator(a.as_ref(), b.as_ref()) {
+                    self.core.spawn(set, id, e, jobs);
+                }
+            }
+        }
+        self.flush();
+    }
+
+    /// The per-body tessellators in force (FRM-17).
+    pub fn body_tessellators(&self) -> Option<&Arc<BodyTessellators>> {
+        self.core.body_tessellators.as_ref()
+    }
+
     /// Sets or clears the opacity and ghost overrides of committed bodies (UI-31; see
     /// [`DisplayOverrides`]). Only instances whose description changes are rewritten (no
     /// upload); `None` (or an empty set) draws the stored body opacity only.
@@ -1788,7 +1866,7 @@ impl SceneAdapter {
             .bodies
             .iter()
             .filter_map(|(id, e)| {
-                let t = tess::find(&self.core.tessellators, &e.geom)?;
+                let t = self.core.tessellator(*id, &e.geom)?;
                 t.depends_on_quality()
                     .then(|| (*id, self.core.model_quality(t.as_ref())))
             })
@@ -1798,7 +1876,7 @@ impl SceneAdapter {
             let Some(e) = self.bodies.get_mut(&id) else {
                 continue;
             };
-            let Some(t) = tess::find(&self.core.tessellators, &e.geom) else {
+            let Some(t) = self.core.tessellator(id, &e.geom) else {
                 continue;
             };
             if self.core.model_quality(t.as_ref()) != old {

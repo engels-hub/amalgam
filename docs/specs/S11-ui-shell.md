@@ -4319,3 +4319,24 @@ Additive framework changes, flagged for lane D; nothing existing changes behavio
   triangle becomes a provisional `ui.mesh.triangle` `TopoRef` (`select::naming`), which the
   implicit face features cannot resolve to a face group; under a `MESH_FACE_GROUP` filter it
   should become the group's name from `BodyNaming::groups` (S08 IMP-10 leftover 2).
+
+### 2026-12-07: from FRM-17 (lane C; `amg-ui` framework, additive, flagged for lane D)
+- **Per-body tessellators:** `scene::BodyTessellators` (`BTreeMap<BodyId, Arc<dyn
+  BodyTessellator>>`, equal by `Arc` identity), `SceneAdapter::set_body_tessellators(Option<Arc<_>>,
+  &JobSystem)` / `body_tessellators()`, and `LayerOut::body_tessellators` (document layers; the
+  last layer that sets it wins). A listed body, committed or preview, uses that tessellator
+  instead of the registered one if it handles the geometry. Only bodies whose tessellator changes
+  are tessellated again, in the existing "Display body" job, latest-wins; the old mesh stays drawn
+  until then. `tool.rs` hands it over like `body_shadings`. Unset (the default), nothing changes.
+  Used by the Form environment to show the open form as its control cage (Box display).
+- UI-24 pictograms: `icons::cmd::FORM_SET` (new: `FORM_CREATE_FORM`, `FORM_SELECT`,
+  `FORM_DISPLAY_{BOX, CONTROL_FRAME, SMOOTH}`, `FORM_FINISH`) and `FORM_CONVERT` in `FEATURE_SET`;
+  assets `assets/icons/cmd/form-*.svg`, generator lines in `gen_cmd_icons.py` (only these files
+  were written).
+- Request (not changed, lane D to decide): document layers cannot read the preferences, so the
+  Form page's `apply` keeps `finish_output` in a process-wide static. `CmdEnv::prefs` would
+  remove it.
+- Finding (not changed, lane D): `busy_feedback::dw3_the_recomputing_node_shows_the_ring_and_the_viewport_a_busy_cursor`
+  fails now and then (1 of 40 runs on its own; also seen in AM-15 and IMP-10). `computing_node`
+  maps progress 0 to node 0, so a frame drawn before the first fast node finishes shows the ring on
+  it, and the test allows the ring on the slow node only.

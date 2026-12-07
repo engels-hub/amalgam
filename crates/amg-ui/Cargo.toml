@@ -16,6 +16,8 @@ amg-features.workspace = true
 amg-implicit.workspace = true
 # UI-22: solid bodies are displayed through the BREP-08 tessellation API.
 amg-brep.workspace = true
+# FRM-17: Form display tessellation and the Form environment (`amg-ui::form`, lane C).
+amg-subd.workspace = true
 # UI-09: sketch mode (solver jobs, queries / inference, profiles).
 amg-sketch.workspace = true
 # INS-03: density of the body material (`Design::mass_material`, default-material preference).

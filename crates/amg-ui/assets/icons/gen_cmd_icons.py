@@ -519,6 +519,20 @@ icon("sketch-intersection-curve", circle(12, 10, 7.5), plane(2, 18, 16, 5, 5, RE
 icon("sketch-project-to-surface", P("M2 18c6-5 14-5 20 0", RES), P("M7 15.6c3-1.5 7-1.5 10 0", 'stroke-width="2.5"'),
      P("M7 4h10", DASH), arrow(7, 4, 7, 13, s=1.8), arrow(17, 4, 17, 13, s=1.8))
 
+# ============================ form (FRM-17) ==============================================
+BLOB = "M12 4.5c5 0 7.5 2.5 7.5 7.5s-2.5 7.5-7.5 7.5-7.5-2.5-7.5-7.5 2.5-7.5 7.5-7.5z"
+SMALL = "M10 9c4 0 6 2 6 6s-2 6-6 6-6-2-6-6 2-6 6-6z"
+icon("form-create-form", P(SMALL, RES), P("M4 15c4 2 8 2 12 0M10 9c2 4 2 8 0 12", THIN), line(19, 3, 19, 9),
+     line(16, 6, 22, 6))
+icon("form-finish", P(SMALL), P("M14 6l3 3 5-7", 'stroke-width="2"'))
+icon("form-select", P("M4 12c0-6 4-8 8-8s8 2 8 8"), P("M10 9l11 5-4.5 1.2 2.6 4.6-2 1.2-2.7-4.7-3.2 3z", RES))
+icon("form-display-box", box(3, 8, 13, 13, 5, RES), line(9.5, 8, 9.5, 21, THIN), line(3, 14.5, 16, 14.5, THIN))
+icon("form-display-control-frame", P(BLOB, RES), poly([(2.5, 2.5), (21.5, 2.5), (21.5, 21.5), (2.5, 21.5)], THIN),
+     dot(2.5, 2.5), dot(21.5, 2.5), dot(21.5, 21.5), dot(2.5, 21.5))
+icon("form-display-smooth", P(BLOB, RES), P("M4.5 12c5 2.5 10 2.5 15 0M12 4.5c2.5 5 2.5 10 0 15", THIN))
+icon("form-convert", P("M6.5 7c3 0 4.5 1.5 4.5 5s-1.5 5-4.5 5-4.5-1.5-4.5-5 1.5-5 4.5-5z"), arrow(12, 12, 15.5, 12, s=1.8),
+     poly([(17, 7), (22, 7), (22, 17), (17, 17)], RES), line(17, 12, 22, 12, THIN))
+
 # ============================ simulation (sim) ===========================================
 def rect(x1, y1, x2, y2, *attrs):
     return poly([(x1, y1), (x2, y1), (x2, y2), (x1, y2)], *attrs)

@@ -434,6 +434,7 @@ struct LayerResults {
     body_tints: Option<std::sync::Arc<crate::scene::BodyTints>>,
     body_fields: Option<std::sync::Arc<crate::scene::BodyFields>>,
     body_shadings: Option<std::sync::Arc<crate::scene::BodyShadings>>,
+    body_tessellators: Option<std::sync::Arc<crate::scene::BodyTessellators>>,
     construction_picks: Vec<crate::scene::ConstructionPick>,
     origin_picks: Vec<crate::scene::OriginPick>,
     background: amg_render::OverlayList,
@@ -465,6 +466,7 @@ fn run_doc_layers(
                 body_tints: &mut r.body_tints,
                 body_fields: &mut r.body_fields,
                 body_shadings: &mut r.body_shadings,
+                body_tessellators: &mut r.body_tessellators,
                 scene,
                 construction_picks: &mut r.construction_picks,
                 origin_picks: &mut r.origin_picks,
@@ -687,6 +689,7 @@ impl AmalgamApp {
                 body_tints,
                 body_fields,
                 body_shadings,
+                body_tessellators,
                 construction_picks,
                 origin_picks,
                 background,
@@ -723,6 +726,12 @@ impl AmalgamApp {
             };
             if !same_shadings {
                 app.scene.set_body_shadings(body_shadings);
+            }
+            // Per-body tessellators (FRM-17): compared the same way; changed bodies are
+            // tessellated again in jobs.
+            if body_tessellators.as_ref() != app.scene.body_tessellators() {
+                app.scene
+                    .set_body_tessellators(body_tessellators, &app.jobs);
             }
             if sections.style != ts.sections.style {
                 app.scene.set_section_style(&sections.style);
